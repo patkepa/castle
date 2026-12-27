@@ -1,10 +1,7 @@
 //! The search term stays in the composer. Only choosing Files asks a CLI
 //! for suggestions. Multi-word Castle queries stay in the local library.
 use super::{Choice, *};
-use crate::ui::{
-    canvas::{Board, board_title},
-    tasks::readable_status,
-};
+use crate::ui::{canvas::board_title, tasks::readable_status};
 use castle_runtime::{SessionEpoch, is_library_section, normalize_search_text};
 use library::Source;
 
@@ -382,23 +379,12 @@ impl CastleApp {
                         },
                     );
                 }
-                if let Some(board @ Board::Local(_)) = self.current_board() {
-                    let title = Document::Canvas(board.clone()).label(self, cx).1;
-                    add(
-                        &title,
-                        "Open local canvas".into(),
-                        Source::Board {
-                            board,
-                            selection: false,
-                        },
-                    );
-                }
                 for file in self.code_canvas_catalog().unwrap_or_default() {
                     add(
                         &board_title(&file.name),
-                        file.relative_path.clone(),
+                        "Entire canvas".into(),
                         Source::Board {
-                            board: Board::Managed(file.relative_path.clone()),
+                            board: file.relative_path.clone(),
                             selection: false,
                         },
                     );

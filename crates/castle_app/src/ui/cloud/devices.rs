@@ -236,7 +236,7 @@ impl CastleApp {
             } else if let Some(peer) = peer
                 && kind == label
             {
-                live::place(peer).to_owned()
+                live::place(peer)
             } else if let Some(peer) = peer {
                 format!("{kind} · {}", live::place(peer))
             } else if kind != label {

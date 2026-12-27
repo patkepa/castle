@@ -39,7 +39,7 @@ impl PeerDrawing {
 
 #[derive(Default)]
 pub(super) struct SyncedBoard {
-    pub base: Option<JsonCanvas>,
+    pub base: JsonCanvas,
     pub pending: bool,
     pub reading: Option<gpui::Task<()>>,
     pub pointer: Option<Point<Pixels>>,
@@ -53,9 +53,9 @@ impl SyncedBoard {
         self.recent.truncate(LiveStroke::MAX_STROKES);
     }
 
-    pub fn new(document: &CanvasDocument, managed: bool) -> Self {
+    pub fn new(document: &CanvasDocument) -> Self {
         Self {
-            base: managed.then(|| document.data.clone()),
+            base: document.data.clone(),
             ..Self::default()
         }
     }
@@ -78,10 +78,10 @@ impl OpenCanvas {
         let incoming = document.data;
         let data = if dirty {
             let merged = castle_runtime::merge_canvas(
-                serde_json::to_value(self.synced.base.as_ref().context("Missing canvas revision")?)?,
+                serde_json::to_value(&self.synced.base)?,
                 serde_json::to_value(&self.document.data)?,
                 serde_json::to_value(&incoming)?,
-            ).context("The same part of this canvas changed on another device. Export your edits before reloading.")?;
+            ).context("The same part of this canvas changed on another device. Copy your edits before reloading.")?;
             let data: JsonCanvas = serde_json::from_value(merged)?;
             data.serialize()?;
             data
@@ -116,7 +116,7 @@ impl OpenCanvas {
         } else {
             self.saved = self.change;
         }
-        self.synced.base = Some(incoming);
+        self.synced.base = incoming;
         self.document = CanvasDocument { data, ..document };
         self.drawing.restore(&self.document.data);
         self.spatial = Default::default();
@@ -130,17 +130,15 @@ impl CastleApp {
     pub(in crate::ui) fn showing_shared_canvas(&self, path: &str) -> bool {
         self.route == Route::Canvas
             && !self.library_chooser_visible
-            && self.canvas.active.as_ref().is_some_and(|board| {
-                board.local_path.is_none() && board.document.file.relative_path == path
-            })
+            && self
+                .canvas
+                .active
+                .as_ref()
+                .is_some_and(|board| board.document.file.relative_path == path)
     }
 
     pub(in crate::ui) fn canvas_presence(&self, cx: &App) -> Option<LiveView> {
-        let board = self
-            .canvas
-            .active
-            .as_ref()
-            .filter(|a| a.local_path.is_none())?;
+        let board = self.canvas.active.as_ref()?;
         let mut cursor = board
             .synced
             .pointer
@@ -185,18 +183,13 @@ impl CastleApp {
         at: Option<Point<Pixels>>,
         cx: &mut Context<Self>,
     ) {
-        if let Some(board) = &mut self.canvas.active
-            && board.local_path.is_none()
-        {
+        if let Some(board) = &mut self.canvas.active {
             board.synced.pointer = at;
             self.schedule_presence(cx);
         }
     }
 
     pub(super) fn canvas_peers(&self, board: &OpenCanvas, cx: &App) -> Option<gpui::AnyElement> {
-        if board.local_path.is_some() {
-            return None;
-        }
         let mut previews = Vec::new();
         let mut cursors = Vec::new();
         let mut moving = false;
@@ -296,7 +289,6 @@ impl CastleApp {
             return;
         }
         if let Some(active) = &mut self.canvas.active
-            && active.local_path.is_none()
             && path.is_none_or(|p| {
                 p.strip_prefix("canvas/") == Some(&active.document.file.relative_path)
             })

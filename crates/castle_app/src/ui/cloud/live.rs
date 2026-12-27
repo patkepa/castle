@@ -343,10 +343,10 @@ impl CastleApp {
     }
 }
 
-pub(super) fn place(peer: &LivePeer) -> &str {
+pub(super) fn place(peer: &LivePeer) -> String {
     match &peer.view {
         LiveView::Note { id, .. } => id.rsplit('/').next().unwrap_or("Note"),
-        LiveView::Canvas { path, .. } => path.strip_suffix(".canvas").unwrap_or(path),
+        LiveView::Canvas { path, .. } => return crate::ui::canvas::board_title(path),
         LiveView::Library => "Library",
         LiveView::Tasks => "Tasks",
         LiveView::Calendar => "Calendar",
@@ -354,6 +354,7 @@ pub(super) fn place(peer: &LivePeer) -> &str {
         LiveView::Sheets => "Sheets",
         LiveView::Project => "Project",
     }
+    .to_owned()
 }
 
 pub(super) fn describe(peer: &LivePeer) -> String {

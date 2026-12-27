@@ -111,7 +111,7 @@ impl CastleApp {
             || self.editor.is_some()
             || self.library_chooser_visible
             || self.library_context.is_some()
-            || self.canvas.creating
+            || self.canvas.creating.is_some()
             || active.document_menu
             || active.find.is_some()
             || active.card_dialog.is_some()

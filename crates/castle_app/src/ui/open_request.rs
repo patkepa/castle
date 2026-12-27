@@ -84,7 +84,7 @@ impl CastleApp {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Open a Castle project, Canvas, spreadsheet, or library note".into()),
+            prompt: Some("Open a Castle project, spreadsheet, or library note".into()),
         });
         cx.spawn(async move |view, cx| {
             let result = selected.await;
@@ -95,7 +95,7 @@ impl CastleApp {
                             view.request_open(request, cx);
                         } else {
                             view.show_context_feedback(
-                                "Choose a Castle project, Canvas, ODS or Markdown file.",
+                                "Choose a Castle project, ODS spreadsheet, or Markdown note.",
                                 cx,
                             );
                         }
@@ -176,10 +176,7 @@ impl CastleApp {
             }
             (OpenRequest::File(path), Some(library)) => {
                 let Some(kind) = file_kind(&path) else {
-                    self.show_context_feedback(
-                        "Choose a Canvas, ODS spreadsheet, or Markdown note.",
-                        cx,
-                    );
+                    self.show_context_feedback("Choose an ODS spreadsheet or Markdown note.", cx);
                     return;
                 };
                 let root = library.library_root();
@@ -201,24 +198,18 @@ impl CastleApp {
                             );
                         }
                     }
-                    FileKind::Canvas | FileKind::Sheet => {
-                        let section = if matches!(kind, FileKind::Canvas) {
-                            "canvas"
-                        } else {
-                            "sheets"
-                        };
-                        let managed = relative_file(&path, &root.join(section));
-                        self.open_document_file(path, kind, managed, window, cx);
+                    FileKind::Sheet => {
+                        let managed = relative_file(&path, &root.join("sheets"));
+                        self.open_sheet_file(path, managed, window, cx);
                     }
                 }
             }
         }
     }
 
-    fn open_document_file(
+    fn open_sheet_file(
         &mut self,
         path: PathBuf,
-        kind: FileKind,
         managed: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -230,34 +221,26 @@ impl CastleApp {
             );
             return;
         }
-        let route = match (&kind, &managed) {
-            (FileKind::Canvas, _) => Route::Canvas,
-            (FileKind::Sheet, Some(path)) => {
-                Route::Sheet(path.split('/').map(str::to_owned).collect())
-            }
-            (FileKind::Sheet, None) => Route::SheetLibrary(Vec::new()),
-            (FileKind::Note, _) => return,
+        let route = match &managed {
+            Some(path) => Route::Sheet(path.split('/').map(str::to_owned).collect()),
+            None => Route::SheetLibrary(Vec::new()),
         };
         if self.navigate_with_history(Navigation::push(route, None), cx) {
             self.focus_shell(window, cx);
-            match kind {
-                FileKind::Canvas => self.open_canvas_file(path, managed, cx),
-                FileKind::Sheet if managed.is_none() => self.open_local_sheet(path, cx),
-                _ => {}
+            if managed.is_none() {
+                self.open_local_sheet(path, cx);
             }
         }
     }
 }
 
 enum FileKind {
-    Canvas,
     Sheet,
     Note,
 }
 
 fn file_kind(path: &Path) -> Option<FileKind> {
     match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
-        "canvas" => Some(FileKind::Canvas),
         "ods" => Some(FileKind::Sheet),
         "md" | "mdx" => Some(FileKind::Note),
         _ => None,
@@ -306,8 +289,8 @@ mod tests {
             Some(OpenRequest::Project(path)) if path.ends_with("My Journal.CASTLE")
         ));
         assert!(matches!(
-            OpenRequest::from_url("file:///tmp/Local%20Map.canvas"),
-            Some(OpenRequest::File(path)) if path.ends_with("Local Map.canvas")
+            OpenRequest::from_url("file:///tmp/Local%20Sheet.ods"),
+            Some(OpenRequest::File(path)) if path.ends_with("Local Sheet.ods")
         ));
         for invalid in [
             "https://app/note/notes/guide",
@@ -318,6 +301,7 @@ mod tests {
             "file://elsewhere/tmp/document.ods",
             "file://elsewhere/tmp/Project.castle",
             "file:///tmp/Project.castle?query",
+            "file:///tmp/Local%20Map.canvas",
             "file:///tmp/file.txt",
         ] {
             assert_eq!(OpenRequest::from_url(invalid), None, "{invalid}");

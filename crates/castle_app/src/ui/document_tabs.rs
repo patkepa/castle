@@ -7,7 +7,7 @@ use gpui_kit::component::Selectable;
 use super::{
     CastleApp,
     calendar::CalendarPeriod,
-    canvas::{Board, board_title},
+    canvas::board_title,
     controls::toolbar_button,
     icons::icon,
     notes::reader_note,
@@ -20,7 +20,7 @@ pub(super) enum Document {
     AgentChat(castle_runtime::coding::Key),
     Note(String),
     Person(String),
-    Canvas(Board),
+    Canvas(String),
     Calendar(CalendarPeriod),
     Sheet(Vec<String>),
 }
@@ -47,15 +47,14 @@ impl Document {
         }
     }
 
-    // Only store project-relative destinations. A standalone canvas belongs
-    // to this machine and its absolute path must not enter a shared note.
+    // Only store project-relative destinations in shared notes.
     pub(super) fn address(&self) -> Option<String> {
         use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
         const PART: &percent_encoding::AsciiSet =
             &NON_ALPHANUMERIC.remove(b'.').remove(b'-').remove(b'_');
         let encode = |part: &str| utf8_percent_encode(part, PART).to_string();
         Some(match self {
-            Self::Canvas(Board::Managed(path)) => castle_runtime::canvas_address(path),
+            Self::Canvas(path) => castle_runtime::canvas_address(path),
             Self::Calendar(period) => period.address(),
             Self::Sheet(path) => format!(
                 "/sheet/{}",
@@ -73,13 +72,15 @@ impl Document {
             let path = percent_encoding::percent_decode_str(file)
                 .decode_utf8()
                 .ok()?;
-            if !path.ends_with(".canvas")
+            if !path
+                .rsplit_once('.')
+                .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("canvas"))
                 || path.contains('\\')
                 || path.split('/').any(|part| matches!(part, "" | "." | ".."))
             {
                 return None;
             }
-            return Some(Self::Canvas(Board::Managed(path.into_owned())));
+            return Some(Self::Canvas(path.into_owned()));
         }
         if let Some(period) = CalendarPeriod::from_address(address) {
             return Some(Self::Calendar(period));
@@ -109,20 +110,7 @@ impl Document {
                 (icon, name)
             }
             Self::Calendar(period) => ("calendar", period.label()),
-            Self::Canvas(board) => {
-                let path = match board {
-                    Board::Managed(path) => std::path::Path::new(path),
-                    Board::Local(path) => path.as_path(),
-                };
-                (
-                    "graph",
-                    board_title(
-                        path.file_name()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("Canvas"),
-                    ),
-                )
-            }
+            Self::Canvas(path) => ("graph", board_title(path)),
             Self::Sheet(path) => ("th", path.last().cloned().unwrap_or_default()),
         }
     }
@@ -555,10 +543,7 @@ impl CastleApp {
             )
             .on_drag(item.clone(), move |item, _, _, cx| {
                 let preview = cx.new(|_| TabPreview(preview.clone()));
-                if !matches!(
-                    item,
-                    Document::Canvas(Board::Local(_)) | Document::AgentChat(_)
-                ) {
+                if !matches!(item, Document::AgentChat(_)) {
                     let _ = app.update(cx, |app, _| {
                         app.document_tabs.drag = Some((DragOrigin::Tab, preview.downgrade()));
                     });
@@ -657,19 +642,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tab_links_round_trip_project_paths_and_keep_local_paths_private() {
+    fn tab_links_round_trip_project_paths_and_reject_external_paths() {
         for item in [
-            Document::Canvas(Board::Managed("boards/München #1 (a+b).canvas".into())),
+            Document::Canvas("boards/München #1 (a+b).canvas".into()),
             Document::Sheet(vec!["FY & forecasts".into(), "Q1 #1.ods".into()]),
         ] {
             let address = item.address().unwrap();
             assert_eq!(Document::from_address(&address), Some(item));
         }
-        assert!(
-            Document::Canvas(Board::Local("/tmp/private.canvas".into()))
-                .address()
-                .is_none()
-        );
+        assert!(Document::from_address("/canvas?file=%2Ftmp%2Fprivate.canvas").is_none());
         assert!(Document::from_address("/canvas?file=..%2Fprivate.canvas").is_none());
     }
 }

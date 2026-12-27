@@ -187,11 +187,18 @@ fn unknown_widgets_keep_their_payload_without_entering_the_text_editor(cx: &mut 
 }
 
 #[gpui::test]
-fn managed_only_tools_are_unavailable_by_shortcut_on_a_standalone_board(cx: &mut TestAppContext) {
+fn task_and_media_tools_are_available_by_shortcut(cx: &mut TestAppContext) {
     let (app, cx, _fixture) = canvas_window(cx);
     cx.simulate_click(position(&app, cx, 75, 30), Modifiers::default());
-    cx.simulate_keystrokes("k m");
-    cx.read(|cx| assert!(app.read(cx).canvas.active.as_ref().unwrap().tool.is_none()));
+    for (key, tool) in [("k", PlacementTool::Task), ("m", PlacementTool::Media)] {
+        cx.simulate_keystrokes(key);
+        cx.read(|cx| {
+            assert_eq!(
+                app.read(cx).canvas.active.as_ref().unwrap().tool,
+                Some(tool)
+            )
+        });
+    }
 }
 
 #[gpui::test]

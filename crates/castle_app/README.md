@@ -235,8 +235,12 @@ after sending. See [agent and data access](../../docs/gpui-agent-panel.md).
 
 ## Canvas
 
+Choose **New canvas** in the sidebar, enter a title, then press **Return**
+or choose **Create canvas**. Castle saves the board in the current project.
+Select its title in the sidebar to return to it.
+
 Double-click empty space and start typing, or right-click to place a card.
-Press **F** to place a note or file, then search by title or path. Use the
+Press **F** to place a note, then search by title. Use the
 arrow keys to highlight a result and **Return** to add it. **Esc** clears
 the selection and returns focus to the board. It also cancels placement
 or reverts an unapplied inspector edit.
@@ -245,12 +249,11 @@ Double-click a text card to edit it in place. Markdown turns into formatting as
 you type, just as it does in Notes. In **Card properties**, choose **Apply** to
 commit a draft or **Revert field** to restore the card.
 
-Double-click the board's name in the toolbar to rename it. **Return** or a
-click elsewhere saves the name, and **Esc** keeps the old one. Castle renames
-the `.canvas` file and updates the links Castle made to it in notes and other
-boards. A standalone `.canvas` file keeps its name.
+Double-click the title in the toolbar to rename the board. **Return** or a
+click elsewhere saves the new title, and **Esc** keeps the old one. Castle
+updates links to this board in notes and other boards.
 
-On a library board, press **⌘V** to add a copied image at the center of the
+Press **⌘V** to add a copied image at the center of the
 view, or right-click empty space and choose **Paste image** to place it there.
 You can also choose **Paste image** from the board menu. While you edit a
 text card, pasting inserts the image at the cursor.
@@ -285,8 +288,7 @@ different cards, the stroke stays on the board above the cards.
 Hold **Space** and drag to pan the board while drawing. By default, draw
 with one finger and use two fingers to pan or zoom. With **Only Draw with
 Apple Pencil** on iPad, one finger pans instead. **Shift+1** fits
-the board. Castle saves ink in the `castleDrawings` extension on the
-document or its cards. Other readers may ignore or discard this extension.
+the board. Castle saves ink with the board or the card it belongs to.
 
 Select a card to resize it. Drag one of its corners, or any point along a
 side. Hold **Shift** on a corner to keep the card's proportions. **Esc**
@@ -312,7 +314,7 @@ The arrow takes the colour of the status of the task it leaves. Click it to
 change what it means, swap its direction, or remove it. Relations are saved
 in the tasks, so every canvas that shows both tasks draws the same arrow.
 
-Press **M** or drop a PDF onto a library board to read it in Canvas. On Mac
+Press **M** or drop a PDF onto a board to read it in Canvas. On Mac
 and iPad, pages fit the card's width. Select the card and scroll over the
 pages, drag the scrollbar, or use the arrows beside the page number.
 **Page Up** and **Page Down** move by one screen with a little overlap.
@@ -320,9 +322,6 @@ pages, drag the scrollbar, or use the arrows beside the page number.
 **Option-scroll** works without selecting the card. On iPad, swipe inside
 the selected PDF to scroll and drag its header to move it. Ink follows the
 document as you scroll. Double-click the card to open the original file.
-
-Try the standalone [Field visits board](../../examples/canvas/field_visits.canvas)
-with **Open .canvas**. It contains three sample locations and a tally.
 
 Use **+** or press **A** in selection mode to search for an element and add
 it at the center of the view. To connect it to another card, drag a connector into empty
@@ -334,7 +333,7 @@ you place an element there.
   Drag a marker to move it. **Pins** lets you focus, edit or remove a
   location. **⌘F** searches pin labels. The active map requests background
   tiles as needed. Pins and coordinates remain available offline.
-  **Exporting the board includes exact coordinates.**
+  **Anyone with access to the project can see the exact coordinates.**
 - **Field tally** uses the bundled declarative widget example. **Add**
   and **Subtract** change its count. A duplicate keeps an independent count.
 
@@ -368,9 +367,8 @@ The browser uses Wry with the system WebView. The desktop backends target
 macOS WebKit, Windows WebView2, and Linux X11 with GTK 3 and WebKitGTK 4.1.
 The iOS app keeps opening web links externally.
 
-Switching boards saves changes to a library canvas and remembers the view
-for this library session. Export or discard changes to a standalone
-`.canvas` file before leaving it.
+Castle saves changes automatically. When you switch boards, Castle remembers
+your position and zoom for the rest of the session.
 
 ## Drawing on the calendar and notes
 

@@ -293,12 +293,7 @@ impl CastleApp {
         let Some(library) = self.library_state.snapshot() else {
             return;
         };
-        let Some(active) = self
-            .canvas
-            .active
-            .as_mut()
-            .filter(|active| active.local_path.is_none())
-        else {
+        let Some(active) = &mut self.canvas.active else {
             return;
         };
         let plan = plan_relation_edges(
@@ -316,11 +311,7 @@ impl CastleApp {
     /// the library.
     pub(super) fn card_tasks(&self, from: &str, to: &str) -> Option<(String, String)> {
         let library = self.library_state.snapshot()?;
-        let active = self
-            .canvas
-            .active
-            .as_ref()
-            .filter(|active| active.local_path.is_none())?;
+        let active = self.canvas.active.as_ref()?;
         let task = |id: &str| {
             let node = active
                 .document

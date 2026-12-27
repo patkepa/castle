@@ -931,9 +931,7 @@ pub(super) mod tests {
             .file
             .relative_path;
         click(cx, "app-canvas");
-        app.update(cx, |app, cx| {
-            app.open_canvas_file(Default::default(), Some(path.clone()), cx)
-        });
+        app.update(cx, |app, cx| app.open_canvas(path.clone(), cx));
         cx.run_until_parked();
         let to = cx.debug_bounds("canvas-scroll").unwrap().center();
         drag_first_tab_to(cx, to);
@@ -975,13 +973,9 @@ pub(super) mod tests {
                 .relative_path
         });
         click(cx, "app-canvas");
-        app.update(cx, |app, cx| {
-            app.open_canvas_file(Default::default(), Some(one.clone()), cx)
-        });
+        app.update(cx, |app, cx| app.open_canvas(one.clone(), cx));
         drag_into_tabs(cx, "board-toolbar");
-        app.update(cx, |app, cx| {
-            app.open_canvas_file(Default::default(), Some(two.clone()), cx)
-        });
+        app.update(cx, |app, cx| app.open_canvas(two.clone(), cx));
         cx.run_until_parked();
         let to = cx.debug_bounds("canvas-scroll").unwrap().center();
         drag_first_tab_to(cx, to);
@@ -1000,10 +994,7 @@ pub(super) mod tests {
             click_count: 2,
         });
         cx.run_until_parked();
-        assert_eq!(
-            app.read_with(cx, |app, _| app.current_board()),
-            Some(crate::ui::canvas::Board::Managed(one))
-        );
+        assert_eq!(app.read_with(cx, |app, _| app.current_board()), Some(one));
         let board = client.open_canvas(two).unwrap();
         assert!(
             board.data.nodes[0]
@@ -1025,9 +1016,7 @@ pub(super) mod tests {
             .file
             .relative_path;
         click(cx, "app-canvas");
-        app.update(cx, |app, cx| {
-            app.open_canvas_file(Default::default(), Some(path.clone()), cx)
-        });
+        app.update(cx, |app, cx| app.open_canvas(path.clone(), cx));
         drag_into_tabs(cx, "board-toolbar");
 
         for via_tasks in [false, true] {
@@ -1043,26 +1032,22 @@ pub(super) mod tests {
             assert!(cx.debug_bounds("canvas-new").is_some());
             click(cx, "document-tab-0");
             app.read_with(cx, |app, _| {
-                assert_eq!(
-                    app.current_board(),
-                    Some(crate::ui::canvas::Board::Managed(path.clone()))
-                );
+                assert_eq!(app.current_board(), Some(path.clone()));
                 assert_eq!(app.selected_document_tab(), Some(0));
             });
         }
         click(cx, "app-canvas");
-        click(cx, "canvas-new");
+        click(cx, "welcome-create");
+        cx.simulate_input("Discarded");
+        click(cx, "cancel-create-canvas");
+        click(cx, "welcome-create");
         cx.simulate_input("Second board");
-        app.update(cx, |app, cx| app.save_canvas_action(cx));
-        cx.run_until_parked();
+        click(cx, "confirm-create-canvas");
         let other = app.read_with(cx, |app, _| app.current_board().unwrap());
-        assert_ne!(other, crate::ui::canvas::Board::Managed(path.clone()));
+        assert_eq!(crate::ui::canvas::board_title(&other), "Second board");
         assert!(cx.debug_bounds("document-tab-1").is_none());
         click(cx, "document-tab-0");
-        assert_eq!(
-            app.read_with(cx, |app, _| app.current_board()),
-            Some(crate::ui::canvas::Board::Managed(path))
-        );
+        assert_eq!(app.read_with(cx, |app, _| app.current_board()), Some(path));
         fixture.session.shutdown();
     }
 
@@ -1134,25 +1119,17 @@ pub(super) mod tests {
                 .relative_path
         });
         for board in &boards {
-            app.update(cx, |app, cx| {
-                app.open_canvas_file(Default::default(), Some(board.clone()), cx)
-            });
+            app.update(cx, |app, cx| app.open_canvas(board.clone(), cx));
             cx.run_until_parked();
             drag_into_tabs(cx, "board-toolbar");
         }
         click(cx, "document-tab-2");
         app.read_with(cx, |app, _| {
-            assert_eq!(
-                app.current_board(),
-                Some(crate::ui::canvas::Board::Managed(boards[0].clone()))
-            )
+            assert_eq!(app.current_board(), Some(boards[0].clone()))
         });
         click(cx, "close-document-2");
         app.read_with(cx, |app, _| {
-            assert_eq!(
-                app.current_board(),
-                Some(crate::ui::canvas::Board::Managed(boards[1].clone()))
-            )
+            assert_eq!(app.current_board(), Some(boards[1].clone()))
         });
         click(cx, "document-tab-1");
         app.read_with(cx, |app, _| {

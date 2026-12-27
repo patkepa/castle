@@ -36,10 +36,10 @@ fn data(app: &Entity<CastleApp>, cx: &VisualTestContext) -> JsonCanvas {
 }
 
 #[gpui::test]
-fn right_edge_tools_draw_over_cards_and_edges_and_export_in_board_coordinates(
+fn right_edge_tools_draw_over_cards_and_edges_and_save_in_board_coordinates(
     cx: &mut TestAppContext,
 ) {
-    let (app, cx, fixture) = canvas_window(cx);
+    let (app, cx, _fixture) = canvas_window(cx);
     let original = data(&app, cx);
     let start = position(&app, cx, 50, 60);
     let end = position(&app, cx, 420, 60);
@@ -76,12 +76,10 @@ fn right_edge_tools_draw_over_cards_and_edges_and_export_in_board_coordinates(
         let area = board.drawing.bounds().unwrap();
         assert!(area.x < 50 && area.x + area.width > 420 && area.height < 30);
     });
-    let path = fixture.path().join("export.canvas");
-    CanvasDocument::export_local(&path, None, drawn.clone()).unwrap();
-    let reopened = CanvasDocument::open_local(&path).unwrap();
+    let reopened = save_and_read_board(&app, cx);
     assert_eq!(reopened.data, drawn);
     app.update(cx, |view, cx| {
-        view.canvas.active = Some(OpenCanvas::new(reopened, Some(path), cx.focus_handle()));
+        view.canvas.active = Some(OpenCanvas::new(reopened, cx.focus_handle()));
         let board = view.canvas.active.as_mut().unwrap();
         board.initial_fit = false;
         board.viewport = CanvasViewport {
@@ -430,7 +428,7 @@ fn a_drawing_autosaves_in_a_managed_canvas(cx: &mut TestAppContext) {
     let file = client.create_canvas("Sketch".into()).unwrap();
     let path = file.file.relative_path.clone();
     app.update(cx, |view, cx| {
-        view.canvas.active = Some(OpenCanvas::new(file, None, cx.focus_handle()));
+        view.canvas.active = Some(OpenCanvas::new(file, cx.focus_handle()));
         cx.notify();
     });
     cx.run_until_parked();
@@ -727,8 +725,8 @@ fn a_file_note_underline_uses_the_rendered_paragraph_after_moving_and_zooming(
 }
 
 #[gpui::test]
-fn web_ink_survives_export_and_is_inactive_on_a_different_page(cx: &mut TestAppContext) {
-    let (app, cx, dir) = canvas_window(cx);
+fn web_ink_survives_reopening_and_is_inactive_on_a_different_page(cx: &mut TestAppContext) {
+    let (app, cx, _dir) = canvas_window(cx);
     let address = "https://example.test/one";
     app.update(cx, |view, cx| {
         let board = view.canvas.active.as_mut().unwrap();
@@ -746,9 +744,7 @@ fn web_ink_survives_export_and_is_inactive_on_a_different_page(cx: &mut TestAppC
         saved.nodes[0].properties["castleDrawings"][0]["anchor"]["type"],
         "page"
     );
-    let path = dir.path().join("page.canvas");
-    CanvasDocument::export_local(&path, None, saved.clone()).unwrap();
-    let loaded = CanvasDocument::open_local(&path).unwrap();
+    let loaded = save_and_read_board(&app, cx);
     app.update(cx, |view, cx| {
         let board = view.canvas.active.as_mut().unwrap();
         board.document = loaded;
@@ -920,7 +916,7 @@ fn live_ink_previews_then_merges_an_incoming_board_without_moving_the_camera(
     let path = file.file.relative_path.clone();
     app.update(cx, |view, cx| {
         view.project_cloud.simulate_linked_project();
-        view.canvas.active = Some(OpenCanvas::new(file.clone(), None, cx.focus_handle()));
+        view.canvas.active = Some(OpenCanvas::new(file.clone(), cx.focus_handle()));
         cx.notify();
     });
     cx.run_until_parked();
@@ -1019,13 +1015,11 @@ fn live_ink_previews_then_merges_an_incoming_board_without_moving_the_camera(
 }
 
 #[gpui::test]
-fn standalone_canvas_never_shares_its_path_pointer_or_ink(cx: &mut TestAppContext) {
+fn canvas_home_has_no_board_presence(cx: &mut TestAppContext) {
     let (app, cx, _dir) = canvas_window(cx);
-    click(cx, "canvas-pen");
-    cx.simulate_mouse_down(
-        position(&app, cx, 20, 20),
-        MouseButton::Left,
-        Modifiers::default(),
-    );
-    assert!(app.read_with(cx, |view, cx| view.canvas_presence(cx).is_none()));
+    app.update(cx, |view, cx| {
+        assert!(view.canvas_presence(cx).is_some());
+        view.show_canvas_home();
+        assert!(view.canvas_presence(cx).is_none());
+    });
 }

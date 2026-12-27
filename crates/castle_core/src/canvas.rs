@@ -11,7 +11,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
-use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
+use unicode_normalization::UnicodeNormalization;
 use walkdir::WalkDir;
 
 use crate::{
@@ -122,13 +122,10 @@ impl JsonCanvas {
             "This canvas exceeds the 8 MB limit."
         );
         let object: Value =
-            serde_json::from_str(source).context("This file is not valid JSON Canvas data.")?;
-        ensure!(
-            object.is_object(),
-            "A JSON Canvas file must contain an object."
-        );
+            serde_json::from_str(source).context("Could not read the canvas data.")?;
+        ensure!(object.is_object(), "Invalid canvas data.");
         let document: Self =
-            Self::deserialize(object).context("Invalid JSON Canvas nodes or edges.")?;
+            Self::deserialize(object).context("Invalid canvas cards or connections.")?;
         document.validate()?;
         Ok(document)
     }
@@ -150,10 +147,10 @@ impl JsonCanvas {
         );
         let mut nodes = HashSet::new();
         for (index, node) in self.nodes.iter().enumerate() {
-            ensure!(node.valid(), "JSON Canvas node {} is invalid.", index + 1);
+            ensure!(node.valid(), "Canvas card {} is invalid.", index + 1);
             ensure!(
                 nodes.insert(node.id.as_str()),
-                "JSON Canvas contains duplicate node ID “{}”.",
+                "Two canvas cards have the same ID “{}”.",
                 node.id
             );
         }
@@ -171,15 +168,15 @@ impl JsonCanvas {
                 && optional_text(properties, "toSide", is_side)
                 && optional_text(properties, "fromEnd", is_end)
                 && optional_text(properties, "toEnd", is_end);
-            ensure!(valid, "JSON Canvas edge {} is invalid.", index + 1);
+            ensure!(valid, "Canvas connection {} is invalid.", index + 1);
             ensure!(
                 edges.insert(edge.id.as_str()),
-                "JSON Canvas contains duplicate edge ID “{}”.",
+                "Two canvas connections have the same ID “{}”.",
                 edge.id
             );
             ensure!(
                 nodes.contains(edge.from_node.as_str()) && nodes.contains(edge.to_node.as_str()),
-                "Edge “{}” references a missing node.",
+                "Connection “{}” references a missing card.",
                 edge.id
             );
         }
@@ -242,113 +239,17 @@ pub struct CanvasDocument {
     pub data: JsonCanvas,
 }
 
-impl CanvasDocument {
-    pub fn open_local(path: &Path) -> Result<Self> {
-        let metadata = fs::metadata(path).context("Could not read the selected canvas.")?;
-        ensure!(metadata.is_file(), "Choose a regular Canvas file.");
-        let name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .context("Unsupported canvas filename.")?;
-        let source = read_source(path)?;
-        let data = JsonCanvas::parse(&source)?;
-        let file = describe(name, &metadata)?;
-        Ok(Self {
-            file,
-            data,
-            revision: source_revision(&source),
-        })
-    }
-
-    pub fn export_local(
-        path: &Path,
-        expected_revision: Option<&str>,
-        data: JsonCanvas,
-    ) -> Result<Self> {
-        ensure!(
-            canvas_extension(path),
-            "Choose a filename ending in .canvas."
-        );
-        let name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .context("Unsupported canvas filename.")?;
-        let directory = path
-            .parent()
-            .context("The canvas export has no destination folder.")?;
-        let source = data.serialize()?;
-        match fs::symlink_metadata(path) {
-            Ok(metadata) => {
-                ensure!(
-                    metadata.is_file(),
-                    "The export destination must be a regular file."
-                );
-                if let Some(revision) = expected_revision {
-                    assert_revision(&read_source(path)?, revision).context(
-                        "The standalone canvas changed on disk. Reopen it before replacing it.",
-                    )?;
-                }
-                atomic_replace(path, source.as_bytes())?;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                ensure!(
-                    expected_revision.is_none(),
-                    "The standalone canvas was removed from disk."
-                );
-                write_new_canvas(path, directory, &source)?;
-            }
-            Err(error) => return Err(error).context("Could not read the export destination."),
-        }
-        let file = describe(name, &fs::metadata(path)?)?;
-        Ok(Self {
-            file,
-            data,
-            revision: source_revision(&source),
-        })
-    }
-}
-
 fn write_new_canvas(path: &Path, directory: &Path, source: &str) -> Result<()> {
     let mut temp = tempfile::NamedTempFile::new_in(directory)?;
     temp.write_all(source.as_bytes())?;
     temp.as_file().sync_all()?;
     temp.persist_noclobber(path)
-        .context("Could not create the canvas. Check whether the name already exists.")?;
+        .context("Could not create the canvas. Check whether the title already exists.")?;
     sync_directory(directory);
     Ok(())
 }
 
-pub fn canvas_file_name(name: &str) -> String {
-    let mut stem = String::new();
-    let mut separator = false;
-    for ch in name
-        .nfkd()
-        .filter(|ch| !is_combining_mark(*ch))
-        .flat_map(char::to_lowercase)
-    {
-        if ch.is_ascii_alphanumeric() {
-            if separator && !stem.is_empty() {
-                stem.push('_');
-            }
-            stem.push(ch);
-            separator = false;
-        } else {
-            separator = true;
-        }
-        if stem.len() >= 120 {
-            break;
-        }
-    }
-    stem.truncate(stem.len().min(120));
-    if stem.is_empty() {
-        stem = "untitled_canvas".to_owned();
-    }
-    format!("{stem}.canvas")
-}
-
-/// The filename for a title someone typed over a board. Unlike a new board's
-/// filename it keeps their capitals, accents and spaces, so the title reads
-/// back as they wrote it.
+/// Creation and rename use the same spelling, including capitals, accents and spaces.
 pub fn canvas_title_file_name(title: &str) -> Result<String> {
     let title = title.trim().nfc().collect::<String>();
     let stem = title
@@ -357,16 +258,16 @@ pub fn canvas_title_file_name(title: &str) -> Result<String> {
         .and_then(|at| title.split_at_checked(at))
         .filter(|(_, extension)| extension.eq_ignore_ascii_case(".canvas"))
         .map_or(title.as_str(), |(stem, _)| stem.trim_end());
-    ensure!(!stem.is_empty(), "Enter a name for this canvas.");
+    ensure!(!stem.is_empty(), "Enter a title for this canvas.");
     ensure!(
         !stem.starts_with('.'),
-        "A canvas name cannot start with a period."
+        "A canvas title cannot start with a period."
     );
     ensure!(
         !stem.contains(['/', '\\', ':']) && !stem.chars().any(char::is_control),
-        "A canvas name cannot contain /, \\ or :."
+        "A canvas title cannot contain /, \\ or :."
     );
-    ensure!(stem.len() <= 240, "This canvas name is too long.");
+    ensure!(stem.len() <= 240, "This canvas title is too long.");
     Ok(format!("{stem}.canvas"))
 }
 
@@ -427,7 +328,7 @@ impl<'a> CanvasLibrary<'a> {
                 .path()
                 .strip_prefix(&root)?
                 .to_str()
-                .context("Unsupported canvas filename.")?;
+                .context("Could not read a canvas title.")?;
             files.push(describe(relative, &entry.metadata()?)?);
             if files.len() == MAXIMUM_CANVAS_COUNT {
                 break;
@@ -449,9 +350,11 @@ impl<'a> CanvasLibrary<'a> {
         })
     }
 
-    pub fn create(&self, name: &str) -> Result<CanvasDocument> {
-        let root = self.root(true)?.context("Canvas folder is unavailable.")?;
-        let relative = canvas_file_name(name);
+    pub fn create(&self, title: &str) -> Result<CanvasDocument> {
+        let relative = canvas_title_file_name(title)?;
+        let root = self
+            .root(true)?
+            .context("Canvases are unavailable in this project.")?;
         let path = root.join(&relative);
         let data = JsonCanvas::default();
         let source = data.serialize()?;
@@ -469,7 +372,7 @@ impl<'a> CanvasLibrary<'a> {
         let source = data.serialize()?;
         let current = read_source(&path)?;
         assert_revision(&current, revision)
-            .context("The canvas changed on disk. Reload it before saving.")?;
+            .context("This canvas has changed. Reload it before saving.")?;
         if source != current {
             atomic_replace(&path, source.as_bytes())?;
         }
@@ -504,14 +407,11 @@ impl<'a> CanvasLibrary<'a> {
             match fs::create_dir(&root) {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error).context("Could not create the canvas folder."),
+                Err(error) => return Err(error).context("Could not add a canvas to this project."),
             }
         }
         match fs::symlink_metadata(&root) {
-            Ok(metadata) => ensure!(
-                metadata.is_dir(),
-                "The library canvas folder must be a regular directory."
-            ),
+            Ok(metadata) => ensure!(metadata.is_dir(), "This project cannot store canvases."),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
         }
@@ -530,22 +430,20 @@ impl<'a> CanvasLibrary<'a> {
                 && components
                     .iter()
                     .all(|segment| !segment.is_empty() && !segment.starts_with('.')),
-            "Castle rejected an invalid canvas path."
+            "Invalid canvas reference."
         );
-        let root = self
-            .root(false)?
-            .context("The library has no canvas folder.")?;
+        let root = self.root(false)?.context("This project has no canvases.")?;
         let mut path = root.clone();
         for component in components {
             path.push(component);
             ensure!(
                 !fs::symlink_metadata(&path)?.file_type().is_symlink(),
-                "Castle cannot open canvas symlinks."
+                "Castle cannot open a canvas through a symbolic link."
             );
         }
         let canonical = path.canonicalize()?;
         assert_contained(&root, &canonical)?;
-        ensure!(canonical.is_file(), "The canvas is not a regular file.");
+        ensure!(canonical.is_file(), "This canvas is unavailable.");
         Ok(canonical)
     }
 }
@@ -610,8 +508,9 @@ mod tests {
         let root = temporary.path().canonicalize().unwrap();
         let library = CanvasLibrary::new(&root);
         assert!(library.list().unwrap().is_empty());
-        let created = library.create("Résumé before summer").unwrap();
-        assert_eq!(created.file.name, "resume_before_summer.canvas");
+        assert!(library.create("   ").is_err());
+        let created = library.create("  Résumé before summer  ").unwrap();
+        assert_eq!(created.file.name, "Résumé before summer.canvas");
         assert!(library.create("Résumé before summer").is_err());
         let filename = created.file.relative_path;
         let read = library.read(&filename).unwrap();
@@ -662,28 +561,6 @@ mod tests {
             format!("[a](/new), /new. https://x.test{old} {old}.canvas {old}-2")
         );
         assert!(replace_canvas_address("[a](/canvas?file=b.canvas)", &old, "/new").is_none());
-    }
-
-    #[test]
-    fn standalone_export_keeps_the_input_and_checks_replacing_a_previous_export() {
-        let directory = tempfile::tempdir().unwrap();
-        let original = directory.path().join("input.json");
-        let output = directory.path().join("Export.canvas");
-        let raw = "{\"notesExtension\":true,\"nodes\":[],\"edges\":[]}";
-        fs::write(&original, raw).unwrap();
-        let mut local = CanvasDocument::open_local(&original).unwrap();
-        local.data.extensions.insert("edited".into(), true.into());
-        let saved = CanvasDocument::export_local(&output, None, local.data.clone()).unwrap();
-        assert_eq!(fs::read_to_string(&original).unwrap(), raw);
-        assert_eq!(
-            CanvasDocument::open_local(&output).unwrap().data,
-            local.data
-        );
-        let external = b"{\"external\":true}";
-        fs::write(&output, external).unwrap();
-        let result = CanvasDocument::export_local(&output, Some(&saved.revision), local.data);
-        assert!(result.is_err());
-        assert_eq!(fs::read(output).unwrap(), external);
     }
 
     #[cfg(unix)]

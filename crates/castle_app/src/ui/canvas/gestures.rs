@@ -14,7 +14,7 @@ use gpui::{
 
 type WorldPoint = (f64, f64);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PlacementTool {
     Card(CanvasNodeKind),
     Map,
@@ -202,14 +202,7 @@ impl CastleApp {
         kind: Option<PlacementTool>,
         cx: &mut Context<Self>,
     ) {
-        if kind.is_some_and(|tool| {
-            !self
-                .canvas
-                .active
-                .as_ref()
-                .is_some_and(|a| tool.available(a.local_path.is_none()))
-        }) || !self.apply_canvas_value(cx)
-        {
+        if kind.is_some_and(|tool| !tool.available()) || !self.apply_canvas_value(cx) {
             return;
         }
         if let Some(active) = &mut self.canvas.active {
@@ -393,10 +386,9 @@ impl CastleApp {
         if self.canvas.opening
             || self.canvas.confirm_reload
             || self.canvas.importing
-            || !self.canvas.active.as_ref().is_some_and(|a| {
-                tool.available(a.local_path.is_none())
-                    && (source.is_none() || tool.spec().wire.is_some())
-            })
+            || self.canvas.active.is_none()
+            || !tool.available()
+            || (source.is_some() && tool.spec().wire.is_none())
         {
             return;
         }

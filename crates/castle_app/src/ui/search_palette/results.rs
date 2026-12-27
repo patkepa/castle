@@ -52,8 +52,8 @@ const PAGES: [(&str, &str, &str, &str, &str); 7] = [
     ),
     (
         "Canvas",
-        "Create visual maps in JSON Canvas",
-        "whiteboard mind map obsidian json canvas",
+        "Connect notes, tasks, and ideas on a board",
+        "whiteboard mind map cards drawing canvas",
         "/canvas",
         "grid-view",
     ),

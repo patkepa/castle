@@ -55,20 +55,13 @@ fn port(r: Rect, side: Option<&str>, other: Rect) -> (i64, i64) {
 
 pub(super) fn snapshot(
     library: &AppSnapshot,
-    board: &Board,
+    board: &str,
     data: JsonCanvas,
     selection: bool,
 ) -> Result<CastleContext> {
-    let path = match board {
-        Board::Managed(path) => std::path::Path::new(path),
-        Board::Local(path) => path,
-    };
-    let mut title = board_title(
-        path.file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("Canvas"),
-    );
-    let mut key = format!("{board:?}");
+    let mut title = board_title(board);
+    // Keep the attachment ID used by existing chat drafts.
+    let mut key = format!("Managed({board:?})");
     if selection {
         ensure!(!data.nodes.is_empty(), "Select the cards again.");
         write!(title, " · {} selected", data.nodes.len()).unwrap();

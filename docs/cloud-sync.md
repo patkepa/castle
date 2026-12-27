@@ -25,7 +25,7 @@ Open **Sync & devices** from settings or the sync indicator in the top bar. The 
 - A device working in the same project can show its current note, canvas or section. Other active project members appear separately. You can see their display names without managing their devices.
 - Select a lost or unused device and confirm **Remove device** to revoke access. **Unpair this device** removes the one you’re using. Downloaded files remain on it.
 
-Open the same project canvas on two devices to see labeled pointers and strokes as they form. Each device keeps its own pan and zoom. Standalone canvases outside the project stay private. In a shared note you can see the other device’s caret. Text follows after a short pause or during continuous typing. Use **Review conflicts** if edits overlap.
+Open the same canvas on two devices to see labeled pointers and strokes as they form. Each device keeps its own pan and zoom. In a shared note you can see the other device’s caret. Text follows after a short pause or during continuous typing. Use **Review conflicts** if edits overlap.
 
 Project members, including viewers, can see the display name, device type and active project location. Only writers can send ink previews. The host keeps these updates in memory. They expire after ten seconds without a heartbeat and stay out of project files, backups and history.
 

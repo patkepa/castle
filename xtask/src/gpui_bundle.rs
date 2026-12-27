@@ -250,12 +250,6 @@ fn desktop_info_plist(name: &str, bundle_id: &str, version: &str) -> String {
       <key>LSHandlerRank</key><string>Owner</string>
     </dict>
     <dict>
-      <key>CFBundleTypeName</key><string>JSON Canvas</string>
-      <key>CFBundleTypeRole</key><string>Editor</string>
-      <key>CFBundleTypeExtensions</key><array><string>canvas</string></array>
-      <key>LSHandlerRank</key><string>Alternate</string>
-    </dict>
-    <dict>
       <key>CFBundleTypeName</key><string>OpenDocument Spreadsheet</string>
       <key>CFBundleTypeRole</key><string>Editor</string>
       <key>CFBundleTypeExtensions</key><array><string>ods</string></array>

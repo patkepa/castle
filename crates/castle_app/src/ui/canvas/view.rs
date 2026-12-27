@@ -1,9 +1,10 @@
-use super::{CastleApp, OpenCanvas, canvas_button, canvas_file_name};
+use super::{CastleApp, OpenCanvas, canvas_button, rename::TitleEditor};
 use super::{PlacementTool, drawing::Tool, elements::tools};
 use crate::{
     theme::*,
     ui::{
         actions::*,
+        controls::{button, form_input, primary_action},
         icons::icon,
         text_input::{Paste, Redo, SelectAll, Undo},
     },
@@ -15,10 +16,13 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants},
 };
 
-/// Castle names a new board's file in lowercase, with underscores for spaces.
-/// Any other name was written by a person and is shown as it is.
-pub(in crate::ui) fn board_title(file: &str) -> String {
-    let stem = file.strip_suffix(".canvas").unwrap_or(file);
+/// Older boards used lowercase slugs. Keep those readable alongside typed titles.
+pub(in crate::ui) fn board_title(path: &str) -> String {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let stem = match name.rsplit_once('.') {
+        Some((stem, ext)) if ext.eq_ignore_ascii_case("canvas") => stem,
+        _ => name,
+    };
     let written = |ch: char| ch.is_whitespace() || ch.is_uppercase();
     if stem.contains(['_', '-']) && !stem.contains(written) {
         crate::ui::library::title_case(stem)
@@ -44,7 +48,7 @@ impl CastleApp {
                     .is_some_and(|a| a.live.is_some() || a.picker.is_some())
                 {
                     "CastleCanvas CastleWidget"
-                } else if !self.canvas.creating
+                } else if self.canvas.creating.is_none()
                     && self.canvas.active.as_ref().is_some_and(|a| {
                         a.live.is_none()
                             && !a.selected.is_empty()
@@ -63,7 +67,7 @@ impl CastleApp {
                 let Some(active) = &this.canvas.active else {
                     return;
                 };
-                if this.canvas.creating
+                if this.canvas.creating.is_some()
                     || active.card_dialog.is_some()
                     || active.menu_open()
                     || (active.live.is_some() && event.keystroke.key != "space")
@@ -98,8 +102,8 @@ impl CastleApp {
                             if active.drawing.tool != Some(tool) {
                                 this.choose_drawing_tool(tool, window, cx);
                             }
-                        } else if let Some(spec) = tools(active.local_path.is_none())
-                            .find(|s| s.shortcut.is_some_and(|(k, _)| k == key))
+                        } else if let Some(spec) =
+                            tools().find(|s| s.shortcut.is_some_and(|(k, _)| k == key))
                         {
                             this.select_element_tool(spec.tool, cx);
                         } else {
@@ -199,12 +203,12 @@ impl CastleApp {
                     .when(
                         self.canvas.active.is_none()
                             && !self.canvas.opening
-                            && !self.canvas.creating,
+                            && self.canvas.creating.is_none(),
                         |canvas| canvas.child(self.canvas_welcome(cx)),
                     ),
             )
-            .when(self.canvas.creating, |page| {
-                page.child(self.canvas_dialog(self.render_create_canvas(cx), cx))
+            .when_some(self.canvas.creating.as_ref(), |page, editor| {
+                page.child(self.canvas_dialog(self.render_create_canvas(editor, cx), cx))
             })
             .when_some(
                 self.canvas
@@ -247,23 +251,11 @@ impl CastleApp {
                 28,
                 ACCENT_HOVER,
             ));
-        let actions = div()
-            .flex()
-            .gap_2()
-            .child(
-                canvas_button("welcome-create", "Create canvas", true)
-                    .on_click(cx.listener(|this, _, w, cx| this.begin_new_canvas(w, cx))),
-            )
-            .child(
-                canvas_button("welcome-open", "Open .canvas", false)
-                    .on_click(cx.listener(|this, _, _, cx| this.pick_local_canvas(cx))),
-            );
         let heading = if loading {
             "Reading your canvases…"
         } else {
             "Map ideas in open space"
         };
-        let description = "Create text, note, link, and group cards, then connect them in the open JSON Canvas format used by Obsidian.";
         div()
             .relative()
             .flex_1()
@@ -287,9 +279,17 @@ impl CastleApp {
                     .text_center()
                     .text_color(rgb(MUTED))
                     .text_size(px(11.))
-                    .child(description),
+                    .child(
+                        "Bring notes, tasks, and images together. Draw connections between them.",
+                    ),
             )
-            .when(!loading, |welcome| welcome.child(actions))
+            .when(!loading, |welcome| {
+                welcome.child(
+                    primary_action("welcome-create", "Create canvas", cx)
+                        .h(self.metrics().canvas_action)
+                        .on_click(cx.listener(|this, _, w, cx| this.begin_new_canvas(w, cx))),
+                )
+            })
     }
 
     fn canvas_toolbar(&self) -> Div {
@@ -333,11 +333,11 @@ impl CastleApp {
             )
     }
 
-    fn render_create_canvas(&self, cx: &mut Context<Self>) -> Div {
-        let name = canvas_file_name(self.canvas.name.read(cx).text());
+    fn render_create_canvas(&self, editor: &TitleEditor, cx: &mut Context<Self>) -> Div {
+        let height = self.metrics().canvas_action;
         div()
             .p_4()
-            .gap_2()
+            .gap_3()
             .flex()
             .flex_col()
             .child(
@@ -348,23 +348,41 @@ impl CastleApp {
             )
             .child(
                 div()
-                    .text_size(px(10.))
-                    .text_color(rgb(MUTED))
-                    .child("Saved as an Obsidian-compatible .canvas file."),
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_xs().text_color(rgb(MUTED)).child("Title"))
+                    .child(form_input(
+                        &editor.input,
+                        "create-canvas-title",
+                        "Canvas title",
+                        SaveNote,
+                    ))
+                    .when_some(editor.error.clone(), |field, error| {
+                        field.child(
+                            div()
+                                .debug_selector(|| "create-canvas-error".into())
+                                .text_xs()
+                                .text_color(rgb(DANGER))
+                                .child(error),
+                        )
+                    }),
             )
-            .child(div().mt_2().text_size(px(10.)).child("Name"))
-            .child(self.canvas.name.clone())
-            .child(div().text_xs().text_color(rgb(MUTED)).child(name))
             .child(
-                canvas_button("confirm-create-canvas", "Create canvas", true)
-                    .on_click(cx.listener(|this, _, _, cx| this.save_canvas_action(cx))),
-            )
-            .child(
-                canvas_button("cancel-create-canvas", "Cancel", false).on_click(cx.listener(
-                    |this, _, window, cx| {
-                        this.cancel_canvas_action(window, cx);
-                    },
-                )),
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(button("cancel-create-canvas", "Cancel").h(height).on_click(
+                        cx.listener(|this, _, window, cx| {
+                            this.cancel_canvas_action(window, cx);
+                        }),
+                    ))
+                    .child(
+                        primary_action("confirm-create-canvas", "Create canvas", cx)
+                            .h(height)
+                            .on_click(cx.listener(|this, _, _, cx| this.save_canvas_action(cx))),
+                    ),
             )
     }
 
@@ -446,9 +464,9 @@ impl CastleApp {
                         .items_center()
                         .gap_3()
                         .bg(rgb(PANEL))
-                        .child("Discard unsaved changes and reopen the saved file?")
+                        .child("Discard unsaved changes to this canvas?")
                         .child(
-                            canvas_button("canvas-confirm-reload", "Discard and reopen", true)
+                            canvas_button("canvas-confirm-reload", "Discard changes", true)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.reload_current_canvas(cx);
                                 })),
@@ -538,35 +556,19 @@ impl CastleApp {
             .border_1()
             .border_color(rgb(LINE))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_canvas_menu(cx)))
-            .when(active.local_path.is_none(), |menu| {
-                menu.child(canvas_button("canvas-save", "Save canvas", false).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.close_canvas_menu(cx);
-                        this.save_canvas_action(cx);
-                    }),
-                ))
-                .child(
-                    canvas_button("canvas-import", "Import media…", false).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.close_canvas_menu(cx);
-                            this.pick_canvas_media(None, cx);
-                        },
-                    )),
-                )
-                .child(
-                    canvas_button("canvas-paste-image", "Paste image", false).on_click(
-                        cx.listener(|this, _, window, cx| {
-                            this.close_canvas_menu(cx);
-                            this.paste_canvas_image(None, window, cx);
-                        }),
-                    ),
-                )
-            })
             .child(
-                canvas_button("canvas-export", "Export .canvas…", false).on_click(cx.listener(
+                canvas_button("canvas-import", "Import media…", false).on_click(cx.listener(
                     |this, _, _, cx| {
                         this.close_canvas_menu(cx);
-                        this.export_canvas(cx);
+                        this.pick_canvas_media(None, cx);
+                    },
+                )),
+            )
+            .child(
+                canvas_button("canvas-paste-image", "Paste image", false).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.close_canvas_menu(cx);
+                        this.paste_canvas_image(None, window, cx);
                     },
                 )),
             )
@@ -611,7 +613,7 @@ impl CastleApp {
     }
 
     fn render_canvas_tools(&self, active: &OpenCanvas, cx: &mut Context<Self>) -> Div {
-        let tools = tools(active.local_path.is_none()).filter_map(|s| {
+        let tools = tools().filter_map(|s| {
             let label = match s.tool {
                 PlacementTool::Map => "Pinned location",
                 _ => s.shortcut?.1,

@@ -346,11 +346,7 @@ impl CastleApp {
         board.synced.pointer = Some(position);
         draft.update(board, board.canvas_world_point(Some(position)), true, None);
         let preview = match &draft {
-            Draft::Draw { id, mark, .. }
-                if board.local_path.is_none() && self.project_cloud.linked() =>
-            {
-                Some(mark.preview(id))
-            }
+            Draft::Draw { id, mark, .. } if self.project_cloud.linked() => Some(mark.preview(id)),
             _ => None,
         };
         match draft.commit(board) {

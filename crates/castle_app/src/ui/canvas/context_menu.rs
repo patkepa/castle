@@ -20,7 +20,7 @@ impl CastleApp {
                 return menu;
             };
             if view.route != Route::Canvas
-                || view.canvas.creating
+                || view.canvas.creating.is_some()
                 || view.canvas.opening
                 || active.card_dialog.is_some()
                 || active.menu_open()
@@ -42,7 +42,6 @@ impl CastleApp {
                 })
                 .max_by_key(|node| node.kind != CanvasNodeKind::Group)
                 .map(|node| node.id.clone());
-            let managed = active.local_path.is_none();
             let board = active.focus.clone();
             if !app.update(cx, |this, cx| {
                 if !this.apply_canvas_value(cx) {
@@ -73,7 +72,7 @@ impl CastleApp {
             };
             if hit.is_none() {
                 let mut menu = menu;
-                for spec in tools(managed) {
+                for spec in tools() {
                     let (label, tool) = (spec.label, spec.tool);
                     let current = current.clone();
                     menu = menu.item(popup_item(&app, cx, label, move |this, window, cx| {
@@ -82,19 +81,16 @@ impl CastleApp {
                         }
                     }));
                 }
-                if managed {
-                    menu = menu.separator().item(popup_item(
-                        &app,
-                        cx,
-                        "Paste image",
-                        move |this, window, cx| {
-                            if current(this) {
-                                this.paste_canvas_image(Some(point), window, cx);
-                            }
-                        },
-                    ));
-                }
-                return menu;
+                return menu.separator().item(popup_item(
+                    &app,
+                    cx,
+                    "Paste image",
+                    move |this, window, cx| {
+                        if current(this) {
+                            this.paste_canvas_image(Some(point), window, cx);
+                        }
+                    },
+                ));
             }
             let item = |label, action: fn(&mut Self, &mut Context<Self>)| {
                 let current = current.clone();

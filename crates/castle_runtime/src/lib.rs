@@ -53,8 +53,7 @@ pub use castle_core::{
 };
 pub use castle_core::{
     CanvasDocument, CanvasEdge, CanvasElement, CanvasMediaKind, CanvasNode, CanvasNodeKind,
-    JsonCanvas, ManagedCanvas, canvas_address, canvas_file_name, canvas_title_file_name,
-    resolve_canvas_media,
+    JsonCanvas, ManagedCanvas, canvas_address, canvas_title_file_name, resolve_canvas_media,
 };
 use castle_core::{CanvasLibrary, SheetLibrary};
 pub use castle_core::{DrawingChange, DrawingFile, DrawingPage};

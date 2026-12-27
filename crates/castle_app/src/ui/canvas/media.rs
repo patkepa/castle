@@ -61,9 +61,6 @@ impl CastleApp {
         let Some(active) = &self.canvas.active else {
             return false;
         };
-        if active.local_path.is_some() {
-            return false;
-        }
         if active.has_draft(cx) {
             self.canvas.error =
                 Some("Apply or revert the current card edit before importing.".into());
@@ -148,7 +145,7 @@ impl CastleApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.canvas.creating || !self.can_import_canvas_media(cx) {
+        if self.canvas.creating.is_some() || !self.can_import_canvas_media(cx) {
             return;
         }
         let Some(active) = &self.canvas.active else {
@@ -271,8 +268,7 @@ impl CastleApp {
             return;
         };
         if !file.starts_with("assets/") {
-            self.canvas.error =
-                Some("Move the media file into the library assets folder to open it.".into());
+            self.canvas.error = Some("Import this media into the project to open it.".into());
         } else {
             match resolve_canvas_media(library.library_root(), file) {
                 Ok(path) => {

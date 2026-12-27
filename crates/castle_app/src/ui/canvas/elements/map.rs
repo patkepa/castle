@@ -280,7 +280,7 @@ impl MapInstance {
                         .py_1()
                         .text_xs()
                         .text_color(rgb(MUTED))
-                        .child("Board exports include exact coordinates."),
+                        .child("Exact coordinates are saved in this canvas."),
                 )
                 .when(pins.is_empty(), |list| {
                     list.child(

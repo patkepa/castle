@@ -71,7 +71,7 @@ impl NotePicker {
         }
         if exact.is_none() && (raw.contains('/') || std::path::Path::new(raw).extension().is_some())
         {
-            rows.push(("Use file path", raw));
+            rows.push(("Add reference", raw));
         }
         rows
     }
@@ -123,7 +123,7 @@ impl CastleApp {
                         TextInputKind::FormField("canvas-new-card")
                     },
                     if kind == CanvasNodeKind::File {
-                        "Search notes or enter a library path"
+                        "Search notes by title"
                     } else {
                         "Web address"
                     },
@@ -357,7 +357,7 @@ impl CastleApp {
             .flex_col()
             .gap_2()
             .child(if dialog.kind == CanvasNodeKind::File {
-                "Add note or file"
+                "Add note"
             } else {
                 "Add web link"
             })
@@ -368,7 +368,7 @@ impl CastleApp {
                         div()
                             .text_xs()
                             .text_color(rgb(MUTED))
-                            .child("No matching notes. Try another title or enter a file path."),
+                            .child("No matching notes. Try another title."),
                     );
                 }
                 form.child(
@@ -378,6 +378,10 @@ impl CastleApp {
                         .overflow_y_scroll()
                         .track_scroll(&picker.scroll)
                         .children(rows.into_iter().enumerate().map(|(index, (title, path))| {
+                            let location = library
+                                .note_by_source(path)
+                                .map(note_location)
+                                .unwrap_or_else(|| path.to_owned());
                             let path = path.to_owned();
                             canvas_button(
                                 SharedString::from(format!("choose-{path}")),
@@ -385,7 +389,7 @@ impl CastleApp {
                                     .min_w_0()
                                     .flex_1()
                                     .truncate()
-                                    .child(format!("{title} · {path}")),
+                                    .child(format!("{title} · {location}")),
                                 index == picker.selection,
                             )
                             .on_click(cx.listener(
@@ -416,6 +420,19 @@ impl CastleApp {
                     )),
             )
     }
+}
+
+pub(super) fn linked_document(node: &CanvasNode) -> Option<Document> {
+    node.text("url")
+        .filter(|_| node.kind == CanvasNodeKind::Link)
+        .and_then(Document::from_address)
+}
+
+pub(super) fn note_location(note: &castle_runtime::CatalogNote) -> String {
+    note.relative_path
+        .rsplit('/')
+        .nth(1)
+        .map_or_else(|| note.section_label.clone(), castle_runtime::folder_label)
 }
 
 pub(super) fn canvas_web_url(raw: &str) -> Option<Url> {

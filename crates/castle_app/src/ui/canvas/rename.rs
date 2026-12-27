@@ -1,7 +1,7 @@
-//! A board is titled by its file, so editing the title renames the file.
+//! The title field shared by new canvases and toolbar renames.
 
 use castle_runtime::{
-    CanvasDocument, UpdateViewPreference, canvas_title_file_name, locale_compare,
+    CanvasDocument, ManagedCanvas, UpdateViewPreference, canvas_title_file_name, locale_compare,
 };
 use gpui::{
     Context, Div, Entity, Focusable, FontWeight, MouseButton, Subscription, Window, div,
@@ -9,25 +9,98 @@ use gpui::{
 };
 use gpui_kit::component::input::{InputEvent, InputState};
 
-use super::{CastleApp, OpenCanvas, board_title, view::CanvasTooltip, viewport::Board};
+use super::{CastleApp, OpenCanvas, board_title, view::CanvasTooltip};
 use crate::{
     theme::*,
     ui::{actions::SaveNote, controls::form_input, document_tabs::Document},
 };
 
+pub(super) struct TitleEditor {
+    pub input: Entity<InputState>,
+    pub error: Option<String>,
+    _changes: Subscription,
+}
+
+impl TitleEditor {
+    pub fn new(title: String, window: &mut Window, cx: &mut Context<CastleApp>) -> Self {
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Canvas title")
+                .default_value(title)
+        });
+        input.update(cx, |input, cx| input.select_all(window, cx));
+        input.focus_handle(cx).focus(window, cx);
+        let changes = cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
+            if !matches!(event, InputEvent::Change) {
+                return;
+            }
+            let editor = this.canvas.creating.as_mut().or_else(|| {
+                match this.canvas.active.as_mut()?.rename.as_mut()? {
+                    Rename::Editing(editor) => Some(editor),
+                    Rename::Saving(_) => None,
+                }
+            });
+            if let Some(editor) = editor
+                && editor.input == input
+                && editor.error.take().is_some()
+            {
+                cx.notify();
+            }
+        });
+        Self {
+            input,
+            error: None,
+            _changes: changes,
+        }
+    }
+
+    pub fn submit(
+        &mut self,
+        files: &[ManagedCanvas],
+        current: Option<&ManagedCanvas>,
+        cx: &mut Context<CastleApp>,
+    ) -> Option<String> {
+        let title = self.input.read(cx).value().trim().to_owned();
+        if let Some(file) = current
+            && (title.is_empty() || title == board_title(&file.name))
+        {
+            return Some(title);
+        }
+        let problem = match canvas_title_file_name(&title) {
+            Err(problem) => Some(problem.to_string()),
+            Ok(name) => {
+                let folder = current
+                    .and_then(|file| file.relative_path.strip_suffix(&file.name))
+                    .unwrap_or("");
+                let path = format!("{folder}{name}").to_lowercase();
+                let display = board_title(&name).to_lowercase();
+                files
+                    .iter()
+                    .any(|other| {
+                        current.is_none_or(|file| other.relative_path != file.relative_path)
+                            && (other.relative_path.to_lowercase() == path
+                                || board_title(&other.name).to_lowercase() == display)
+                    })
+                    .then(|| "Another canvas has this title.".to_owned())
+            }
+        };
+        if let Some(problem) = problem {
+            self.error = Some(problem);
+            cx.notify();
+            return None;
+        }
+        Some(title)
+    }
+}
+
 pub(super) enum Rename {
-    Editing {
-        input: Entity<InputState>,
-        error: Option<String>,
-        _changes: Subscription,
-    },
-    /// The title chosen for the board, until its file has the new name.
+    Editing(TitleEditor),
     Saving(String),
 }
 
 impl OpenCanvas {
     pub(super) fn editing_title(&self) -> bool {
-        matches!(self.rename, Some(Rename::Editing { .. }))
+        matches!(self.rename, Some(Rename::Editing(_)))
     }
 
     pub(super) fn saving_title(&self) -> bool {
@@ -44,68 +117,29 @@ impl CastleApp {
             .canvas
             .active
             .as_mut()
-            .filter(|active| active.local_path.is_none() && active.rename.is_none())
+            .filter(|active| active.rename.is_none())
         else {
             return;
         };
         let title = board_title(&active.document.file.name);
-        let input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Canvas name")
-                .default_value(title)
-        });
-        input.update(cx, |input, cx| input.select_all(window, cx));
-        input.focus_handle(cx).focus(window, cx);
-        let changes = cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change)
-                && let Some(active) = &mut this.canvas.active
-                && let Some(Rename::Editing { error, .. }) = &mut active.rename
-                && error.take().is_some()
-            {
-                cx.notify();
-            }
-        });
-        active.rename = Some(Rename::Editing {
-            input,
-            error: None,
-            _changes: changes,
-        });
+        active.rename = Some(Rename::Editing(TitleEditor::new(title, window, cx)));
         cx.notify();
     }
 
-    /// Takes the typed title. One that can't be used stays open for a change.
     fn submit_canvas_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(active) = &mut self.canvas.active else {
             return;
         };
-        let Some(Rename::Editing { input, error, .. }) = &mut active.rename else {
+        let Some(Rename::Editing(editor)) = &mut active.rename else {
             return;
         };
-        let title = input.read(cx).value().trim().to_owned();
         let file = &active.document.file;
+        let Some(title) = editor.submit(&self.canvas.files, Some(file), cx) else {
+            return;
+        };
         if title.is_empty() || title == board_title(&file.name) {
             active.rename = None;
             active.focus.focus(window, cx);
-            cx.notify();
-            return;
-        }
-        let folder = file.relative_path.strip_suffix(&file.name).unwrap_or("");
-        let problem = match canvas_title_file_name(&title) {
-            Err(problem) => Some(problem.to_string()),
-            Ok(name) => {
-                let path = format!("{folder}{name}").to_lowercase();
-                self.canvas
-                    .files
-                    .iter()
-                    .any(|other| {
-                        other.relative_path != file.relative_path
-                            && other.relative_path.to_lowercase() == path
-                    })
-                    .then(|| "Another canvas has this name.".to_owned())
-            }
-        };
-        if problem.is_some() {
-            *error = problem;
             cx.notify();
             return;
         }
@@ -122,9 +156,9 @@ impl CastleApp {
     pub(super) fn leave_canvas_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.submit_canvas_rename(window, cx);
         if let Some(active) = &mut self.canvas.active
-            && let Some(Rename::Editing { error, .. }) = &mut active.rename
+            && let Some(Rename::Editing(editor)) = &mut active.rename
         {
-            self.canvas.error = error.take();
+            self.canvas.error = editor.error.take();
             active.rename = None;
             cx.notify();
         }
@@ -190,8 +224,8 @@ impl CastleApp {
     ) {
         let new = document.file.relative_path.clone();
         self.document_tabs.replace(
-            &Document::Canvas(Board::Managed(old.to_owned())),
-            &Document::Canvas(Board::Managed(new.clone())),
+            &Document::Canvas(old.to_owned()),
+            &Document::Canvas(new.clone()),
         );
         if self.library_state.preferences().last_opened_canvas == old {
             self.update_preference(UpdateViewPreference::LastOpenedCanvas(new), cx);
@@ -203,7 +237,7 @@ impl CastleApp {
         let Some(active) = &mut self.canvas.active else {
             return;
         };
-        active.synced.base = Some(document.data.clone());
+        active.synced.base = document.data.clone();
         if active.change == active.saved {
             // A board may link to itself.
             active.document = document;
@@ -222,7 +256,7 @@ impl CastleApp {
             .items_center()
             .gap_2();
         let title = match &active.rename {
-            Some(Rename::Editing { input, error, .. }) => {
+            Some(Rename::Editing(editor)) => {
                 return row.child(
                     div()
                         .debug_selector(|| "canvas-title-editor".into())
@@ -240,10 +274,15 @@ impl CastleApp {
                             this.submit_canvas_rename(window, cx)
                         }))
                         .child(
-                            form_input(input, "canvas-title-input", "Canvas name", SaveNote)
-                                .w(px(280.)),
+                            form_input(
+                                &editor.input,
+                                "canvas-title-input",
+                                "Canvas title",
+                                SaveNote,
+                            )
+                            .w(px(280.)),
                         )
-                        .children(error.clone().map(|error| {
+                        .children(editor.error.clone().map(|error| {
                             div()
                                 .debug_selector(|| "canvas-title-error".into())
                                 .min_w_0()
@@ -257,13 +296,7 @@ impl CastleApp {
             Some(Rename::Saving(title)) => title.clone(),
             None => board_title(&active.document.file.name),
         };
-        let editable = active.local_path.is_none();
-        let filename = active.document.file.name.clone();
-        let hint = if editable {
-            format!("{filename} · Double-click to rename")
-        } else {
-            filename
-        };
+        let hint = format!("{title} · Double-click to rename");
         row.child(
             div()
                 .id("canvas-board-title")
@@ -273,13 +306,11 @@ impl CastleApp {
                 .text_sm()
                 .font_weight(FontWeight::SEMIBOLD)
                 .tooltip(move |_, cx| cx.new(|_| CanvasTooltip(hint.clone().into())).into())
-                .when(editable, |title| {
-                    title.on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
-                        if event.click_count() == 2 {
-                            this.begin_canvas_rename(window, cx);
-                        }
-                    }))
-                })
+                .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
+                    if event.click_count() == 2 {
+                        this.begin_canvas_rename(window, cx);
+                    }
+                }))
                 .child(title),
         )
     }

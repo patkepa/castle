@@ -29,7 +29,7 @@ fn matches_card(node: &CanvasNode, query: &str, library: Option<&AppSnapshot>) -
 
 impl CastleApp {
     pub(in crate::ui) fn open_canvas_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.canvas.creating
+        if self.canvas.creating.is_some()
             || self.canvas.opening
             || self
                 .canvas
