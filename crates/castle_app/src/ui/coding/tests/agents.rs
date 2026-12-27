@@ -305,16 +305,22 @@ fn one_menu_offers_every_model_until_the_first_message(cx: &mut gpui::TestAppCon
         use gpui_kit::test::TestWindowExt;
         window.render_frame(cx);
         let menu = window.within("popup-menu");
-        let rows = ["codex-a", "claude-a", "codex-b", "claude-b"]
-            .map(|id| menu.find_by_label(id).bounds().origin.y);
+        let rows =
+            ["codex-a", "claude-a", "Obsolete"].map(|id| menu.find_by_label(id).bounds().origin.y);
         assert!(rows.windows(2).all(|pair| pair[0] < pair[1]));
     });
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
 
     // Choosing a model also chooses its agent.
-    choose_menu_item(cx, "code-model", "claude-b");
-    check_menu_selection(cx, "code-model", "claude-b");
+    choose_obsolete(cx, "code-model", "claude-b");
+    open_obsolete(cx, "code-model", "claude-b");
+    cx.update(|window, _| {
+        use gpui_kit::test::TestQueryExt;
+        assert_eq!(window.find_by_label("claude-b").checked(), Some(true));
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
     cx.update(|window, cx| {
         let t = app.read(cx).coding.current();
         assert_eq!(t.agent, Agent::Claude);
@@ -334,13 +340,13 @@ fn one_menu_offers_every_model_until_the_first_message(cx: &mut gpui::TestAppCon
     open_settings(cx);
     choose_menu_item(cx, "code-thread-model", "claude-a");
     assert!(!menu_lists(cx, "code-default-model", "codex-a"));
-    choose_menu_item(cx, "code-default-model", "claude-b");
+    choose_obsolete(cx, "code-default-model", "claude-b");
     choose_menu_item(cx, "code-default-effort", "High");
-    choose_menu_item(cx, "code-thread-model", "codex-b");
+    choose_obsolete(cx, "code-thread-model", "codex-b");
     click(cx, "code-panel-close");
 
     // The effort saved for a model comes with it.
-    choose_menu_item(cx, "code-model", "claude-b");
+    choose_obsolete(cx, "code-model", "claude-b");
     app.update(cx, |app, _| {
         let t = app.coding.current();
         assert_eq!(t.options.effort.as_deref(), Some("high"));

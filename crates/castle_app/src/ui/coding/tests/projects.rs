@@ -214,6 +214,11 @@ fn shift_arrows_cycle_open_chats_in_sidebar_order(cx: &mut gpui::TestAppContext)
     step(cx, "f6 shift-right", 2);
     step(cx, "shift-down", 3);
 
+    click(cx, "code-pinned");
+    assert!(cx.debug_bounds("code-thread-0").is_none());
+    click(cx, "code-thread-1");
+    step(cx, "shift-down", 2);
+    click(cx, "code-pinned");
     click(cx, "code-project-other");
     click(cx, "code-thread-0");
     step(cx, "shift-down", 3);

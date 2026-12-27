@@ -1,6 +1,6 @@
 //! The list of agents beside the page. Each project is one group, whichever
 //! worktrees its agents work in.
-use super::projects::{Group, name};
+use super::projects::{Saved, name};
 use super::view::{caption, column, row, worktree_mark};
 use super::*;
 use crate::{
@@ -9,7 +9,6 @@ use crate::{
         actions::CycleAgentThread,
         controls::{button, toolbar_button},
         icons::{icon, motion::disclosure},
-        sidebar::sidebar_label,
     },
 };
 use gpui::{
@@ -115,16 +114,64 @@ fn with_menu(
         .into_any_element()
 }
 
+enum Category {
+    Pinned,
+    Threads,
+    Recent,
+    Project(PathBuf),
+}
+
+impl Category {
+    fn collapsed(&self, saved: &Saved) -> bool {
+        match self {
+            Self::Pinned => saved.pinned_collapsed,
+            Self::Threads => saved.threads_collapsed,
+            Self::Recent => saved.recent_collapsed,
+            Self::Project(path) => saved.collapsed.contains(path),
+        }
+    }
+
+    fn toggle(&self, saved: &mut Saved) {
+        let collapsed = !self.collapsed(saved);
+        match self {
+            Self::Pinned => saved.pinned_collapsed = collapsed,
+            Self::Threads => saved.threads_collapsed = collapsed,
+            Self::Recent => saved.recent_collapsed = collapsed,
+            Self::Project(path) => {
+                if collapsed {
+                    saved.collapsed.insert(path.clone());
+                } else {
+                    saved.collapsed.remove(path);
+                }
+            }
+        }
+    }
+}
+
 impl Coding {
-    fn adjacent_sidebar_thread(&self, forward: bool) -> Option<usize> {
+    fn sidebar_groups(&self) -> impl Iterator<Item = (Category, Vec<usize>)> + '_ {
         let groups = self.groups();
-        let mut order = groups.pinned;
-        order.extend(groups.loose);
-        for group in groups.projects {
-            if !group.collapsed {
-                order.extend(group.threads);
-            } else if group.threads.contains(&self.selected) {
-                // The selected chat is represented by its collapsed project header.
+        [
+            (Category::Pinned, groups.pinned),
+            (Category::Threads, groups.loose),
+        ]
+        .into_iter()
+        .filter(|(_, threads)| !threads.is_empty())
+        .chain(
+            groups
+                .projects
+                .into_iter()
+                .map(|group| (Category::Project(group.path.to_owned()), group.threads)),
+        )
+    }
+
+    fn adjacent_sidebar_thread(&self, forward: bool) -> Option<usize> {
+        let mut order = Vec::new();
+        for (category, threads) in self.sidebar_groups() {
+            if !category.collapsed(&self.projects.saved) {
+                order.extend(threads);
+            } else if threads.contains(&self.selected) {
+                // The selected chat is represented by its collapsed header.
                 order.push(self.selected);
             }
         }
@@ -168,45 +215,55 @@ impl CastleApp {
     }
 
     pub(in crate::ui) fn code_sidebar(&self, cx: &mut Context<Self>) -> Div {
-        let groups = self.coding.groups();
         let mut list = column().gap_0();
-        for (label, threads) in [("Pinned", groups.pinned), ("Threads", groups.loose)] {
-            if !threads.is_empty() {
-                list = list.child(sidebar_label(label));
+        for (category, threads) in self.coding.sidebar_groups() {
+            let collapsed = category.collapsed(&self.coding.projects.saved);
+            list = list.child(self.category_header(category, threads.len(), &threads, cx));
+            if !collapsed {
+                for index in threads {
+                    list = list.child(self.code_thread_row(index, cx));
+                }
             }
-            for index in threads {
-                list = list.child(self.code_thread_row(index, cx));
-            }
-        }
-        for group in groups.projects {
-            list = list.child(self.code_project_group(group, cx));
         }
         list.child(self.code_recent(cx))
             .children(self.code_archived(cx))
     }
 
-    fn code_project_group(&self, group: Group<'_>, cx: &mut Context<Self>) -> Div {
+    fn category_header(
+        &self,
+        category: Category,
+        count: usize,
+        indices: &[usize],
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let coding = &self.coding;
-        let collapsed = group.collapsed;
-        let title = name(group.path);
-        let count = group.threads.len();
-        let threads = || {
-            let indices = group.threads.iter();
-            indices.map(|&index| (index, &coding.threads[index]))
+        let collapsed = category.collapsed(&coding.projects.saved);
+        let (title, id) = match &category {
+            Category::Pinned => ("Pinned".into(), "code-pinned".to_string()),
+            Category::Threads => ("Threads".into(), "code-threads".to_string()),
+            Category::Recent => (
+                format!(
+                    "Recent in {}",
+                    coding.current().folder_name().unwrap_or_default()
+                ),
+                "code-recent".to_string(),
+            ),
+            Category::Project(path) => (name(path), format!("code-project-{}", path.display())),
+        };
+        let selector = match &category {
+            Category::Project(_) => format!("code-project-{title}"),
+            _ => id.clone(),
         };
         // A hidden thread still has to be able to ask for attention.
-        let (status, color) = threads()
-            .filter(|(_, t)| collapsed && (t.waiting() || t.busy() || t.unread))
-            .min_by_key(|(_, t)| (!t.waiting(), !t.busy()))
-            .map_or(("", MUTED), |(_, t)| t.status(cx));
-        let contains_selected = group.threads.contains(&coding.selected);
-        let path = group.path.to_owned();
-        let selector = format!("code-project-{title}");
-        let header = div()
-            .id(SharedString::from(format!(
-                "code-project-{}",
-                group.path.display()
-            )))
+        let (status, color) = indices
+            .iter()
+            .map(|&index| &coding.threads[index])
+            .filter(|t| collapsed && (t.waiting() || t.busy() || t.unread))
+            .min_by_key(|t| (!t.waiting(), !t.busy()))
+            .map_or(("", MUTED), |t| t.status(cx));
+        let contains_selected = indices.contains(&coding.selected);
+        div()
+            .id(SharedString::from(id))
             .debug_selector(move || selector.clone())
             .role(Role::Button)
             .aria_label(format!("{title} {count} {status}"))
@@ -241,18 +298,13 @@ impl CastleApp {
                     .text_color(rgb(color))
             })
             .on_click(cx.listener(move |app, _, window, cx| {
-                app.toggle_code_project(&path, cx);
+                category.toggle(&mut app.coding.projects.saved);
+                app.save_code_projects();
+                cx.notify();
                 if contains_selected {
                     app.focus_regions.sidebar_selected.focus(window, cx);
                 }
-            }));
-        let mut view = column().gap_0().child(header);
-        if !collapsed {
-            for index in group.threads {
-                view = view.child(self.code_thread_row(index, cx));
-            }
-        }
-        view
+            }))
     }
 
     fn code_thread_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -442,13 +494,10 @@ impl CastleApp {
         if let Some(folder) = &coding.current().folder {
             let mut rows = coding.recent_threads(folder);
             if !rows.is_empty() {
-                list = list.child(
-                    sidebar_label(format!(
-                        "Recent in {}",
-                        coding.current().folder_name().unwrap_or_default()
-                    ))
-                    .truncate(),
-                );
+                list = list.child(self.category_header(Category::Recent, rows.len(), &[], cx));
+                if coding.projects.saved.recent_collapsed {
+                    return list;
+                }
             }
             let pins = |agent| &coding.backend(agent).preferences.pins;
             rows.sort_by_key(|(agent, r)| !pins(*agent).contains(&r.id));

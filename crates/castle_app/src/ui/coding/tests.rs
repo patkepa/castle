@@ -397,6 +397,9 @@ fn sign_in_send_follow_up_and_approve_in_the_originating_thread(cx: &mut gpui::T
             cx,
         );
     });
+    click(cx, "code-recent");
+    assert!(cx.debug_bounds("code-recent-0").is_none());
+    click(cx, "code-recent");
     click(cx, "code-recent-0");
     app.update(cx, |app, cx| {
         let coding = &mut app.coding;
@@ -678,6 +681,28 @@ fn choose_menu_item(cx: &mut VisualTestContext, button: &'static str, label: &st
     cx.run_until_parked();
 }
 
+fn open_obsolete(cx: &mut VisualTestContext, button: &'static str, label: &str) {
+    use gpui_kit::test::TestWindowExt;
+    click(cx, button);
+    let point = cx.update(|window, cx| {
+        window.render_frame(cx);
+        let menu = window.within("popup-menu");
+        assert!(menu.try_find_by_label(label).is_none());
+        menu.find_by_label("Obsolete").bounds().center()
+    });
+    cx.simulate_mouse_move(point, None, Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|window, cx| window.render_frame(cx));
+}
+
+fn choose_obsolete(cx: &mut VisualTestContext, button: &'static str, label: &str) {
+    use gpui_kit::test::TestQueryExt;
+    open_obsolete(cx, button, label);
+    let point = cx.update(|window, _| window.find_by_label(label).bounds().center());
+    cx.simulate_click(point, Modifiers::default());
+    cx.run_until_parked();
+}
+
 fn open_settings(cx: &mut VisualTestContext) {
     choose_menu_item(cx, "code-menu", "Agent settings…");
 }
@@ -796,7 +821,7 @@ fn separates_thread_options_from_defaults_and_keeps_drafts_when_switching(
         assert_eq!(t.options.effort.as_deref(), Some("xhigh"));
         assert_eq!(t.draft.read(cx).value(), "Original draft\n");
     });
-    choose_menu_item(cx, "code-model", "model-b");
+    choose_obsolete(cx, "code-model", "model-b");
     assert!(cx.debug_bounds("code-effort").is_none());
     cx.update(|window, cx| {
         assert!(

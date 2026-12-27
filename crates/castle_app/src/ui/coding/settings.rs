@@ -287,7 +287,7 @@ impl CastleApp {
         } else {
             vec![selected]
         };
-        let menu = trigger.dropdown_menu_with_anchor(anchor, move |menu, _, cx| {
+        let menu = trigger.dropdown_menu_with_anchor(anchor, move |menu, window, cx| {
             let Some(view) = app.upgrade() else {
                 return menu;
             };
@@ -298,6 +298,12 @@ impl CastleApp {
                 .scrollable(true)
                 .check_side(Side::Right)
                 .label("Model");
+            let model_app = app.clone();
+            let item = move |agent, label, choice, checked| {
+                choice_item(&model_app, key, scope, agent, label, choice)
+                    .icon(agent_icon(agent))
+                    .checked(checked)
+            };
             let mut obsolete = Vec::new();
             let mut has_main_items = false;
             for &agent in &agents {
@@ -324,12 +330,6 @@ impl CastleApp {
                 } else {
                     backend.default_choice()
                 };
-                let item = |label: String, choice: Selection| {
-                    let checked = agent == selected && choice.model == current.model;
-                    choice_item(&app, key, scope, agent, label, choice)
-                        .icon(agent_icon(agent))
-                        .checked(checked)
-                };
                 for m in &backend.models {
                     let listed = |effort: &String| m.efforts.contains(effort);
                     let choice = if current.model.as_ref() == Some(&m.id)
@@ -339,11 +339,11 @@ impl CastleApp {
                     } else {
                         Selection::of(m)
                     };
-                    let entry = item(m.id.clone(), choice);
+                    let checked = agent == selected && choice.model == current.model;
                     if m.is_obsolete {
-                        obsolete.push(entry);
+                        obsolete.push((agent, m.id.clone(), choice, checked));
                     } else {
-                        menu = menu.item(entry);
+                        menu = menu.item(item(agent, m.id.clone(), choice, checked));
                     }
                 }
                 if backend.models.is_empty() {
@@ -358,10 +358,16 @@ impl CastleApp {
                 if has_main_items {
                     menu = menu.separator();
                 }
-                menu = menu.label("Obsolete");
-                for entry in obsolete {
-                    menu = menu.item(entry);
-                }
+                menu = menu.submenu("Obsolete", window, cx, move |menu, _, _| {
+                    let mut menu = menu
+                        .max_h(px(420.))
+                        .scrollable(true)
+                        .check_side(Side::Right);
+                    for (agent, label, choice, checked) in &obsolete {
+                        menu = menu.item(item(*agent, label.clone(), choice.clone(), *checked));
+                    }
+                    menu
+                });
             }
             menu
         });

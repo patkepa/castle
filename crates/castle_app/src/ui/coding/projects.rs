@@ -13,6 +13,9 @@ pub(super) struct Saved {
     /// The default folder, which holds the user's projects.
     pub folder: Option<PathBuf>,
     pub collapsed: BTreeSet<PathBuf>,
+    pub pinned_collapsed: bool,
+    pub threads_collapsed: bool,
+    pub recent_collapsed: bool,
 }
 
 #[derive(Default)]
@@ -38,7 +41,6 @@ pub(super) struct ThreadGroups<'a> {
 
 pub(super) struct Group<'a> {
     pub path: &'a Path,
-    pub collapsed: bool,
     /// Where its threads are in the list of all threads.
     pub threads: Vec<usize>,
 }
@@ -101,7 +103,6 @@ impl Coding {
                 Some(group) => group.threads.push(index),
                 None => groups.projects.push(Group {
                     path,
-                    collapsed: self.projects.saved.collapsed.contains(path),
                     threads: vec![index],
                 }),
             }
@@ -385,15 +386,6 @@ impl CastleApp {
             });
         })
         .detach();
-        cx.notify();
-    }
-
-    pub(super) fn toggle_code_project(&mut self, path: &Path, cx: &mut Context<Self>) {
-        let collapsed = &mut self.coding.projects.saved.collapsed;
-        if !collapsed.remove(path) {
-            collapsed.insert(path.to_owned());
-        }
-        self.save_code_projects();
         cx.notify();
     }
 
