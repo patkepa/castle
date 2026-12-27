@@ -1,5 +1,42 @@
 use super::*;
 
+const TEST_HOST: &str = "iroh://5866666666666666666666666666666666666666666666666666666666666666";
+
+#[test]
+fn legacy_sync_links_stay_local_and_cannot_start_a_transfer() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("project.castle");
+    Project::create(&file)?;
+    let mut project = Project::open(&file)?;
+    assert!(project.enable_sync("https://castle.example").is_err());
+    project.enable_sync(TEST_HOST)?;
+    project.rt.block_on(project.db.execute(
+        "UPDATE sync_state SET endpoint='https://castle.example'",
+        (),
+    ))?;
+    drop(project);
+    let mut library = Library::open(&file)?;
+    fs::write(library.root().join("draft.md"), "local")?;
+    library.commit()?;
+    assert!(library.transfer()?.is_none());
+    assert!(!CloudPoller::default().tick(&mut library)?);
+    assert!(!library.upload_requested);
+    let copy = dir.path().join("independent.castle");
+    library.save_copy(&copy)?;
+    let independent = Library::open(&copy)?;
+    assert_eq!(independent.sync_status()?["enabled"], false);
+    assert_eq!(
+        fs::read_to_string(independent.root().join("draft.md"))?,
+        "local"
+    );
+    assert_ne!(
+        independent.project.project_id()?,
+        library.project.project_id()?
+    );
+    assert!(library.sync_status()?["pending"].as_u64().unwrap() > 0);
+    Ok(())
+}
+
 #[test]
 fn each_sample_installation_gets_an_independent_project() -> Result<()> {
     let temp = tempfile::tempdir()?;
@@ -234,7 +271,7 @@ fn offline_changes_survive_reopen_and_copies_start_independent() -> Result<()> {
     let file = dir.path().join("shared.castle");
     Project::create(&file)?;
     let mut project = Project::open(&file)?;
-    project.enable_sync("https://castle.example")?;
+    project.enable_sync(TEST_HOST)?;
     let id = project.header()?.0;
     drop(project);
     let mut library = Library::open(&file)?;
@@ -273,7 +310,7 @@ fn rewriting_a_source_before_renaming_it_preserves_sync_identity() -> Result<()>
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("test.castle");
     Project::create(&path)?;
-    Project::open(&path)?.enable_sync("https://castle.example")?;
+    Project::open(&path)?.enable_sync(TEST_HOST)?;
     let mut lib = Library::open(&path)?;
     fs::write(lib.root().join("notes/first.md"), "before")?;
     lib.commit()?;
@@ -341,7 +378,7 @@ fn scanned_source_edits_commit_once_and_keep_other_changes_detectable() -> Resul
     let temp = tempfile::tempdir()?;
     let project = temp.path().join("notes.castle");
     Project::create(&project)?;
-    Project::open(&project)?.enable_sync("https://castle.example")?;
+    Project::open(&project)?.enable_sync(TEST_HOST)?;
     let mut library = Library::open(&project)?;
     let before = library.project.header()?.1;
     let note = library.root.join("notes/one.md");
@@ -390,7 +427,7 @@ fn failed_journal_write_rolls_back_content_and_can_be_retried() -> Result<()> {
     let file = dir.path().join("offline.castle");
     Project::create(&file)?;
     let mut p = Project::open(&file)?;
-    p.enable_sync("https://castle.example")?;
+    p.enable_sync(TEST_HOST)?;
     drop(p);
     let mut lib = Library::open(&file)?;
     fs::write(lib.root().join("notes/new.md"), "keep my edit")?;
@@ -433,7 +470,7 @@ fn import_pending_edits_keeps_the_last_version_and_reassembles_attachments() -> 
     let archive = dir.path().join("pending.castle");
     let recovered = dir.path().join("recovered.castle");
     Project::create(&original)?;
-    Project::open(&original)?.enable_sync("https://castle.example")?;
+    Project::open(&original)?.enable_sync(TEST_HOST)?;
     let mut library = Library::open(&original)?;
     let root = library.root().to_owned();
     fs::write(root.join("notes/first.md"), "one")?;
@@ -559,7 +596,7 @@ fn pending_path_blocks_equivalent_names_and_dependent_renames_until_acknowledged
     let temp = tempfile::tempdir()?;
     let file = temp.path().join("paths.castle");
     Project::create(&file)?;
-    Project::open(&file)?.enable_sync("https://castle.example")?;
+    Project::open(&file)?.enable_sync(TEST_HOST)?;
     let mut lib = Library::open(&file)?;
     let revision = |cursor: i64, identity: &str, path: &str| {
         let entry = Some(Entry {
@@ -625,7 +662,7 @@ fn independent_copy_skips_removed_uncached_media() -> Result<()> {
     fs::write(lib.root().join("obsolete.mp4"), b"obsolete")?;
     fs::write(lib.root().join("keep.mp4"), b"keep")?;
     lib.commit()?;
-    lib.project.enable_sync("https://castle.example")?;
+    lib.project.enable_sync(TEST_HOST)?;
     let p = &lib.project;
     p.rt.block_on(p.db.execute(
         "DELETE FROM chunk WHERE digest=?",
@@ -648,7 +685,7 @@ fn atomic_text_edits_queue_only_the_file_and_keep_the_same_identity() -> Result<
     let note = lib.root().join("notes/plan.md");
     fs::write(&note, "before")?;
     lib.commit()?;
-    lib.project.enable_sync("https://castle.example")?;
+    lib.project.enable_sync(TEST_HOST)?;
     let initial = lib.sync_status()?["pending"].as_u64().unwrap();
     let mut replacement = tempfile::NamedTempFile::new_in(note.parent().unwrap())?;
     replacement.write_all(b"after")?;
@@ -674,7 +711,7 @@ fn incoming_replacement_preserves_unrelated_files_and_rolls_back_bad_payloads() 
     let other = lib.root().join("notes/image.png");
     fs::write(&other, vec![8; CHUNK + 1])?;
     lib.commit()?;
-    lib.project.enable_sync("https://castle.example")?;
+    lib.project.enable_sync(TEST_HOST)?;
     let revision = |cursor: i64, content| {
         let entry = Some(Entry {
             path: "notes/remote.md".into(),
@@ -741,7 +778,7 @@ fn unchanged_acknowledgements_advance_the_cursor_without_replacing_files() -> Re
     let mut lib = Library::open(&file)?;
     fs::write(lib.root().join("notes/plan.md"), "draft")?;
     lib.commit()?;
-    lib.project.enable_sync("https://castle.example")?;
+    lib.project.enable_sync(TEST_HOST)?;
     let before = scan(lib.root())?;
     let p = &lib.project;
     let mut page = Vec::new();
@@ -776,7 +813,7 @@ fn offline_media_move_does_not_prevent_recovery_of_pending_markdown() -> Result<
     fs::create_dir(lib.root().join("notes/clips"))?;
     fs::write(lib.root().join("notes/clips/movie.mp4"), vec![7; 4 * CHUNK])?;
     lib.commit()?;
-    lib.project.enable_sync("https://castle.example")?;
+    lib.project.enable_sync(TEST_HOST)?;
     let p = &lib.project;
     p.rt.block_on(p.db.execute_batch("DELETE FROM sync_change; DELETE FROM chunk;"))?;
     p.checkpoint()?;
@@ -807,18 +844,19 @@ fn offline_media_move_does_not_prevent_recovery_of_pending_markdown() -> Result<
 /// Answers pushes as a server from before drawings does: one that starts an
 /// entry it has already seen is refused.
 fn older_server(pushes: usize) -> Result<(String, std::thread::JoinHandle<Vec<String>>)> {
-    use std::io::{BufRead, BufReader, Read, Write};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
-    let address = format!("http://{}", listener.local_addr()?);
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    let (sender, mut streams) = tokio::sync::mpsc::channel(4);
+    castle_sync::Client::register_host(TEST_HOST[7..].parse()?, sender)?;
     let thread = std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
         let mut seen = vec![castle_sync::drawing_identity("castle-drawings/a.json").unwrap()];
         for cursor in 1..=pushes {
-            let mut stream = listener.accept().unwrap().0;
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut stream = streams.recv().await.unwrap();
+            let mut reader = BufReader::new(&mut stream);
             let mut length = 0;
             loop {
                 let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
+                reader.read_line(&mut line).await.unwrap();
                 if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
                     length = value.trim().parse().unwrap();
                 }
@@ -827,7 +865,7 @@ fn older_server(pushes: usize) -> Result<(String, std::thread::JoinHandle<Vec<St
                 }
             }
             let mut body = vec![0; length];
-            reader.read_exact(&mut body).unwrap();
+            reader.read_exact(&mut body).await.unwrap();
             let castle_sync::Request::Push { change, .. } = serde_json::from_slice(&body).unwrap()
             else {
                 panic!("not a push");
@@ -852,15 +890,13 @@ fn older_server(pushes: usize) -> Result<(String, std::thread::JoinHandle<Vec<St
                 ("200 OK", serde_json::to_value(revision).unwrap())
             };
             let body = body.to_string();
-            write!(
-                stream,
-                "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .unwrap();
+            let response = format!("HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+            stream.write_all(response.as_bytes()).await.unwrap();
         }
         seen
+        })
     });
+    let address = TEST_HOST.into();
     Ok((address, thread))
 }
 
@@ -890,7 +926,7 @@ fn a_server_that_refuses_a_shared_identity_gets_an_ordinary_new_file() -> Result
     library.commit()?;
     drop(library);
     let project = Project::open(&path)?;
-    project.upload_pending(&castle_sync::Client::new(&address, String::new())?)?;
+    project.upload_pending(&castle_sync::Client::new(&address, "a".repeat(64))?)?;
     let seen = server.join().unwrap();
     assert_eq!(seen.len(), 3);
     assert_eq!(

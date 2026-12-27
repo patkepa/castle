@@ -82,7 +82,7 @@ impl PaletteAction {
             Self::SwitchProject => "Go to a recent project, or open or create one.",
             Self::OpenProject => "Choose a .castle file.",
             Self::NewProject => "Create an empty .castle file.",
-            Self::ProjectOptions => "Cloud projects, recovery and copies.",
+            Self::ProjectOptions => "Sync, devices, recovery and copies.",
             Self::ToggleSidebar => "Toggle the sidebar in this app.",
             Self::ToggleOutline => "Toggle the note outline panel.",
         }

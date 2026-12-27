@@ -610,6 +610,12 @@ pub enum RuntimeEvent {
         epoch: SessionEpoch,
         snapshot: Arc<AppSnapshot>,
     },
+    /// Project files edited outside the Markdown catalog. A tree swap can
+    /// affect several files, including new, removed and renamed boards.
+    FilesSynced {
+        epoch: SessionEpoch,
+        path: Option<String>,
+    },
 }
 
 impl RuntimeEvent {
@@ -619,6 +625,7 @@ impl RuntimeEvent {
             | Self::ServiceStatus { epoch, .. }
             | Self::LibraryReady { epoch, .. }
             | Self::ViewPreferencesChanged { epoch, .. }
+            | Self::FilesSynced { epoch, .. }
             | Self::ContentChanged { epoch, .. } => *epoch,
         }
     }
@@ -810,6 +817,7 @@ enum LibraryCommand {
         reply: Reply<PersonMutationResult>,
     },
     CloudWake,
+    CloudReconnect,
     Shutdown,
 }
 
@@ -829,7 +837,8 @@ pub struct LibraryClient {
 
 pub use castle_project::{
     CloudClient, CloudConflict, CloudContent, CloudDevice, CloudEntry, CloudHistory, CloudMember,
-    CloudProjectInfo, CloudRequest,
+    CloudProjectInfo, CloudRequest, LivePeer, LiveView, NoteCaret, PAIRING_SECONDS, PairingDevice,
+    PairingLink, PairingStatus, PresencePage, cloud_response_status, merge_canvas, merge_markdown,
 };
 pub use castle_project::{RecoverySummary, import_recovery, is_project};
 pub fn import_project(source: &Path, destination: &Path) -> Result<()> {
@@ -866,6 +875,12 @@ impl LibraryClient {
     }
     pub fn pin_attachment(&self, path: String) -> Result<()> {
         self.request(|reply| LibraryCommand::PinCloud { path, reply })
+    }
+
+    pub fn reconnect_cloud(&self) -> Result<()> {
+        self.commands
+            .try_send(LibraryCommand::CloudReconnect)
+            .map_err(|error| anyhow!("Could not queue sync: {error}"))
     }
 
     pub fn cloud_status(&self) -> Result<serde_json::Value> {
@@ -1275,6 +1290,22 @@ fn run_library_session(
         if let Err(error) = cloud
             .tick_update(&mut service.project_library)
             .and_then(|update| {
+                use castle_project::SyncUpdate;
+                let notify_files = |path| {
+                    events
+                        .send(RuntimeEvent::FilesSynced { epoch, path })
+                        .map_err(|_| anyhow!("Castle's runtime event receiver was closed."))
+                };
+                match &update {
+                    SyncUpdate::ReplacedFile(path)
+                        if path.starts_with("canvas/") || path.starts_with("sheets/") =>
+                    {
+                        // Drawing a stroke does not change the Markdown catalog.
+                        return notify_files(Some(path.clone()));
+                    }
+                    SyncUpdate::Rebuilt => notify_files(None)?,
+                    _ => {}
+                }
                 if service.refresh_after_sync(update)? {
                     updates.publish_current(&service)?;
                 }
@@ -1302,6 +1333,7 @@ fn run_library_session(
             LibraryCommand::CloudStatus { reply } => {
                 let status = service.project_library.sync_status().map(|mut v| {
                     v["error"] = serde_json::json!(cloud.error);
+                    v["signInRequired"] = serde_json::json!(cloud.sign_in_required);
                     v
                 });
                 send_reply(reply, status);
@@ -1601,6 +1633,7 @@ fn run_library_session(
                 });
                 updates.finish_mutation(&service, reply, result);
             }
+            LibraryCommand::CloudReconnect => cloud.reconnect(),
             LibraryCommand::CloudWake => {}
             LibraryCommand::Shutdown => break,
         }
@@ -1730,6 +1763,7 @@ mod tests {
             match events.recv_timeout(Duration::from_secs(30)).unwrap() {
                 RuntimeEvent::LibraryReady { snapshot, .. } => return snapshot,
                 RuntimeEvent::ServiceStatus { .. }
+                | RuntimeEvent::FilesSynced { .. }
                 | RuntimeEvent::CheckpointChanged { .. }
                 | RuntimeEvent::ViewPreferencesChanged { .. } => {}
                 RuntimeEvent::ContentChanged { .. } => {
@@ -1751,6 +1785,7 @@ mod tests {
                     return snapshot;
                 }
                 RuntimeEvent::ServiceStatus { .. }
+                | RuntimeEvent::FilesSynced { .. }
                 | RuntimeEvent::CheckpointChanged { .. }
                 | RuntimeEvent::ViewPreferencesChanged { .. } => {}
                 RuntimeEvent::LibraryReady { .. } => panic!("received two ready snapshots"),

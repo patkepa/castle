@@ -96,8 +96,45 @@ the median of the next 50 redraws for each view.
 rules. On opt-in, the project owner journals edits and outgoing operations in
 the same database transaction. A device advances its cursor when it applies a
 server page. `crates/castle_server` authorizes operations, orders revisions,
-stores chunks and provides authenticated exports. It runs as a headless service.
-See [hosting and recovery](docs/cloud-sync.md) for upgrade instructions.
+stores chunks and serves paired devices exclusively over Iroh. The HTTP framing
+inside a QUIC stream preserves compatibility with earlier Iroh peers. There is
+no HTTP listener. Backups and standalone project exports require local access
+to the host database.
+
+The desktop app links the server library. A dedicated worker owns a private
+database and Iroh endpoint across window and project changes. Requests to
+the app’s own endpoint use an in-process stream with the same authorization.
+Only a private control channel can enroll the host. A standalone host can
+approve its first pairing at the terminal. iOS builds include the client only.
+A project with an older, non-Iroh address keeps its local data and outbox.
+See [pairing and recovery](docs/cloud-sync.md) for upgrade instructions.
+
+When a device shows a pairing QR from a synced project, the host associates
+the request with that project's ID for the lifetime of the code. The QR
+contains no project metadata. An existing device on the same account can
+look up the live code. After approval, only the newly enrolled device can
+retrieve the target. The receiving app checks the account's project list
+and opens the matching replica once, preserving any local drafts.
+
+The device list is scoped to the paired account. The host tracks recent
+authenticated activity in memory for 15 seconds. The app matches devices to
+active cursors by project-specific IDs. Other members see a display name and
+device type without access to the account’s device IDs or pairing controls.
+
+Project presence uses two authenticated Iroh streams, one for publishing
+and one for receiving project snapshots. Clients request an HTTP upgrade
+on the existing presence calls so older hosts can still answer by RPC.
+Each stream allows six frames in flight and samples the latest pending
+state when space opens. Larger frames use the previous frame on that
+stream as an LZ4 dictionary to compress repeated stroke data. The host
+rechecks authorization after role, membership or device changes.
+
+The server keeps an expiring view per device in memory. A view contains
+the current location and, where applicable, a logical text caret or a
+board-space pointer and bounded stroke previews. The canvas interpolates
+between pointer samples and places the pointer directly at a live pen tip.
+The project journal remains the authority for saved changes. A committed
+stroke ID replaces its preview.
 
 The project owner reconciles all ready changes, including deferred revisions,
 before updating the editor's working directory. Matching acknowledgements

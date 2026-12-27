@@ -9,59 +9,91 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> Div {
         let mut view = div().flex().flex_col().gap_3();
-        let Some(endpoint) = &panel.loaded_from else {
-            return view;
-        };
-        view = view
+        let current = panel
+            .loaded_from
+            .as_deref()
+            .and_then(|endpoint| self.project_cloud.status.project_at(endpoint));
+        if panel
+            .projects
+            .iter()
+            .any(|p| Some(p.id.as_str()) != current)
+        {
+            view = view.child(div().font_weight(FontWeight::SEMIBOLD).child(
+                if current.is_some() {
+                    "Other synced projects"
+                } else {
+                    "Open a synced project"
+                },
+            ));
+        }
+        for (index, item) in panel.projects.iter().enumerate() {
+            if Some(item.id.as_str()) == current {
+                continue;
+            }
+            let id = item.id.clone();
+            view = view.child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .truncate()
+                            .child(panel.project_title(item)),
+                    )
+                    .child(
+                        Button::new(("cloud-open", index))
+                            .label("Open")
+                            .disabled(panel.busy)
+                            .on_click(
+                                cx.listener(move |app, _, _, cx| app.cloud_open(id.clone(), cx)),
+                            ),
+                    ),
+            );
+        }
+        view
+    }
+
+    pub(in crate::ui::cloud) fn sharing_controls(
+        &self,
+        panel: &CloudPanel,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut view = div()
+            .flex()
+            .flex_col()
+            .gap_3()
             .child(
                 div()
-                    .text_sm()
-                    .text_color(rgb(TEXT_SECONDARY))
-                    .child(format!("Connected to {endpoint}")),
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Project sharing"),
             )
             .child(panel.code.clone())
             .child(
-                actions()
-                    .child(
-                        Button::new("cloud-join")
-                            .label("Join project")
-                            .disabled(panel.busy)
-                            .on_click(cx.listener(|app, _, _, cx| app.join_cloud_project(cx))),
-                    )
-                    .child(
-                        Button::new("cloud-devices")
-                            .label("Manage devices")
-                            .disabled(panel.busy)
-                            .on_click(
-                                cx.listener(|app, _, _, cx| app.manage_cloud(Request::Devices, cx)),
-                            ),
-                    ),
+                Button::new("cloud-join")
+                    .label("Join project")
+                    .disabled(panel.busy)
+                    .on_click(cx.listener(|app, _, _, cx| app.join_cloud_project(cx))),
             );
         for (index, item) in panel.projects.iter().enumerate() {
             let id = item.id.clone();
             let history_id = id.clone();
-            let mut buttons = actions()
-                .child(
-                    Button::new(("cloud-open", index))
-                        .label("Open")
-                        .primary()
-                        .disabled(panel.busy)
-                        .on_click(cx.listener(move |app, _, _, cx| app.cloud_open(id.clone(), cx))),
-                )
-                .child(
-                    Button::new(("cloud-history", index))
-                        .label("Change history")
-                        .disabled(panel.busy)
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            app.manage_cloud(
-                                Request::History {
-                                    project: history_id.clone(),
-                                    before: None,
-                                },
-                                cx,
-                            )
-                        })),
-                );
+            let mut buttons = actions().child(
+                Button::new(("cloud-history", index))
+                    .label("Change history")
+                    .disabled(panel.busy)
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.manage_cloud(
+                            Request::History {
+                                project: history_id.clone(),
+                                before: None,
+                            },
+                            cx,
+                        )
+                    })),
+            );
             if item.role == "owner" {
                 let project = item.id.clone();
                 buttons = buttons.child(
@@ -80,7 +112,7 @@ impl CastleApp {
             }
             view = view.child(
                 section()
-                    .child(format!("{} · {}", item.name, item.role))
+                    .child(format!("{} · {}", panel.project_title(item), item.role))
                     .child(buttons),
             );
         }
@@ -94,7 +126,7 @@ impl CastleApp {
     ) -> AnyElement {
         let mut view = div().flex().flex_col().gap_3().child(
             Button::new("cloud-overview")
-                .label("Back to projects")
+                .label("Back to sync")
                 .disabled(panel.busy)
                 .on_click(cx.listener(|app, _, _, cx| {
                     if let Some(panel) = &mut app.cloud {
@@ -110,7 +142,7 @@ impl CastleApp {
                 .projects
                 .iter()
                 .find(|p| p.id == id)
-                .map_or("Project", |p| p.name.as_str())
+                .map_or_else(|| "Project".into(), |p| panel.project_title(p))
         };
         if let Some((prompt, request)) = &panel.confirm {
             let request = request.clone();
@@ -229,32 +261,82 @@ impl CastleApp {
                     view = view.child(row);
                 }
             }
-            Screen::Devices(devices) => {
-                view = view.child("Manage devices");
-                for (index, device) in devices.iter().enumerate() {
-                    let id = device.id.clone();
-                    let suffix = id.get(id.len().saturating_sub(6)..).unwrap_or(&id);
-                    let label = format!("{} · {suffix}", device.label);
-                    let (action, prompt) = if device.current {
-                        ("Sign out here", "Sign out on this device?".to_owned())
-                    } else {
-                        ("Revoke access", format!("Revoke access for {label}?"))
-                    };
-                    view = view.child(
-                        section().child(label).child(
-                            Button::new(("cloud-revoke", index))
-                                .label(action)
-                                .disabled(panel.busy)
-                                .on_click(cx.listener(move |app, _, _, cx| {
-                                    app.confirm_cloud_change(
-                                        prompt.clone(),
-                                        Request::Revoke { device: id.clone() },
-                                        cx,
-                                    )
-                                })),
-                        ),
+            Screen::Device(id) => {
+                let Some(device) = panel.devices.iter().find(|d| &d.id == id) else {
+                    return view
+                        .child("This device is no longer paired.")
+                        .into_any_element();
+                };
+                let kind = device.kind.as_deref().unwrap_or(&device.label);
+                let suffix = id.get(id.len().saturating_sub(6)..).unwrap_or(id);
+                view = view
+                    .child(
+                        div()
+                            .text_xl()
+                            .font_weight(FontWeight::BOLD)
+                            .child(device.label.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(MUTED))
+                            .child(format!("{kind} · {suffix}")),
                     );
+                if device.current && device.kind.is_some() {
+                    view = view
+                        .child(
+                            "Your device name appears next to your cursor and in the device list.",
+                        )
+                        .child(panel.name.clone())
+                        .child(
+                            Button::new("sync-device-name")
+                                .primary()
+                                .label("Save name")
+                                .disabled(panel.busy)
+                                .on_click(cx.listener(|app, _, _, cx| {
+                                    let Some(panel) = &mut app.cloud else { return };
+                                    let name = panel.name.read(cx).text().trim().to_owned();
+                                    if name.is_empty()
+                                        || name.chars().count() > 40
+                                        || name.contains(char::is_control)
+                                    {
+                                        panel.message =
+                                            "Use a name between 1 and 40 characters.".into();
+                                        cx.notify();
+                                        return;
+                                    }
+                                    app.manage_cloud(Request::RenameDevice { name }, cx);
+                                })),
+                        );
+                } else if device.current {
+                    view = view.child("Update Castle on the host to name this device.");
                 }
+                let (action, prompt) = if device.current {
+                    ("Unpair this device", "Unpair this device?".to_owned())
+                } else {
+                    (
+                        "Remove device",
+                        format!("Remove access for {}?", panel.device_title(device)),
+                    )
+                };
+                let device = id.clone();
+                view = view.child(
+                    section().child(
+                        Button::new("sync-remove-device")
+                            .danger()
+                            .label(action)
+                            .disabled(panel.busy)
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                app.confirm_cloud_change(
+                                    prompt.clone(),
+                                    Request::Revoke {
+                                        device: device.clone(),
+                                    },
+                                    cx,
+                                )
+                            })),
+                    ),
+                );
             }
             Screen::History { project, page } => {
                 view = view.child(format!("{} · Change history", name(project)));

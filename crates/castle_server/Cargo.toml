@@ -8,7 +8,9 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+getrandom = { version = "0.4", features = ["std"] }
 castle-sync = { path = "../castle_sync" }
+iroh.workspace = true
 serde_json.workspace = true
 turso.workspace = true
 tokio = { workspace = true, features = ["net","sync","time","fs","io-util"] }
@@ -22,9 +24,9 @@ sha2.workspace = true
 
 tempfile.workspace = true
 castle-project = { path = "../castle_project" }
-tokio-util = {version="0.7",features=["io"]}
-futures-util="0.3"
+qrcodegen-no-heap = "1.8.1"
 
 [dev-dependencies]
 castle-core = { path = "../castle_core" }
 castle-contracts = { path = "../castle_contracts" }
+iroh = { workspace = true, features = ["test-utils"] }

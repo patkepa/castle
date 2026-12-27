@@ -1,8 +1,18 @@
 //! Wire types shared by replicas and the sync service.
+mod canvas;
 mod credentials;
 mod drawings;
 mod frontmatter;
+mod pairing;
+mod peer;
+mod presence;
+pub mod presence_stream;
+pub use canvas::merge_canvas;
 pub use drawings::{drawing_identity, is_drawing};
+pub use frontmatter::merge_markdown;
+pub use pairing::{PAIRING_SECONDS, PairingDevice, PairingLink, PairingStatus};
+pub use peer::{ALPN as IROH_ALPN, relay_mode as iroh_relay_mode};
+pub use presence::{LivePeer, LiveView, NoteCaret, PresencePage};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -131,7 +141,7 @@ fn merge_lines(base: &str, local: &str, remote: &str, prefer_local: bool) -> Opt
 // A line merge can splice coordinates (or any other structured value)
 // from two independently valid documents. Inspect all three revisions,
 // including before a rename or removal of the last widget.
-fn has_canvas_elements(entries: [&Entry; 3]) -> bool {
+fn structured_canvas(entries: [&Entry; 3]) -> bool {
     entries.iter().any(|entry| {
         entry
             .path
@@ -145,9 +155,13 @@ fn has_canvas_elements(entries: [&Entry; 3]) -> bool {
             // Be conservative for malformed or unusually deeply nested data.
             return true;
         };
-        value["nodes"]
-            .as_array()
-            .is_some_and(|nodes| nodes.iter().any(|node| node.get("castleElement").is_some()))
+        value.get("edges").is_some()
+            || value.get("castleDrawings").is_some()
+            || value["nodes"].as_array().is_some_and(|nodes| {
+                nodes.iter().any(|node| {
+                    node.get("castleElement").is_some() || node.get("castleDrawings").is_some()
+                })
+            })
     })
 }
 
@@ -192,15 +206,19 @@ pub fn reconcile(
     let path = field(&b.path, &l.path, &r.path)?;
     let content = if let Some(value) = field(&b.content, &l.content, &r.content) {
         value
-    } else if has_canvas_elements([b, l, r]) {
-        return None;
     } else if let (
-        Content::Text { source: b },
-        Content::Text { source: l },
-        Content::Text { source: r },
+        Content::Text { source: before },
+        Content::Text { source: mine },
+        Content::Text { source: theirs },
     ) = (&b.content, &l.content, &r.content)
     {
-        let source = frontmatter::merge(b, l, r, false)?;
+        let source = if structured_canvas([b, l, r]) {
+            canvas::reconcile(before, mine, theirs)?
+        } else if path.ends_with(".md") {
+            merge_markdown(before, mine, theirs)?
+        } else {
+            frontmatter::merge(before, mine, theirs, false)?
+        };
         if source.len() > MAX_DOCUMENT_BYTES {
             return None;
         }
@@ -221,7 +239,7 @@ pub fn resolve_overlap(
     let (Some(b), Some(p), Some(o)) = (base, preferred.as_ref(), other.as_ref()) else {
         return preferred;
     };
-    if has_canvas_elements([b, p, o]) {
+    if structured_canvas([b, p, o]) {
         return preferred;
     }
     if let (
@@ -332,9 +350,26 @@ mod tests {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
-    SignIn {
-        ticket: String,
+    StartPairing,
+    StartProjectPairing {
+        project: String,
+    },
+    PairingProject {
+        id: String,
+    },
+    CheckPairing {
+        id: String,
+    },
+    PairDevice {
+        id: String,
         device: String,
+    },
+    ApprovePairing {
+        id: String,
+        code: String,
+    },
+    CancelPairing {
+        id: String,
     },
     Projects,
     Conflicts {
@@ -375,6 +410,15 @@ pub enum Request {
         project: String,
         after: i64,
     },
+    Present {
+        project: String,
+        session: String,
+        view: Option<LiveView>,
+    },
+    WatchPresence {
+        project: String,
+        after: Option<u64>,
+    },
     History {
         project: String,
         before: Option<i64>,
@@ -412,6 +456,9 @@ pub enum Request {
         ticket: String,
     },
     Devices,
+    RenameDevice {
+        name: String,
+    },
     Revoke {
         device: String,
     },
@@ -464,97 +511,90 @@ pub fn validate_change(change: &Change) -> anyhow::Result<()> {
 pub struct Client {
     endpoint: String,
     credential: String,
-    agent: ureq::Agent,
+    peer: iroh::EndpointId,
 }
-/// An editor can lose write access while retaining permission to pull.
+
+#[derive(Debug)]
+struct Refused(u16);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self.0 {
+            401 => "Pair this device again",
+            403 => "Project access denied",
+            410 => "Pairing expired",
+            _ => "The host declined the request",
+        })
+    }
+}
+impl std::error::Error for Refused {}
+
+pub fn response_status(error: &anyhow::Error) -> Option<u16> {
+    error.downcast_ref::<Refused>().map(|e| e.0)
+}
+pub fn is_unauthorized(error: &anyhow::Error) -> bool {
+    response_status(error) == Some(401)
+}
 pub fn is_forbidden(error: &anyhow::Error) -> bool {
-    matches!(
-        error.downcast_ref::<ureq::Error>(),
-        Some(ureq::Error::StatusCode(403))
-    )
+    response_status(error) == Some(403)
 }
-/// The server understood the request and refuses it.
 pub fn is_rejected(error: &anyhow::Error) -> bool {
-    matches!(
-        error.downcast_ref::<ureq::Error>(),
-        Some(ureq::Error::StatusCode(400))
-    )
+    response_status(error) == Some(400)
 }
+
 impl Client {
     pub fn new(endpoint: &str, credential: String) -> anyhow::Result<Self> {
-        let url = url::Url::parse(endpoint)?;
-        anyhow::ensure!(
-            url.username().is_empty()
-                && url.password().is_none()
-                && url.query().is_none()
-                && url.fragment().is_none()
-                && (url.scheme() == "https"
-                    || (url.scheme() == "http"
-                        && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))),
-            "Choose an HTTPS server or a local test server"
-        );
-        let mut agent = ureq::Agent::config_builder();
-        // Device builds for a private HTTPS development server may pin its own CA.
-        // Scope that trust to the configured endpoint.
-        if option_env!("CASTLE_LOCAL_TLS_ENDPOINT") == Some(url.as_str().trim_end_matches('/'))
-            && let Some(pem) = option_env!("CASTLE_LOCAL_TLS_CA_PEM")
-        {
-            let cert = ureq::tls::Certificate::from_pem(pem.as_bytes())?;
-            agent = agent.tls_config(
-                ureq::tls::TlsConfig::builder()
-                    .root_certs([cert].into())
-                    .build(),
-            );
-        }
         Ok(Self {
-            endpoint: url.as_str().trim_end_matches('/').to_owned(),
+            endpoint: endpoint.into(),
             credential,
-            agent: agent
-                .max_redirects(0)
-                .timeout_global(Some(std::time::Duration::from_secs(60)))
-                .build()
-                .into(),
+            peer: peer::parse(endpoint)?,
         })
+    }
+
+    pub fn valid_endpoint(endpoint: &str) -> bool {
+        peer::parse(endpoint).is_ok()
+    }
+    pub fn network_change() {
+        peer::network_change();
     }
     pub fn endpoint(&self) -> &str {
         &self.endpoint
     }
     pub fn call<T: serde::de::DeserializeOwned>(&self, request: &Request) -> anyhow::Result<T> {
-        let mut req = self
-            .agent
-            .post(format!("{}/v1/sync", self.endpoint))
-            .header("content-type", "application/json");
-        if !self.credential.is_empty() {
-            req = req.header("authorization", format!("Bearer {}", self.credential));
-        }
-        let mut response = req.send(serde_json::to_vec(request)?)?;
-        Ok(serde_json::from_reader(
-            response
-                .body_mut()
-                .with_config()
-                .limit(256 * 1024 * 1024)
-                .reader(),
-        )?)
+        let (timeout, limit) = match request {
+            Request::StartPairing
+            | Request::StartProjectPairing { .. }
+            | Request::PairingProject { .. }
+            | Request::PairDevice { .. }
+            | Request::CheckPairing { .. }
+            | Request::ApprovePairing { .. }
+            | Request::CancelPairing { .. } => (15, 4096),
+            Request::Devices | Request::Projects | Request::RenameDevice { .. } => {
+                (12, 4 * 1024 * 1024)
+            }
+            Request::Present { .. } | Request::WatchPresence { .. } => (12, 2 * 1024 * 1024),
+            _ => (60, 256 * 1024 * 1024),
+        };
+        let data = serde_json::to_vec(request)?;
+        let body = peer::call(
+            self.peer,
+            &self.credential,
+            data,
+            std::time::Duration::from_secs(timeout),
+            limit,
+        )?;
+        Ok(serde_json::from_slice(&body)?)
     }
-}
 
-impl Client {
     /// Retrieve the device credential for exactly this server.
     pub fn saved(endpoint: &str) -> anyhow::Result<Self> {
         let client = Self::new(endpoint, String::new())?;
         let secret = credentials::load(client.endpoint())?;
         Self::new(client.endpoint(), secret)
     }
-    pub fn sign_in(endpoint: &str, ticket: String, device: String) -> anyhow::Result<Self> {
-        #[derive(Deserialize)]
-        struct Session {
-            token: String,
-        }
-        let mut client = Self::new(endpoint, String::new())?;
-        let session: Session = client.call(&Request::SignIn { ticket, device })?;
-        credentials::save(client.endpoint(), &session.token)?;
-        client.credential = session.token;
-        Ok(client)
+    pub fn save_device(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(valid_id(&self.credential, 64), "Invalid device credential");
+        credentials::save(self.endpoint(), &self.credential)
     }
 }
 
@@ -573,12 +613,29 @@ pub struct HistoryPage {
     pub more: bool,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct DeviceInfo {
     pub id: String,
     pub label: String,
     #[serde(default)]
     pub current: bool,
+    /// Absent on hosts that predate device presence.
+    #[serde(default)]
+    pub online: Option<bool>,
+    #[serde(default)]
+    pub kind: Option<String>,
+}
+
+impl DeviceInfo {
+    pub fn peer_id(&self, project: &str) -> String {
+        project_peer_id(project, &self.id)
+    }
+}
+
+/// Correlate a paired device with a cursor without exposing device IDs
+/// to other project members.
+pub fn project_peer_id(project: &str, device: &str) -> String {
+    digest(format!("{project}/{device}").as_bytes())[..16].into()
 }
 
 #[derive(Debug, Clone, Deserialize)]

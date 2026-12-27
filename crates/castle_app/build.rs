@@ -14,11 +14,16 @@ fn main() {
     }
     match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
         Ok("ios") => {
-            let sources = ["platform/ios/canvas_magnify.m", "platform/ios/haptics.m"];
+            let sources = [
+                "platform/ios/canvas_magnify.m",
+                "platform/ios/haptics.m",
+                "platform/ios/cloud_network.m",
+            ];
             for source in sources {
                 println!("cargo:rerun-if-changed={source}");
             }
             println!("cargo:rustc-link-lib=framework=UIKit");
+            println!("cargo:rustc-link-lib=framework=Network");
             cc::Build::new()
                 .files(sources)
                 .flag("-fobjc-arc")

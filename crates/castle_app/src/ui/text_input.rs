@@ -658,10 +658,7 @@ impl super::dictation::Field for TextInput {
     type Anchor = (u64, Range<usize>);
 
     fn sensitive(&self) -> bool {
-        matches!(
-            self.kind,
-            TextInputKind::FormField("cloud-ticket" | "cloud-invitation")
-        )
+        matches!(self.kind, TextInputKind::FormField("cloud-invitation"))
     }
 
     fn anchor(&self) -> Option<Self::Anchor> {

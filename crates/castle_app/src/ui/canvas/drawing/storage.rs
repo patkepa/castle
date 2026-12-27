@@ -56,6 +56,12 @@ impl Stored {
 
 impl Drawing {
     pub(in crate::ui::canvas) fn restore(&mut self, data: &JsonCanvas) {
+        self.ids = std::iter::once(&data.extensions)
+            .chain(data.nodes.iter().map(|node| &node.properties))
+            .filter_map(|props| props.get(KEY)?.as_array())
+            .flatten()
+            .filter_map(|mark| Some(mark["id"].as_str()?.to_owned()))
+            .collect();
         self.marks = Stored::read(&data.extensions, false);
         self.widgets.clear();
         for node in &data.nodes {
@@ -114,7 +120,7 @@ impl Draft {
         }
         let mut next = board.document.data.clone();
         let added = match self {
-            Self::Draw { mark, start } => {
+            Self::Draw { id, mark, start } => {
                 let end = board.widget_at(mark.endpoints().1);
                 let owner = end.filter(|node| Some(&node.id) == start.as_ref());
                 let (properties, anchor, mark) = if let Some(node) = owner {
@@ -132,20 +138,12 @@ impl Draft {
                     .ok_or_else(|| {
                         anyhow::anyhow!("This canvas uses an unsupported drawing format.")
                     })?;
-                let ids = items
-                    .iter()
-                    .filter_map(|item| item["id"].as_str())
-                    .collect::<HashSet<_>>();
-                let mut id = board.unique_id("drawing");
-                while ids.contains(id.as_str()) {
-                    id = board.unique_id("drawing");
-                }
                 let mut item = mark.write(&id);
                 if owner.is_some() {
                     item["anchor"] = serde_json::to_value(&anchor)?;
                 }
                 items.push(item);
-                Some((owner, Stored::new(items.len() - 1, mark, anchor)))
+                Some((id, owner, Stored::new(items.len() - 1, mark, anchor)))
             }
             Self::Erase { removed, .. } => {
                 removed.apply(&mut next);
@@ -156,10 +154,14 @@ impl Draft {
         next.serialize()?;
         let previous = std::mem::replace(&mut board.document.data, next);
         board.remember_version(previous);
-        match added {
-            Some((None, mark)) => board.drawing.marks.push(mark),
-            Some((Some(id), mark)) => board.drawing.widgets.entry(id).or_default().push(mark),
-            None => board.drawing.restore(&board.document.data),
+        if let Some((id, owner, mark)) = added {
+            board.drawing.ids.insert(id);
+            match owner {
+                None => board.drawing.marks.push(mark),
+                Some(id) => board.drawing.widgets.entry(id).or_default().push(mark),
+            }
+        } else {
+            board.drawing.restore(&board.document.data);
         }
         Ok(true)
     }

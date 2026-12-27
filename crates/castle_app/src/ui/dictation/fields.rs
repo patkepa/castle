@@ -202,7 +202,7 @@ mod tests {
         cx.update(crate::theme::init_kit);
         cx.update(install);
         let (ticket, cx) = cx.add_window_view(|_, cx| {
-            TextInput::new(cx, TextInputKind::FormField("cloud-ticket"), "")
+            TextInput::new(cx, TextInputKind::FormField("cloud-invitation"), "")
         });
         let (secret, locked, plain) = cx.update(|window, cx| {
             (

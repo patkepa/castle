@@ -143,6 +143,8 @@ impl CastleApp {
         self.chooser_open = true;
         let epoch = self.library_state.active_epoch();
         let cloud_export = matches!(action, ProjectSave::ExportPending);
+        let from_sync =
+            self.cloud.is_some() && (cloud_export || matches!(action, ProjectSave::Copy));
         let save = action.start(self.client.clone(), cx);
         cx.spawn(async move |this, cx| {
             let result = save.await;
@@ -169,7 +171,7 @@ impl CastleApp {
                     }
                     Err(reason) => format!("{reason:#}"),
                 };
-                if cloud_export && let Some(panel) = &mut this.cloud {
+                if from_sync && let Some(panel) = &mut this.cloud {
                     panel.message = message;
                 } else {
                     this.show_project_notice(message, cx);

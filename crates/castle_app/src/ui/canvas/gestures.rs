@@ -604,6 +604,7 @@ pub(super) fn capture_pointer(
             return;
         }
         let _ = moves.update(cx, |this, cx| {
+            this.track_canvas_pointer(Some(event.position), cx);
             let Some(active) = &this.canvas.active else {
                 return;
             };
@@ -625,13 +626,17 @@ pub(super) fn capture_pointer(
         if phase == gpui::DispatchPhase::Capture {
             let on_board = pressed_board.is_hovered(window);
             let _ = presses.update(cx, |this, cx| {
+                this.track_canvas_pointer(Some(event.position), cx);
                 this.approach_port(on_board.then_some(event.position), cx);
             });
         }
     });
     window.on_mouse_event(move |_: &gpui::MouseExitEvent, phase, _, cx| {
         if phase == gpui::DispatchPhase::Capture {
-            let _ = exits.update(cx, |this, cx| this.approach_port(None, cx));
+            let _ = exits.update(cx, |this, cx| {
+                this.track_canvas_pointer(None, cx);
+                this.approach_port(None, cx);
+            });
         }
     });
     window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {

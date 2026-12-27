@@ -105,6 +105,41 @@ pub(super) struct PressedLink {
 }
 
 impl NoteEditor {
+    pub(super) fn peer_position(&self, caret: castle_runtime::NoteCaret) -> Option<Hit> {
+        let block = self.document().blocks().get(caret.block)?;
+        let (_, text) = block.leaves().find(|(cell, _)| *cell == caret.cell)?;
+        // The text revision may still be in flight. Never pass an invalid
+        // UTF-8 boundary or a remote block ID to the local text layout.
+        Some(Hit {
+            position: Position {
+                block: block.id(),
+                cell: caret.cell,
+                offset: text.floor_char_boundary(caret.offset.min(text.len())),
+            },
+            upstream: caret.upstream,
+        })
+    }
+
+    fn paint_peers(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        for &(caret, ref name, color) in &self.peers {
+            let Some(hit) = self.peer_position(caret) else {
+                continue;
+            };
+            let Some(geometry) = self.geometry_of(hit.position) else {
+                continue;
+            };
+            let height = geometry.caret_height();
+            let mut p = geometry.position_for_caret(self.caret_at(hit));
+            p.y += (geometry.line_height() - height) / 2.;
+            if !bounds.contains(&p) {
+                continue;
+            }
+            window.paint_quad(fill(Bounds::new(p, size(px(2.), height)), rgb(color)));
+            let label = point(p.x, (p.y - px(18.)).max(bounds.top()));
+            crate::ui::cloud::live::paint_label(name, color, label, bounds, window, cx);
+        }
+    }
+
     fn caret_width(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<Pixels> {
         let focused = self.focus.is_focused(window) && self.state.selection().is_caret();
         if self.field.is_some() {
@@ -511,8 +546,12 @@ impl Element for Surface {
         for bounds in empty.drain(..) {
             window.paint_quad(fill(bounds, rgba(SELECTION)));
         }
+        self.view.read(cx).paint_ink(window);
+        if !self.view.read(cx).peers.is_empty() {
+            self.view
+                .update(cx, |editor, cx| editor.paint_peers(bounds, window, cx));
+        }
         let view = self.view.read(cx);
-        view.paint_ink(window);
         view.paint_touch_handles(bounds, window);
         NoteEditor::listen_touch(self.view.clone(), hitbox.clone(), window);
         if view.reading_progress

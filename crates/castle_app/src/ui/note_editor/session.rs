@@ -50,6 +50,8 @@ enum State {
 
 struct Ready {
     editor: Entity<NoteEditor>,
+    /// Exact text at saving.revision, even if we typed during that save.
+    base: Arc<String>,
     saving: Saving,
     writing: Option<Arc<Write>>,
     checking: Option<Task<()>>,
@@ -66,6 +68,7 @@ struct Ready {
     /// The ink in the file has not been looked at since it may have changed.
     ink_unseen: bool,
     _events: Subscription,
+    _presence: Subscription,
 }
 
 /// Quitting can run before the background task even starts. Either caller
@@ -90,15 +93,58 @@ impl Write {
 pub(super) struct Written {
     /// The new revision.
     pub(super) text: Result<String, SaveError>,
+    markdown: Option<Arc<String>>,
     /// Why the ink could not be saved with the text.
     pub(super) ink_problem: Option<String>,
 }
 
 impl Ready {
-    fn show(&mut self, version: &SourceDocument, cx: &mut Context<CastleApp>) {
+    fn show(
+        &mut self,
+        version: SourceDocument,
+        shared: bool,
+        merged: Option<&str>,
+        cx: &mut Context<CastleApp>,
+    ) {
+        self.base = Arc::new(version.markdown);
         self.editor.update(cx, |editor, cx| {
-            editor.take_in(&version.markdown, cx);
+            editor.take_in(&self.base, shared, merged, cx);
         });
+    }
+
+    fn merge_typing(&mut self, cx: &mut Context<CastleApp>) {
+        let Phase::Changed(theirs) = self.saving.phase() else {
+            return;
+        };
+        let editor = self.editor.read(cx);
+        // Avoid interrupting marked text, moving unfiled ink, or diffing
+        // very large documents on the UI thread. Keep the review choices.
+        const LIMIT: usize = 256 * 1024;
+        if editor.composing.is_some()
+            || editor.ink.on()
+            || !editor.ink_change().is_empty()
+            || self.base.len() > LIMIT
+            || theirs.markdown.len() > LIMIT
+        {
+            return;
+        }
+        let Ok(ours) = editor.document().try_write() else {
+            return;
+        };
+        if ours.len() > LIMIT {
+            return;
+        }
+        let Some(merged) = castle_runtime::merge_markdown(&self.base, &ours, &theirs.markdown)
+        else {
+            return;
+        };
+        let pending = (merged != theirs.markdown).then_some(merged.as_str());
+        if let Some(version) = self.saving.use_theirs() {
+            self.show(version, true, pending, cx);
+            if pending.is_some() {
+                self.saving.edited(cx.background_executor().now());
+            }
+        }
     }
 
     fn ink_written(&self, ink: &DrawingChange, written: &Written, cx: &mut Context<CastleApp>) {
@@ -107,14 +153,32 @@ impl Ready {
         }
     }
 
-    fn use_theirs(&mut self, cx: &mut Context<CastleApp>) {
+    fn use_theirs(&mut self, shared: bool, cx: &mut Context<CastleApp>) {
         if let Some(theirs) = self.saving.use_theirs() {
-            self.show(&theirs, cx);
+            self.show(theirs, shared, None, cx);
         }
     }
 }
 
 impl OpenNote {
+    pub(in crate::ui) fn live_caret(
+        &self,
+        id: &str,
+        cx: &App,
+    ) -> Option<castle_runtime::NoteCaret> {
+        let editor = self.editor()?.read(cx);
+        if self.note_id != id || !editor.sharing_caret || editor.composing.is_some() {
+            return None;
+        }
+        let head = editor.state.selection().head;
+        Some(castle_runtime::NoteCaret {
+            block: editor.document().index_of(head.block)?,
+            cell: head.cell,
+            offset: head.offset,
+            upstream: editor.upstream,
+        })
+    }
+
     pub(in crate::ui) fn refresh_connections(&self, cx: &mut App) {
         if let Some(editor) = self.editor() {
             editor.update(cx, |editor, cx| {
@@ -173,6 +237,7 @@ pub(super) fn write_note(
         Err(_) => {
             return Written {
                 text: Err(SaveError::Unfaithful),
+                markdown: None,
                 ink_problem: None,
             };
         }
@@ -191,7 +256,7 @@ pub(super) fn write_note(
     {
         // The text is not lost because of ink that cannot be saved.
         let reason = format!("{reason:#}");
-        saved = client.save_source(input);
+        saved = client.save_source(input.clone());
         ink_problem = saved.is_ok().then_some(reason);
     }
     let text = match saved {
@@ -199,7 +264,12 @@ pub(super) fn write_note(
         Err(reason) if reason.is::<SourceConflict>() => Err(SaveError::Conflict),
         Err(reason) => Err(SaveError::Failed(format!("{reason:#}"))),
     };
-    Written { text, ink_problem }
+    let markdown = text.is_ok().then(|| Arc::new(input.markdown));
+    Written {
+        text,
+        markdown,
+        ink_problem,
+    }
 }
 
 impl CastleApp {
@@ -300,6 +370,31 @@ impl CastleApp {
     fn render_ready_note(&self, ready: &Ready, cx: &mut Context<Self>) -> AnyElement {
         if let Some(snapshot) = self.library_state.snapshot() {
             ready.editor.update(cx, |editor, cx| {
+                let peers = self
+                    .project_cloud
+                    .peers
+                    .iter()
+                    .filter_map(|peer| {
+                        if let castle_runtime::LiveView::Note {
+                            id,
+                            caret: Some(at),
+                        } = &peer.view
+                            && *id == editor.host.note_id
+                        {
+                            Some((
+                                *at,
+                                peer.label.clone(),
+                                crate::ui::cloud::live::peer_color(peer),
+                            ))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                if editor.peers != peers {
+                    editor.peers = peers;
+                    cx.notify();
+                }
                 editor.set_snapshot(snapshot, cx);
             });
         }
@@ -352,11 +447,14 @@ impl CastleApp {
                 self.save_open_note(cx);
             }
             Choice::KeepMine => {
+                if let Phase::Changed(theirs) = ready.saving.phase() {
+                    ready.base = Arc::new(theirs.markdown.clone());
+                }
                 ready.saving.keep_mine();
                 self.save_open_note(cx);
             }
             Choice::UseTheirs => {
-                ready.use_theirs(cx);
+                ready.use_theirs(self.project_cloud.linked(), cx);
                 self.check_open_note(cx);
             }
             Choice::KeepBoth | Choice::SaveAsNew => self.copy_open_note(choice, cx),
@@ -409,7 +507,7 @@ impl CastleApp {
                         ));
                     }
                     Ok(copy) if choice == Choice::KeepBoth => {
-                        ready.use_theirs(cx);
+                        ready.use_theirs(this.project_cloud.linked(), cx);
                         this.check_open_note(cx);
                         let message = format!("Your version is saved as {}.", copy.source_file);
                         this.show_context_feedback(message, cx);
@@ -550,8 +648,10 @@ impl CastleApp {
             // Nothing says when another program writes the file.
             NoteEvent::Returned => this.check_open_note(cx),
         });
+        let presence = cx.observe(&editor, |app, _, cx| app.schedule_presence(cx));
         State::Ready(Box::new(Ready {
             editor,
+            base: Arc::new(source.markdown.clone()),
             saving: Saving::new(source),
             writing: None,
             checking: None,
@@ -562,6 +662,7 @@ impl CastleApp {
             saves_after_ink: false,
             ink_unseen: false,
             _events: events,
+            _presence: presence,
         }))
     }
 
@@ -574,7 +675,7 @@ impl CastleApp {
         if ready.timer.is_some() {
             return;
         }
-        let Some(due) = ready.saving.due() else {
+        let Some(due) = ready.saving.due_for(self.project_cloud.linked()) else {
             return;
         };
         let wait = cx
@@ -589,7 +690,11 @@ impl CastleApp {
                 };
                 ready.timer = None;
                 // Typing has moved it since.
-                if ready.saving.due().is_some_and(|due| due <= now) {
+                if ready
+                    .saving
+                    .due_for(this.project_cloud.linked())
+                    .is_some_and(|due| due <= now)
+                {
                     this.save_open_note(cx);
                 } else {
                     this.schedule_save(cx);
@@ -653,6 +758,9 @@ impl CastleApp {
             return;
         };
         ready.ink_written(&write.ink, &written, cx);
+        if let Some(markdown) = written.markdown {
+            ready.base = markdown;
+        }
         let result = written.text;
         // A read already in flight may have observed the previous revision.
         // Cancel its callback and ask again after the write.
@@ -965,8 +1073,10 @@ impl CastleApp {
                         Seen::Nothing
                     }
                 };
+                let shared = this.project_cloud.linked();
                 match seen {
-                    Seen::TakeIn(theirs) => ready.show(&theirs, cx),
+                    Seen::TakeIn(theirs) => ready.show(theirs, shared, None, cx),
+                    Seen::Asks if shared => ready.merge_typing(cx),
                     Seen::Look => this.check_open_note(cx),
                     Seen::Nothing | Seen::Asks => {}
                 }

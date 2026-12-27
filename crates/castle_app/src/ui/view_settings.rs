@@ -197,7 +197,7 @@ impl CastleApp {
                         )),
                     )
                     .child(
-                        setting_row("view-cloud", "Cloud projects")
+                        setting_row("view-cloud", "Sync & devices")
                             .child(
                                 div()
                                     .min_w_0()

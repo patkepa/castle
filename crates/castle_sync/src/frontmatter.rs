@@ -1,5 +1,72 @@
 use serde_yaml::Mapping;
 
+/// Shared by the service and a note with uncommitted typing. If the normal
+/// line merge cannot separate two edits, accept disjoint spans of a line
+/// in the body only. Never combine fragments of a frontmatter field.
+pub fn merge_markdown(base: &str, local: &str, remote: &str) -> Option<String> {
+    let merged = merge(base, local, remote, false).or_else(|| {
+        let body = |s: &str| split(s).map_or(0, |(_, body, _)| s.len() - body.len());
+        let start = body(base);
+        if [local, remote]
+            .iter()
+            .any(|text| body(text) != start || !text.starts_with(&base[..start]))
+        {
+            return None;
+        }
+        let edit = |s: &str| {
+            let prefix = base
+                .bytes()
+                .zip(s.bytes())
+                .take_while(|(a, b)| a == b)
+                .count();
+            let from = base.floor_char_boundary(prefix);
+            let suffix = base[from..]
+                .bytes()
+                .rev()
+                .zip(s[from..].bytes().rev())
+                .take_while(|(a, b)| a == b)
+                .count();
+            let to = base.ceil_char_boundary(base.len() - suffix);
+            (from, to, s[from..s.len() - (base.len() - to)].to_owned())
+        };
+        let mut edits = [edit(local), edit(remote)];
+        edits.sort_by_key(|e| e.0);
+        let [(a, b, first), (c, d, second)] = edits;
+        if a < start
+            || b >= c
+            || base[a..d].contains('\n')
+            || first.contains('\n')
+            || second.contains('\n')
+        {
+            return None;
+        }
+        Some(format!(
+            "{}{first}{}{second}{}",
+            &base[..a],
+            &base[b..c],
+            &base[d..]
+        ))
+    })?;
+    (merged.len() <= super::MAX_DOCUMENT_BYTES).then_some(merged)
+}
+
+#[test]
+fn shared_paragraph_combines_separate_utf8_edits_and_rejects_overlap() {
+    assert_eq!(
+        merge_markdown("Łódź on Monday", "Gdańsk on Monday", "Łódź on Friday").as_deref(),
+        Some("Gdańsk on Friday")
+    );
+    assert_eq!(merge_markdown("hi", "hi!", "hi?"), None);
+    assert_eq!(
+        merge_markdown(
+            "---\ntitle: abcd\n---\n",
+            "---\ntitle: Abcd\n---\n",
+            "---\ntitle: abcD\n---\n"
+        ),
+        None
+    );
+}
+
 /// Split frontmatter only at a complete delimiter line, preserving the original
 /// spelling and newline style whenever the ordinary line merge succeeds.
 fn split(source: &str) -> Option<(&str, &str, &str)> {

@@ -45,6 +45,7 @@ impl Render for CastleApp {
         }
         self.journal_task_form(cx);
         self.observe_task_activation(window, cx);
+        self.observe_presence(window, cx);
         self.refresh_phone_task_text(window, cx);
         self.open_pending_request(window, cx);
         self.check_dictation(window);

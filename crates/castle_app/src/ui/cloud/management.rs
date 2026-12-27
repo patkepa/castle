@@ -6,7 +6,7 @@ mod view;
 pub(super) enum Screen {
     #[default]
     Projects,
-    Devices(Vec<CloudDevice>),
+    Device(String),
     Members {
         project: String,
         members: Vec<CloudMember>,
@@ -33,7 +33,10 @@ fn perform(client: &CloudClient, request: Request) -> anyhow::Result<Update> {
             client.call::<bool>(&request)?;
             Update::Joined(client.projects()?)
         }
-        Request::Devices => Update::Devices(client.call(&request)?),
+        Request::RenameDevice { .. } => {
+            client.call::<bool>(&request)?;
+            Update::Devices(client.call(&Request::Devices)?)
+        }
         Request::Revoke { device } => {
             client.call::<bool>(&request)?;
             Update::Revoked(device.clone())
@@ -68,20 +71,24 @@ impl CloudPanel {
                 self.code.update(cx, |field, cx| field.clear(cx));
                 self.message = "Project joined.".into();
             }
-            Update::Devices(devices) => self.screen = Screen::Devices(devices),
+            Update::Devices(devices) => {
+                self.devices = devices;
+                self.screen = Screen::Projects;
+                self.message = "Device name updated.".into();
+            }
             Update::Revoked(id) => {
-                let Screen::Devices(devices) = &mut self.screen else {
-                    return;
-                };
-                if devices.iter().any(|d| d.id == id && d.current) {
+                self.screen = Screen::Projects;
+                if self.devices.iter().any(|d| d.id == id && d.current) {
+                    self.monitor = None;
                     self.loaded_from = None;
+                    self.devices.clear();
                     self.projects.clear();
-                    self.screen = Screen::Projects;
                     self.message =
-                        "Signed out on this device. Local projects are still available.".into();
+                        "This device has been unpaired. Your local projects are still available."
+                            .into();
                 } else {
-                    devices.retain(|d| d.id != id);
-                    self.message = "Device access revoked.".into();
+                    self.devices.retain(|d| d.id != id);
+                    self.message = "Device removed.".into();
                 }
             }
             Update::Members(project, members) => {
@@ -190,7 +197,11 @@ mod tests {
                     );
                     app.show_cloud(cx);
                     let panel = app.cloud.as_mut().unwrap();
-                    panel.loaded_from = Some("https://castle.example".into());
+                    panel.loaded_from = Some(
+                        "iroh://5866666666666666666666666666666666666666666666666666666666666666"
+                            .into(),
+                    );
+                    panel.connection = Connection::Online;
                     panel.projects.push(CloudProjectInfo {
                         id: "team".into(),
                         name: "Team".into(),
@@ -236,9 +247,12 @@ mod tests {
                             id: "device".into(),
                             label: "Castle".into(),
                             current: true,
+                            online: Some(true),
+                            kind: Some("Mac".into()),
                         }]),
                         cx,
                     );
+                    panel.screen = Screen::Device("device".into());
                     app.confirm_cloud_change(
                         "Sign out?".into(),
                         Request::Revoke {
@@ -254,7 +268,7 @@ mod tests {
             app.update(cx, |app, cx| {
                 let panel = app.cloud.as_mut().unwrap();
                 assert!(panel.confirm.is_none());
-                assert!(matches!(panel.screen, Screen::Devices(_)));
+                assert!(matches!(panel.screen, Screen::Device(_)));
                 panel.apply(Update::Revoked("device".into()), cx);
                 assert!(panel.projects.is_empty() && panel.loaded_from.is_none());
             });

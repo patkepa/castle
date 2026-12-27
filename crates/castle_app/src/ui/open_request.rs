@@ -14,6 +14,7 @@ pub(crate) enum OpenRequest {
         path: String,
         heading: Option<String>,
     },
+    Pair(castle_runtime::PairingLink),
     Project(PathBuf),
     File(PathBuf),
 }
@@ -37,6 +38,7 @@ impl OpenRequest {
             return None;
         }
         match (url.scheme(), url.host_str()) {
+            ("castle", Some("pair")) => castle_runtime::PairingLink::parse(raw).map(Self::Pair),
             ("castle", Some("app"))
                 if url.path().starts_with('/') && !url.path().starts_with("//") =>
             {
@@ -112,8 +114,15 @@ impl CastleApp {
         // A Finder launch may be the only way we get a project on a fresh install.
         if self.switching_library
             || self.chooser_open
-            || (!matches!(self.pending_open, Some(OpenRequest::Project(_)))
-                && (self.library_chooser_visible || self.library_state.snapshot().is_none()))
+            || (matches!(self.pending_open, Some(OpenRequest::Pair(_)))
+                && self
+                    .cloud
+                    .as_ref()
+                    .is_some_and(|panel| panel.pairing_busy()))
+            || (!matches!(
+                self.pending_open,
+                Some(OpenRequest::Project(_) | OpenRequest::Pair(_))
+            ) && (self.library_chooser_visible || self.library_state.snapshot().is_none()))
         {
             return;
         }
@@ -147,6 +156,11 @@ impl CastleApp {
 
     fn open_request(&mut self, request: OpenRequest, window: &mut Window, cx: &mut Context<Self>) {
         match (request, self.library_state.snapshot()) {
+            (OpenRequest::Pair(link), _) => {
+                self.close_view_settings(window, cx);
+                self.close_search_palette(window, cx);
+                self.review_pairing(link, cx);
+            }
             (OpenRequest::Project(path), _) => self.open_selected_project(path, cx),
             (request, None) => self.request_open(request, cx),
             (OpenRequest::CastleLink { path, heading }, Some(library)) => {

@@ -27,6 +27,7 @@ jiff = { version = "1.0.3", default-features = false }
 latex-rust = "=2.1.1"
 markdown.workspace = true
 percent-encoding = "2.3.2"
+qrcodegen-no-heap = "1.8.1"
 regex.workspace = true
 resvg = { version = "=0.49.0", default-features = false, features = ["text", "system-fonts", "raster-images"] }
 serde.workspace = true
@@ -36,8 +37,10 @@ tempfile.workspace = true
 ureq = { version = "3.3.0", default-features = false, features = ["rustls"] }
 url = "2.5.8"
 unicode-segmentation.workspace = true
+uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(not(target_os = "ios"))'.dependencies]
+castle-server = { path = "../castle_server" }
 alacritty_terminal = { version = "0.26.0", default-features = false }
 
 [target.'cfg(target_vendor = "apple")'.dependencies]

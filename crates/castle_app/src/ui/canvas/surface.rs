@@ -161,6 +161,7 @@ impl CastleApp {
                             }
                             let on_board = hitbox.should_handle_scroll(window);
                             let _ = touch_owner.update(cx, |this, cx| {
+                                this.track_canvas_pointer(on_board.then_some(event.position), cx);
                                 this.touch_canvas(event, on_board, window, cx);
                             });
                         },
@@ -355,6 +356,7 @@ impl CastleApp {
                     }),
             )
             .child(active.render_drawings())
+            .children(self.canvas_peers(active, cx))
             .when(active.drawing.tool.is_some(), |stage| stage.child(self.drawing_input(active, window, cx)))
             .children(active.drag_guides(&nodes))
             .children(self.render_resize_handles(active, cx))

@@ -183,6 +183,8 @@ pub(super) struct NoteEditor {
     rows: Vec<Option<Rc<[BlockNode]>>>,
     context: RenderContext,
     geometry: HashMap<u64, LeafGeometry>,
+    sharing_caret: bool,
+    peers: Vec<(castle_runtime::NoteCaret, String, u32)>,
     tables: HashMap<BlockId, gpui::ScrollHandle>,
     list: ListState,
     blink: CaretBlink,
@@ -235,6 +237,8 @@ impl NoteEditor {
             rows: vec![None; count],
             context: blocks::render_context(&host, cx),
             geometry: HashMap::new(),
+            sharing_caret: false,
+            peers: Vec::new(),
             tables: HashMap::new(),
             // The header stands above the blocks, and room to click below.
             list: ListState::new(count + HEADER_ROWS + 1, ListAlignment::Top, px(400.)),
@@ -270,7 +274,13 @@ impl NoteEditor {
     }
 
     /// Shows another version of the note's file.
-    fn take_in(&mut self, markdown: &str, cx: &mut Context<Self>) {
+    fn take_in(
+        &mut self,
+        markdown: &str,
+        shared: bool,
+        merged: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
         self.stop_composing();
         self.drag = None;
         self.touch.cancel();
@@ -280,7 +290,13 @@ impl NoteEditor {
         let first = top.item_ix.saturating_sub(HEADER_ROWS);
         let visible = blocks.iter().skip(first).take(60);
         let visible = visible.map(Block::id).collect::<Vec<_>>();
-        self.state.take_in(NoteDocument::read(markdown));
+        let version = NoteDocument::read(markdown);
+        if shared {
+            self.state
+                .take_in_shared(version, merged.map(NoteDocument::read));
+        } else {
+            self.state.take_in(version);
+        }
         self.refresh_header();
         self.follow_document();
         let document = self.state.document();
@@ -611,6 +627,7 @@ impl Render for NoteEditor {
             self.enter_body(window, cx);
         }
         self.update_input(window);
+        self.sharing_caret = self.focus.is_focused(window) && !self.ink.on();
         let view = cx.entity();
         let inset = self.horizontal_inset(window);
         let embedded = self.field.is_some();

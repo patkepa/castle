@@ -34,6 +34,7 @@ pub(super) struct Drawing {
     tools: Tools,
     // Preserve the original index, even for files with unsupported items.
     marks: Vec<Rc<Stored>>,
+    pub(super) ids: std::collections::HashSet<String>,
     widgets: HashMap<String, Vec<Rc<Stored>>>,
     notes: RefCell<HashMap<String, NoteLayout>>,
 }
@@ -57,6 +58,7 @@ impl Drawing {
         let mut drawing = Self {
             tools: Tools::default(),
             marks: Vec::new(),
+            ids: Default::default(),
             widgets: HashMap::new(),
             notes: RefCell::default(),
         };
@@ -82,6 +84,7 @@ impl Drawing {
 
 pub(super) enum Draft {
     Draw {
+        id: String,
         mark: Mark,
         start: Option<String>,
     },
@@ -181,6 +184,7 @@ impl OpenCanvas {
         let start = self.canvas_world_point(Some(position));
         let mut draft = match tool {
             Tool::Draw(kind) => Draft::Draw {
+                id: self.unique_id("drawing"),
                 start: self.widget_at(start).map(|node| node.id.clone()),
                 mark: self.drawing.mark(kind, self.viewport.zoom, start, nib),
             },
@@ -339,12 +343,29 @@ impl CastleApp {
         let Some(board) = &mut self.canvas.active else {
             return;
         };
+        board.synced.pointer = Some(position);
         draft.update(board, board.canvas_world_point(Some(position)), true, None);
+        let preview = match &draft {
+            Draft::Draw { id, mark, .. }
+                if board.local_path.is_none() && self.project_cloud.linked() =>
+            {
+                Some(mark.preview(id))
+            }
+            _ => None,
+        };
         match draft.commit(board) {
-            Ok(true) => self.change_canvas(cx),
+            Ok(true) => {
+                if let Some(preview) = preview {
+                    board
+                        .synced
+                        .completed(preview, cx.background_executor().now());
+                }
+                self.change_canvas(cx)
+            }
             Ok(false) => {}
             Err(error) => self.canvas.error = Some(error.to_string()),
         }
+        self.schedule_presence(cx);
         cx.notify();
     }
 
@@ -441,6 +462,7 @@ impl CastleApp {
         let Some(board) = &mut self.canvas.active else {
             return false;
         };
+        board.synced.pointer = Some(at);
         match pointer {
             Pointer::Down(nib) => {
                 if board.drawing.tool.is_none() {
@@ -470,6 +492,8 @@ impl CastleApp {
             }
             Pointer::Cancel => board.gesture = None,
         }
+        // Pencil events arrive directly from UIKit, outside GPUI's mouse capture.
+        self.schedule_presence(cx);
         cx.notify();
         true
     }

@@ -37,6 +37,7 @@ impl LibraryState {
             return false;
         }
         match event {
+            RuntimeEvent::FilesSynced { .. } => {}
             RuntimeEvent::CheckpointChanged { pending, .. } => self.checkpoint_pending = pending,
             RuntimeEvent::LibraryReady {
                 snapshot,

@@ -68,6 +68,26 @@ type Startup = (
 
 fn start_windows(startup: Startup, requests: async_channel::Receiver<WindowRequest>, cx: &mut App) {
     let (launcher, configured_library, recent_libraries, runtime) = startup;
+    #[cfg(not(target_os = "ios"))]
+    {
+        let host = launcher.host.clone();
+        let closing = host.clone();
+        cx.on_app_quit(move |cx| {
+            let host = closing.clone();
+            cx.background_executor().spawn(async move {
+                if let Err(e) = host.shutdown() {
+                    eprintln!("Could not stop Castle Server: {e:#}");
+                }
+            })
+        })
+        .detach();
+        let resume = cx.background_executor().spawn(async move { host.resume() });
+        cx.spawn(async move |cx| {
+            resume.await;
+            cx.update(|cx| cx.refresh_windows());
+        })
+        .detach();
+    }
     // Serialize window creation with Finder and Dock events that can arrive during launch.
     cx.spawn(async move |cx| {
         if let Err(error) =
@@ -123,6 +143,7 @@ fn desktop_startup() -> Startup {
         env::home_dir().as_deref(),
         cache_root,
     );
+    launcher.host.reserve_local_route();
     let recent_libraries = launcher.recent_libraries();
     let configured_library = env::var_os("CASTLE_LIBRARY_ROOT")
         .filter(|value| !value.is_empty())

@@ -20,6 +20,8 @@ pub struct SessionLauncher {
     application_repository_root: PathBuf,
     cache_root: PathBuf,
     library_registry: LibraryRegistry,
+    #[cfg(not(target_os = "ios"))]
+    pub host: castle_server::DesktopHost,
     packaged: bool,
     semantic_search: Option<Arc<AtomicBool>>,
 }
@@ -32,6 +34,8 @@ impl SessionLauncher {
         let cache_root = cache_root.into();
         Self {
             application_repository_root: application_repository_root.into(),
+            #[cfg(not(target_os = "ios"))]
+            host: castle_server::DesktopHost::new(cache_root.join("server")),
             library_registry: LibraryRegistry::new(cache_root.join("desktop-state")),
             semantic_search: (!cfg!(target_os = "ios"))
                 .then(|| Arc::new(AtomicBool::new(semantic_search_enabled(&cache_root)))),
@@ -47,6 +51,21 @@ impl SessionLauncher {
         cache: Option<PathBuf>,
     ) -> Self {
         let packaged = executable.is_some_and(is_bundle_executable);
+        // Hosted projects must survive cargo clean and application upgrades.
+        #[cfg(not(target_os = "ios"))]
+        let server = cache.as_ref().map(|dir| dir.join("server")).or_else(|| {
+            home.map(|home| {
+                home.join(if cfg!(target_os = "macos") {
+                    if packaged {
+                        "Library/Application Support/Castle/Server"
+                    } else {
+                        "Library/Application Support/Castle/Development Server"
+                    }
+                } else {
+                    ".local/share/castle/server"
+                })
+            })
+        });
         let cache = cache.unwrap_or_else(|| {
             if packaged {
                 home.map(|home| home.join("Library/Application Support/Castle/castle_data"))
@@ -57,6 +76,8 @@ impl SessionLauncher {
         });
         Self {
             packaged,
+            #[cfg(not(target_os = "ios"))]
+            host: castle_server::DesktopHost::new(server.unwrap_or_else(|| cache.join("server"))),
             ..Self::new(working_directory, cache)
         }
     }
@@ -137,6 +158,10 @@ impl SessionLauncher {
 
     pub fn remember_library(&self, library_root: &Path) -> Result<Vec<RecentLibrary>> {
         self.library_registry.remember(library_root)
+    }
+
+    pub fn remember_replica(&self, path: &Path, name: String) -> Result<Vec<RecentLibrary>> {
+        self.library_registry.remember_as(path, Some(name))
     }
 }
 

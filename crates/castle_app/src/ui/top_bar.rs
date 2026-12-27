@@ -30,11 +30,17 @@ const WINDOW_BUTTONS_WIDTH: f32 = 82.;
 
 impl CastleApp {
     pub(super) fn project_name(&self) -> Option<&str> {
-        self.library_state
-            .snapshot()?
-            .project_path
-            .file_stem()?
-            .to_str()
+        let path = &self.library_state.snapshot()?.project_path;
+        self.project_cloud
+            .replica_title
+            .as_deref()
+            .or_else(|| {
+                self.recent_libraries
+                    .iter()
+                    .find(|r| r.path == *path)
+                    .map(|r| r.name.as_str())
+            })
+            .or_else(|| path.file_stem()?.to_str())
     }
 
     pub(super) fn render_top_bar(
@@ -119,8 +125,11 @@ impl CastleApp {
             })
             .when(!tabs, |bar| bar.child(window_drag_area().flex_1()))
             .when(active, |bar| {
-                bar.child(self.lift("chat-target", self.chat_button(cx)))
-                    .child(self.lift("search-target", self.search_button(cx)))
+                bar.when(width >= NAMES_MIN_WIDTH, |bar| {
+                    bar.child(self.presence_badge(cx))
+                })
+                .child(self.lift("chat-target", self.chat_button(cx)))
+                .child(self.lift("search-target", self.search_button(cx)))
             })
     }
 

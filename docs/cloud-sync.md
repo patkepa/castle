@@ -1,112 +1,81 @@
-# Host a Castle workspace
+# Sync & devices
 
-Castle Server hosts private projects for Castle on macOS, iPhone and iPad. Each device keeps a portable local project. The service operator can read project contents.
+Castle saves edits on the device you’re using. Once you pair devices, changes move automatically over Iroh. Keep Castle open on the host computer and keep it awake while you work together. You can keep editing offline. Castle catches up when the host is reachable again.
 
-## Upgrade from the browser client
+## Pair an iPhone or iPad with Iroh
 
-Before replacing a server that still serves the browser client, save any open drafts. Check **each browser profile and installed app** that was used to edit a project. Pending edits live on that device and a server backup cannot capture them.
+1. Open the project you want on your computer. Choose **Sync & devices → Pair device**. The first time, Castle starts hosting that project. If you already host other projects, enable **Sync local project** for this one first.
+2. Scan it with Camera on your iPhone or iPad. Open Castle, compare the Iroh ID on the two screens and tap **Continue**.
+3. Check that the six digits match. Choose **Codes match · Approve** on the computer. Castle automatically opens the same project on the new device. Your previous project stays on that device.
 
-1. Open each project in the old client. Choose **Project settings → Sync now** and verify that the changes reach another device.
-2. If changes remain pending, choose **Export local changes** and keep `castle-local-changes.json` in a private location. Keep a separate export for each project and browser profile.
-3. In Castle, choose **Switch Library → Import recovery archive**, select the JSON export and give the recovered project a new filename. The CLI equivalent is `castle project import-recovery castle-local-changes.json Recovered.castle`.
-4. Check the recovered notes and tasks before removing browser data. Copy any edits you need back to the shared project. The importer takes the latest pending text for each item. It skips cached server content and attachments. Use **Review conflicts** on the shared project for conflicts already recorded by the server.
+Keep both apps open for the first transfer. If the device is already paired, you can scan a fresh code to open the project without pairing again. If you have unsaved edits, finish saving them before switching.
 
-Back up the server database before upgrading. The new server serves only the synchronization and authenticated project export APIs. Browser sessions and installed browser apps can no longer sync. Connect the GPUI app with a new ticket and revoke old browser devices in **Manage devices**.
+Pairing connects your devices to the account. Each project has its own files. To switch later, go to **Sync & devices** and choose **Open** next to a synced project. If two projects have the same name, match the short ID beside the name on both screens. Castle remembers the display name in **Recent projects** so you can find your copy offline.
 
-## Start the server
+When a new device pairs without a specific project, Castle opens the only available project or lets you choose if there are several. An already paired device only switches when the code identifies a project.
 
-Build from the repository root with its Rust toolchain. The server requires a persistent, writable directory for the database, its journal and the local administration socket.
+Each QR code expires after five minutes. Cancel if the digits differ or you don’t recognize the request. Canceling a code leaves hosting enabled. **Pair only your own devices.** Pairing grants access to the whole account, including the ability to add more devices. To share one project with another account on the same host, use **More options → Members** and send an editor or viewer invitation privately.
 
-```sh
-cargo xtask build server
-mkdir -p "$HOME/castle-cloud"
-chmod 700 "$HOME/castle-cloud"
-target/release/castle-server --database "$HOME/castle-cloud/workspace.db" serve
-```
+## See who’s connected
 
-The service listens on `127.0.0.1:8941`. For remote devices, put an HTTPS reverse proxy in front of this listener. For example, with Caddy, replace the example hostname with a domain pointed at your server.
+Open **Sync & devices** from settings or the sync indicator in the top bar. The list refreshes while it’s open.
 
-```caddyfile
-castle.example.org {
-    reverse_proxy 127.0.0.1:8941
-}
-```
+- **This device** identifies the screen you’re using. Select it to change the name others see next to your cursor. The device type stays visible.
+- **Online** means the device contacted the host within the last 15 seconds. **Offline** means it’s still paired and has gone quiet. If Castle can’t reach the host, other devices’ status is **Unknown**. Older Iroh hosts may only report **Paired**.
+- A device working in the same project can show its current note, canvas or section. Other active project members appear separately. You can see their display names without managing their devices.
+- Select a lost or unused device and confirm **Remove device** to revoke access. **Unpair this device** removes the one you’re using. Downloaded files remain on it.
 
-Run the server under your usual process supervisor. Keep the data directory on durable local storage and restrict operating-system access to the service account. Use the same URL on each device. Loopback HTTP is supported for development.
+Open the same project canvas on two devices to see labeled pointers and strokes as they form. Each device keeps its own pan and zoom. Standalone canvases outside the project stay private. In a shared note you can see the other device’s caret. Text follows after a short pause or during continuous typing. Use **Review conflicts** if edits overlap.
 
-## Connect a device
+Project members, including viewers, can see the display name, device type and active project location. Only writers can send ink previews. The host keeps these updates in memory. They expire after ten seconds without a heartbeat and stay out of project files, backups and history.
 
-1. Issue a single-use ticket on the host. Repeat for each device, using the same account name for devices belonging to one person. Unix hosts accept this command while the service is running.
-2. In Castle, open **Cloud projects**, enter the server URL and ticket, then choose **Connect**.
-3. To host an existing library, open the local project in Castle and choose **Enable sync for this project**. Connect on a second device and choose the project. Its first download requires connectivity.
-4. Open the project from recents when offline. Search, edit Markdown or update tasks. **Saved on this device** indicates a durable local save. **Synced** indicates that the device has received the server’s acknowledgement.
+## Keeping your work
 
-```sh
-target/release/castle-server --database "$HOME/castle-cloud/workspace.db" login-ticket alice
-```
+Use **More options** for history, project sharing, offline attachments, pending edits and host controls. Text downloads immediately. To cache a large attachment before disconnecting, choose **Offline attachments** and **Keep offline**. **Stop hosting** retains the database and pairings and disables automatic startup. **Resume sync** brings the host back online.
 
-Share tickets privately. Castle on Apple devices stores its server-specific credential in Keychain.
+### Previous connections
 
-### Physical iPhone on a private LAN
+Existing Iroh pairings keep working. Update both devices and the host for live status and device names. Castle never sends edits to an older web address. A project with such an address keeps its local files and pending edits.
 
-For a local test with your own certificate authority, set `CASTLE_LOCAL_TLS_ENDPOINT` to the exact HTTPS URL and `CASTLE_LOCAL_TLS_CA_PEM` to the public CA certificate when building the phone app. The server certificate must include the hostname or IP address used in that URL. This build trusts the supplied CA only for that endpoint. Start the server behind a TLS proxy reachable from the phone and allow Castle local network access in iOS.
+On the computer with the complete project, choose **Save a copy**, open the independent copy and pair your devices. It has a new project ID. Check the contents before retiring the originals. If some attachments were never downloaded, recover those from a complete backup or export from the host database. Preserve pending edits on each other device before switching copies.
 
-Connect using **More → Cloud projects** and a one-time ticket. For a development install through Xcode, you can also copy the ticket into the app container as `Documents/castle-local.ticket` and launch with `CASTLE_LOCAL_PROJECT` set to the project ID. Castle consumes the ticket, stores the device credential in Keychain, downloads the replica and opens it. Subsequent launches reopen the local project from recents.
+If you still have an older browser client, save its **Export local changes** JSON file for each project and browser profile before clearing browser data. **Import recovery archive** also accepts those exports. Browser archives restore pending text and omit cached server contents and attachments.
 
-## Share a project
+### Recover pending edits
 
-In **Cloud projects**, the owner opens **Members** for a project, chooses **Invite editor** or **Invite viewer**, and copies the single-use invitation code. The recipient connects with a device ticket for their own account, enters the code and chooses **Join project**. Editors can change content and viewers can read it. The owner can change a member’s role or remove access.
+Choose **Export pending edits** to save the queued changes and their binary chunks. Choose **Switch Library → Import recovery archive**, select the exported `.castle` file and choose a new project filename. The new project contains the latest surviving version of each pending item. Unchanged items and pending deletions are omitted. The original, queue and archive stay intact. Review the recovered items before copying them into the shared project.
 
-**Manage devices** lists the devices for your account. Choose **Sign out here** or **Revoke access** and confirm. A revoked device keeps any data it has already downloaded.
-
-**Change history** lists the most recent changes first. Choose **Older changes** for earlier entries. **Review conflicts** shows both versions of overlapping edits. Choose **Next conflicts** to review another page. Selecting a version records a new revision. Unrelated Markdown edits and independent task fields merge automatically. If merging would exceed the 16 MiB document limit, Castle asks you to choose a version and keeps that version intact.
-
-**Update the sync server before editing widgets across devices.** Older
-servers can combine individual lines of structured data such as latitude
-and longitude from different edits. On an updated server, if two devices
-change a board differently and any version contains `castleElement`, choose
-one complete version in **Review conflicts**. This applies even when the
-edits touch different cards. Matching and one-sided changes still sync
-automatically.
-
-**Update the sync server before drawing on the calendar or notes across
-devices.** An updated server keeps the strokes from both devices, and a
-stroke erased on one of them stays erased. An older server can ask you to
-choose one version when two devices draw on the same month or note while
-offline.
-
-## Attachments, recovery and backups
-
-Native clients download text immediately and fetch large audio/video chunks on demand. **Offline attachments** lets you cache an entire attachment before disconnecting. A downloaded `.castle` export includes the attachment bytes. **Save a copy** creates an independent local project with a new UUID.
-
-If a device loses write access before it can upload, its outbox remains durable. Use **Export pending edits** in native Castle to save a portable recovery archive containing the queued changes and their binary chunks.
-
-To recover a native archive, choose **Switch Library → Import recovery archive**, select the exported `.castle` file, then choose a new project filename. Castle verifies the attachment data and opens an independent local project with the latest surviving version of each pending item. The archive, original project, and sync queue stay intact. Unchanged items are absent and pending deletions are skipped. References to unchanged items may need the original project.
-
-The CLI can also export and import a native recovery archive. Use a fresh destination for each command.
+The equivalent commands use fresh destination files.
 
 ```sh
 castle project recover Journal.castle Pending.castle
 castle project import-recovery Pending.castle Recovered.castle
 ```
 
-For a server backup, stop the process, take a checkpointed backup, and restart it. The destination must be a new file. To restore, run the service against the backup in a private directory. The backup includes project history, content, memberships and device credential hashes. A portable project export is suitable for recovering the contents of a single project.
+### Back up a desktop host
+
+Quit Castle and copy the entire private host folder, including its database, journal and Iroh identity. Restore it as a unit with Castle closed. The packaged Mac app uses `~/Library/Application Support/Castle/Server`. Development builds use the adjacent `Development Server` folder. An explicit data root uses its `server` subfolder.
+
+## Standalone Iroh host
+
+The desktop app already includes hosting. For a separate, always-on host, start the service from a private terminal.
+
+```sh
+cargo build --release --locked -p castle-server
+mkdir -p "$HOME/castle-cloud"
+chmod 700 "$HOME/castle-cloud"
+target/release/castle-server --database "$HOME/castle-cloud/workspace.db" serve --pair alice
+```
+
+Scan the QR code, verify the host ID and enter the six digits from your device in the terminal. Press Return with no digits to cancel. For subsequent launches, use `serve` without `--pair`. Additional devices can pair through Castle. The standalone host has its own database and identity.
+
+Iroh uses authenticated QUIC and can relay encrypted traffic while establishing a direct route. The host can read the project. Discovery and relay operators can observe routing metadata. The host publishes its relay information via n0 address lookup. The default public relays are intended for development. To configure dedicated relays, pass `--iroh-relays https://relay1.example.org,https://relay2.example.org` after `serve`, or set `CASTLE_IROH_RELAYS` when building the app and server.
+
+Stop the standalone host before backing up or exporting. Keep the files private and choose new destinations. A backup includes history, memberships and device credential hashes. A project export includes the current files and attachment bytes.
 
 ```sh
 target/release/castle-server --database "$HOME/castle-cloud/workspace.db" backup "$HOME/castle-cloud/backup.db"
-target/release/castle-server --database "$HOME/castle-cloud/backup.db" serve --listen 127.0.0.1:8942
+target/release/castle-server --database "$HOME/castle-cloud/workspace.db" export PROJECT_ID Journal.castle
 ```
 
-## Implementation
-
-- `crates/castle_project` upgrades a project to version 2 on opt-in. Entry identities, parent versions, the outbox and the last confirmed cursor live in the project database. Local content and pending operations share a transaction. Attachment chunks are retained while a queued change references them.
-- `crates/castle_sync` defines the protocol, credential handling and three-way merge. The server uses per-entry ancestry for reconciliation and a separate ordered cursor for catch-up. A repeated operation ID returns its original acknowledgement.
-- `crates/castle_server` owns the authenticated HTTP API, ordered revision history, object storage, project snapshots and authenticated exports. Native clients transfer missing chunks by SHA-256 digest.
-- Open clients keep an authenticated change request pending for up to 25 seconds. A committed edit wakes clients watching that project. They fetch revisions after their last saved cursor, including any missed while offline. Older servers and interrupted notification connections fall back to periodic sync.
-- The project owner applies incoming changes and refreshes the compiler and editor working directory. Background network transfers let local saves continue while the server is unreachable.
-
-The multi-replica integration tests create temporary projects, start a loopback service, exercise disconnected editing, retry uploads, recover conflicts, check authorization and restore a server backup.
-
-```sh
-cargo test --locked -p castle-sync -p castle-project -p castle-server
-```
+**Back up the identity separately.** The backup command excludes `workspace.db.iroh-key`. Restore it beside the restored database under the matching name, for example `backup.db.iroh-key`, with mode 600 on Unix. Run only one host with that identity. Losing the key changes the host ID and requires fresh pairing.

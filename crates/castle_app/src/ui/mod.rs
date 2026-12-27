@@ -193,8 +193,6 @@ impl CastleApp {
         form_factor: form_factor::FormFactor,
         cx: &mut Context<Self>,
     ) -> Self {
-        #[cfg(target_os = "ios")]
-        Self::open_provisioned_project(cx);
         Self::observe_cloud(cx);
         let show_chooser = matches!(runtime, Ok(None));
         let (session, events, library_error) = match runtime {
@@ -334,6 +332,13 @@ impl CastleApp {
     }
 
     fn apply_runtime_event(&mut self, event: RuntimeEvent, cx: &mut Context<Self>) {
+        if let RuntimeEvent::FilesSynced { epoch, path } = event {
+            if self.library_state.active_epoch() == Some(epoch) {
+                self.synced_canvas(path.as_deref(), cx);
+                self.synced_sheet(path.as_deref(), cx);
+            }
+            return;
+        }
         let opened_library = match &event {
             RuntimeEvent::LibraryReady { snapshot, .. } => Some(snapshot.project_path.clone()),
             _ => None,
@@ -423,10 +428,16 @@ impl CastleApp {
 
     fn remember_library(&self, library_root: PathBuf, cx: &mut Context<Self>) {
         let launcher = self.launcher.clone();
+        let title = self.project_cloud.replica_title.clone();
         let background = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
             let recents = background
-                .spawn(async move { launcher.remember_library(&library_root) })
+                .spawn(async move {
+                    match title {
+                        Some(name) => launcher.remember_replica(&library_root, name),
+                        None => launcher.remember_library(&library_root),
+                    }
+                })
                 .await;
             let _ = this.update(&mut *cx, |this, cx| {
                 match recents {
@@ -1231,7 +1242,7 @@ impl CastleApp {
                     .flex_wrap()
                     .gap_2()
                     .child(
-                        controls::button("open-cloud", "Cloud projects…").on_click(cx.listener(
+                        controls::button("open-cloud", "Sync & devices…").on_click(cx.listener(
                             |app, _, _, cx| {
                                 app.show_cloud(cx);
                                 cx.notify();

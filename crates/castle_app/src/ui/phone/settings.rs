@@ -218,9 +218,14 @@ impl CastleApp {
                         .on_click(cx.listener(|this, _, _, cx| this.show_trash(cx))),
                 )
                 .row(
-                    Row::new("settings-cloud", "globe-network", 0x38bdf8, "Cloud Sync")
-                        .value(cloud)
-                        .on_click(cx.listener(|this, _, _, cx| this.show_cloud(cx))),
+                    Row::new(
+                        "settings-cloud",
+                        "globe-network",
+                        0x38bdf8,
+                        "Sync & devices",
+                    )
+                    .value(cloud)
+                    .on_click(cx.listener(|this, _, _, cx| this.show_cloud(cx))),
                 ),
             Section::new("Tab Bar")
                 .row(

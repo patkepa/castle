@@ -203,6 +203,7 @@ impl CastleApp {
         let Some(active) = &mut self.canvas.active else {
             return;
         };
+        active.synced.base = Some(document.data.clone());
         if active.change == active.saved {
             // A board may link to itself.
             active.document = document;
