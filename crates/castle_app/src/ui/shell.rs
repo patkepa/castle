@@ -98,7 +98,6 @@ impl Render for CastleApp {
                 },
             )
             .track_focus(&self.shell_focus)
-            .capture_key_down(cx.listener(|this, _, _, cx| this.attrea.step_aside(cx)))
             .on_action(cx.listener(Self::toggle_dictation))
             .capture_key_down(cx.listener(Self::dictation_down))
             .capture_key_up(cx.listener(Self::dictation_up))

@@ -1,5 +1,7 @@
 //! Attrea lives in the window, outside the document, canvas and chat history.
+mod motion;
 mod player;
+mod rig;
 
 use std::{
     fs,
@@ -17,7 +19,8 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 
 use super::CastleApp;
 use crate::{route::Route, theme::MUTED};
-use player::{Clip, Player};
+use motion::Clip;
+use player::Player;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Scene {
@@ -53,12 +56,6 @@ impl Attrea {
             .cloned()
     }
 
-    pub(super) fn step_aside(&self, cx: &mut App) {
-        if let Some(player) = self.visit(cx) {
-            player.update(cx, Player::retreat);
-        }
-    }
-
     pub(super) fn chat_face(&self, cx: &App) -> AnyElement {
         if let Some(player) = &self.player
             && matches!(player.read(cx).scene, Scene::Thinking | Scene::Speaking)
@@ -89,7 +86,12 @@ impl Attrea {
                 .on_click(move |_, _, cx| player.update(cx, Player::greet))
                 .into_any_element()
         } else {
-            portrait(128.).into_any_element()
+            static STILL: LazyLock<Arc<gpui::RenderImage>> =
+                LazyLock::new(|| rig::frame(Clip::Idle, &Clip::Idle.pose(0.), 320, 1.));
+            img(STILL.clone())
+                .size(px(128.))
+                .flex_none()
+                .into_any_element()
         };
         div()
             .debug_selector(|| "attrea-welcome".into())
@@ -167,7 +169,7 @@ impl CastleApp {
             return None;
         }
         let first = match self.route {
-            Route::Library { .. } => Clip::Sill,
+            Route::Library { .. } => Clip::Perch,
             Route::Note(_) => Clip::Right,
             Route::Canvas if self.canvas_busy() => return None,
             Route::Canvas if !self.board_open() => Clip::Left,

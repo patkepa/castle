@@ -140,7 +140,7 @@ function attrea({path, move, turn, scale, num}) {
         drawArm(add,p);
     }
     return {
-        title:'Attrea', draw, viewBox:[0,0,1254,1254], sheetBox:[0,0,1254,1254],
+        title:'Attrea', draw, sockets, star, viewBox:[0,0,1254,1254], sheetBox:[0,0,1254,1254],
         avatarBox:[165,225,918,918],
         variants:[
             ['Open',{open:1},['Mouth']], ['Round',{open:.8,round:1},['Mouth']],

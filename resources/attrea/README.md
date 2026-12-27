@@ -8,13 +8,15 @@ The white zigzag between her eyes, the castle pin and the key on the viewer’s 
 
 ## In Castle
 
-[Watch Attrea in the native app](castle.mp4) for a 25-second tour of Notes, Canvas, Agents and chat.
+[Watch Attrea in the native app](castle.mp4) as she follows the pointer through the library, a note, Canvas, Agents and chat.
 
 Select Attrea’s portrait beside search, or open Castle chat on iPhone. Tap the portrait in an empty conversation to alternate between a wink and a knock on the glass. During a response she looks around as the app retrieves information and speaks as text streams in. Her animation follows the chat state locally. It adds nothing to prompts, permissions or conversation history.
 
-She peeks in briefly when you switch areas. Open a note for the right edge, enter Canvas for the left edge, open a board for the ceiling or visit Agents for the screen breach. After 95 seconds without typing, clicking or scrolling she can visit again. The artwork lets input pass through to the page. Hide her with **Settings → Interface → Show Attrea**. Reduce Motion keeps her still in chat and turns off visits.
+Open the library and watch her pull herself up over the bottom edge. She stays for about a minute, breathing, blinking and turning to follow the cursor. Open a note for the right edge, enter Canvas for the left edge, open a board for the ceiling or visit Agents for the screen breach. These visits last 18–20 seconds. After a 55-second break she can return, sometimes for another long stay.
 
-[Note](../../docs/screenshots/attrea-note.png) · [Canvas](../../docs/screenshots/attrea-canvas.png) · [Agents](../../docs/screenshots/attrea-agents.png) · [Chat](../../docs/screenshots/attrea-chat.png) · [iPhone layout](../../docs/screenshots/attrea-phone.png)
+Typing, scrolling and approaching her leave her in place. A click on her silhouette fades her out and passes through to the page. She steps aside for editing, board tools and dialogs. Hide her with **Settings → Interface → Show Attrea**. Reduce Motion keeps her still in chat and turns off visits.
+
+[Library](../../docs/screenshots/attrea-library.png) · [Note](../../docs/screenshots/attrea-note.png) · [Canvas](../../docs/screenshots/attrea-canvas.png) · [Agents](../../docs/screenshots/attrea-agents.png) · [Chat](../../docs/screenshots/attrea-chat.png) · [iPhone layout](../../docs/screenshots/attrea-phone.png)
 
 ## Preview
 
@@ -93,10 +95,12 @@ node resources/attrea/source/cubism.cjs
 node resources/attrea/source/preview.cjs
 ```
 
-Castle embeds ten transparent WebP clips in `crates/castle_app/assets/attrea`. GPUI decodes the current clip off the UI thread and plays its frames locally. To regenerate them after changing the rig, use Merwath’s local dependencies and Playwright Chromium with WebGL 2. The exporter builds the offline preview first and requires its Live2D renderer.
+Castle uses Attrea’s SVG layers and the linear parameter tracks in her Live2D motion files. The Rust player evaluates each pose, rotates the pointer into the local coordinates of the face, and draws the parts on a fresh transparent surface at display resolution. The pupils have separate eyelid masks. No browser, SDK or network connection is needed at runtime.
+
+After editing the drawing, regenerate the native layers with Node. Rebuild the motion files with the Cubism exporter above if the choreography changes.
 
 ```sh
-node resources/attrea/source/native.cjs ../merwath
+node resources/attrea/source/native.cjs
 cargo test --locked -p castle-app attrea
 ```
 

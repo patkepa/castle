@@ -1,67 +1,35 @@
-//! Only the current take is decoded. The view and its timer live exactly as
-//! long as their scene, including when a chat panel replaces an edge visit.
+//! A single cancellable player belongs to the active scene. Only a visible
+//! visitor has a frame, and the next one is drawn off the UI thread.
+use super::{
+    Scene,
+    motion::{Clip, Tracking, ease},
+    rig,
+};
+use gpui::{
+    App, Bounds, Context, MouseDownEvent, Pixels, Render, RenderImage, Task, Window, canvas, point,
+    prelude::*, px, size,
+};
 use std::{
-    io::Cursor,
+    cell::Cell,
+    rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
 
-use gpui::{
-    App, Bounds, Context, MouseDownEvent, MouseMoveEvent, Pixels, Render, RenderImage, ScrollEvent,
-    Task, Window, canvas, img, point, prelude::*, px, size,
-};
-
-use super::{Scene, portrait};
-use crate::ui::media::image_decode::decode_webp_animation;
-
-pub(super) const REST: Duration = Duration::from_secs(95);
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::ui) enum Clip {
-    Left,
-    Right,
-    Ceiling,
-    Sill,
-    Breach,
-    Caught,
-    Idle,
-    Talk,
-    Wink,
-    Knock,
-}
+pub(super) const REST: Duration = Duration::from_secs(55);
+const VISITS: &[Clip] = &[
+    Clip::Left,
+    Clip::Perch,
+    Clip::Ceiling,
+    Clip::Caught,
+    Clip::Perch,
+    Clip::Sill,
+    Clip::Right,
+    Clip::Perch,
+    Clip::Breach,
+];
 
 impl Clip {
-    fn bytes(self) -> &'static [u8] {
-        match self {
-            Self::Left => include_bytes!("../../../assets/attrea/left.webp"),
-            Self::Right => include_bytes!("../../../assets/attrea/right.webp"),
-            Self::Ceiling => include_bytes!("../../../assets/attrea/ceiling.webp"),
-            Self::Sill => include_bytes!("../../../assets/attrea/sill.webp"),
-            Self::Breach => include_bytes!("../../../assets/attrea/breach.webp"),
-            Self::Caught => include_bytes!("../../../assets/attrea/caught.webp"),
-            Self::Idle => include_bytes!("../../../assets/attrea/idle.webp"),
-            Self::Talk => include_bytes!("../../../assets/attrea/talk.webp"),
-            Self::Wink => include_bytes!("../../../assets/attrea/wink.webp"),
-            Self::Knock => include_bytes!("../../../assets/attrea/knock.webp"),
-        }
-    }
-
-    fn next(self) -> (Self, Duration) {
-        match self {
-            Self::Left => (Self::Ceiling, REST),
-            Self::Ceiling => (Self::Caught, REST),
-            Self::Caught => (Self::Sill, REST),
-            Self::Sill => (Self::Right, REST),
-            Self::Right => (Self::Breach, REST),
-            Self::Breach => (Self::Left, REST),
-            Self::Talk => (Self::Talk, Duration::ZERO),
-            Self::Wink | Self::Knock => (Self::Idle, Duration::ZERO),
-            Self::Idle => (Self::Idle, Duration::from_secs(8)),
-        }
-    }
-
-    /// The clip is attached to the viewport, never to the zoomed board or
-    /// scrolling page. Keep the centre clear for reading and composing.
     fn bounds(self, area: Bounds<Pixels>, edge: Pixels) -> Bounds<Pixels> {
         let w = area.size.width;
         let h = area.size.height;
@@ -70,9 +38,13 @@ impl Clip {
         let y = h - side;
         let (offset, extent) = match self {
             Self::Left => (point(px(0.), y * 0.42), size(side, side)),
-            Self::Right | Self::Caught => (point(x, y * 0.38), size(side, side)),
+            Self::Right | Self::Caught => (point(x, y * 0.34), size(side, side)),
             Self::Ceiling => (point(x * 0.72, px(0.)), size(side, side)),
-            Self::Sill => (point(x * 0.78, y), size(side, side)),
+            Self::Sill | Self::Perch => {
+                // Leave room for the floating action at the trailing edge.
+                let inset = (x * 0.22).max(px(86.)).min(x * 0.5);
+                (point(x - inset, y), size(side, side))
+            }
             Self::Breach => {
                 let width = side * 1.48;
                 (
@@ -86,14 +58,46 @@ impl Clip {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct Viewport {
+    width: u32,
+    pointer: Option<[f32; 2]>,
+}
+
+impl Viewport {
+    fn measure(clip: Clip, bounds: Bounds<Pixels>, window: &Window) -> Self {
+        let width = f32::from(bounds.size.width).max(1.);
+        let mouse = window.mouse_position();
+        let pointer = (window.is_window_hovered()
+            && mouse != point(px(0.), px(0.))
+            && Bounds::new(point(px(0.), px(0.)), window.viewport_size()).contains(&mouse))
+        .then(|| {
+            let delta = mouse - bounds.center();
+            // The breach shows a cropped band of the square model.
+            let crop = if clip == Clip::Breach { 0.0625 } else { 0. };
+            [
+                f32::from(delta.x) / width,
+                f32::from(delta.y) / width + crop,
+            ]
+        });
+        Self {
+            width: (width * window.scale_factor()).round() as u32,
+            pointer,
+        }
+    }
+}
+
 pub(in crate::ui) struct Player {
     pub(super) scene: Scene,
     clip: Clip,
     edge: Pixels,
+    viewport: Rc<Cell<Viewport>>,
     frame: Option<Arc<RenderImage>>,
     task: Option<Task<()>>,
     knock: bool,
-    quiet_until: Instant,
+    position: usize,
+    tracking: Tracking,
+    dismissed: Option<Instant>,
 }
 
 impl Player {
@@ -108,10 +112,16 @@ impl Player {
             scene,
             clip,
             edge,
+            viewport: Default::default(),
             frame: None,
             task: None,
             knock: false,
-            quiet_until: cx.background_executor().now(),
+            dismissed: None,
+            tracking: Tracking::default(),
+            position: VISITS
+                .iter()
+                .position(|&take| take == clip)
+                .unwrap_or_default(),
         };
         player.play(clip, delay, cx);
         player
@@ -132,126 +142,126 @@ impl Player {
         self.knock = !self.knock;
     }
 
-    pub(super) fn retreat(&mut self, cx: &mut Context<Self>) {
-        self.quiet_until = cx.background_executor().now() + REST;
-        if self.frame.is_some() {
+    fn dismiss(&mut self, cx: &mut Context<Self>) {
+        self.dismissed
+            .get_or_insert_with(|| cx.background_executor().now());
+    }
+
+    fn finished(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.scene, Scene::Visit(..)) {
             self.clear(cx);
-            let (next, delay) = self.clip.next();
-            self.play(next, delay, cx);
+            self.tracking = Tracking::default();
+            self.position = (self.position + 1) % VISITS.len();
+            self.play(VISITS[self.position], REST, cx);
             cx.notify();
+        } else {
+            self.play(Clip::Idle, Duration::ZERO, cx);
         }
     }
 
     fn play(&mut self, clip: Clip, delay: Duration, cx: &mut Context<Self>) {
         self.clip = clip;
+        self.dismissed = None;
         let clock = cx.background_executor().clone();
+        let viewport = self.viewport.clone();
+        let mut tracking = self.tracking;
         self.task = Some(cx.spawn(async move |player, cx| {
             clock.timer(delay).await;
-            // Events during the rest period extend it without allocating a
-            // fresh timer on every keystroke or scroll event.
+            let start = clock.now();
+            let mut last = start;
             loop {
-                let Ok(until) = player.read_with(cx, |player, _| player.quiet_until) else {
+                let now = clock.now();
+                let age = now.saturating_duration_since(start).as_secs_f32();
+                let Ok(dismissed) = player.read_with(cx, |player, _| player.dismissed) else {
                     return;
                 };
-                let remaining = until.saturating_duration_since(clock.now());
-                if remaining.is_zero() {
+                let opacity = dismissed.map_or(1., |time| {
+                    1. - ease(now.saturating_duration_since(time).as_secs_f32(), 0., 0.35)
+                });
+                if age >= clip.duration() || opacity <= 0. {
                     break;
                 }
-                clock.timer(remaining).await;
+                let view = viewport.get();
+                let dt = now.saturating_duration_since(last).as_secs_f32();
+                last = now;
+                let (frame, follow) = clock
+                    .spawn(async move {
+                        let mut pose = clip.pose(age);
+                        tracking.follow(&mut pose, view.pointer, dt);
+                        let width = if view.width == 0 {
+                            256
+                        } else {
+                            view.width.clamp(96, 768)
+                        };
+                        (rig::frame(clip, &pose, width, opacity), tracking)
+                    })
+                    .await;
+                tracking = follow;
+                if player
+                    .update(cx, |player, cx| {
+                        player.clear(cx);
+                        player.frame = Some(frame);
+                        player.tracking = tracking;
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+                let elapsed = clock.now().saturating_duration_since(now);
+                clock
+                    .timer(Duration::from_millis(33).saturating_sub(elapsed))
+                    .await;
             }
-            let decoded = clock
-                .spawn(async move { decode_webp_animation(Cursor::new(clip.bytes())) })
-                .await;
-            let Ok(Some(decoded)) = decoded else { return };
-            let (next, pause) = clip.next();
-            loop {
-                let mut end = clock.now();
-                for frame in decoded.render_images() {
-                    end += Duration::from(frame.delay(0));
-                    if end <= clock.now() {
-                        continue;
-                    }
-                    if !matches!(
-                        player.update(cx, |player, cx| {
-                            if player.quiet_until > clock.now() {
-                                player.play(clip, REST, cx);
-                                return false;
-                            }
-                            player.clear(cx);
-                            player.frame = Some(frame.clone());
-                            cx.notify();
-                            true
-                        }),
-                        Ok(true)
-                    ) {
-                        return;
-                    }
-                    clock
-                        .timer(end.saturating_duration_since(clock.now()))
-                        .await;
-                }
-                if next != clip {
-                    break;
-                }
-                clock.timer(pause).await;
-            }
-            let _ = player.update(cx, |player, cx| {
-                if matches!(player.scene, Scene::Visit(..)) {
-                    player.retreat(cx);
-                } else {
-                    player.play(next, pause, cx);
-                }
-            });
+            let _ = player.update(cx, Self::finished);
         }));
     }
 }
 
+fn hits_ink(frame: &RenderImage, bounds: Bounds<Pixels>, at: gpui::Point<Pixels>) -> bool {
+    if !bounds.contains(&at) {
+        return false;
+    }
+    let size = frame.size(0);
+    let offset = at - bounds.origin;
+    let x = (f32::from(offset.x) / f32::from(bounds.size.width) * size.width.0 as f32) as usize;
+    let y = (f32::from(offset.y) / f32::from(bounds.size.height) * size.height.0 as f32) as usize;
+    let alpha = (y * size.width.0 as usize + x) * 4 + 3;
+    frame
+        .as_bytes(0)
+        .and_then(|pixels| pixels.get(alpha))
+        .is_some_and(|&a| a > 64)
+}
+
 impl Render for Player {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !matches!(self.scene, Scene::Visit(..)) {
-            return match &self.frame {
-                Some(frame) => img(frame.clone()).size_full().into_any_element(),
-                None => portrait(32.).size_full().into_any_element(),
-            };
-        }
         let frame = self.frame.clone();
         let clip = self.clip;
         let edge = self.edge;
         let actor = cx.weak_entity();
-        // Paint without adding a hitbox. The gesture that dismisses her is
-        // still delivered to the card, link, pen or control underneath.
+        let viewport = self.viewport.clone();
+        let visiting = matches!(self.scene, Scene::Visit(..));
+        // No hitbox. Reading, typing, scrolling, and approaching the character
+        // all leave her in place. A direct click also reaches the page below.
         canvas(
             |_, _, _| (),
             move |area, _, window, _| {
-                let press = actor.clone();
-                window.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| {
-                    if phase.capture() {
-                        let _ = press.update(cx, Self::retreat);
-                    }
-                });
-                let scroll = actor.clone();
-                window.on_mouse_event(move |_: &ScrollEvent, phase, _, cx| {
-                    if phase.capture() {
-                        let _ = scroll.update(cx, Self::retreat);
-                    }
-                });
-                let Some(frame) = frame else { return };
                 let bounds = clip.bounds(area, edge);
-                let near = bounds.dilate(px(8.));
-                if !near.contains(&window.mouse_position()) {
-                    let _ = window.paint_image(bounds, bounds, Default::default(), frame, 0, false);
+                viewport.set(Viewport::measure(clip, bounds, window));
+                let Some(frame) = frame else { return };
+                let _ =
+                    window.paint_image(bounds, bounds, Default::default(), frame.clone(), 0, false);
+                if visiting {
+                    window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
+                        if phase.capture() && hits_ink(&frame, bounds, event.position) {
+                            let _ = actor.update(cx, Self::dismiss);
+                        }
+                    });
                 }
-                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
-                    if phase.capture() && near.contains(&event.position) {
-                        let _ = actor.update(cx, Self::retreat);
-                    }
-                });
             },
         )
-        .absolute()
-        .inset_0()
+        .when(visiting, |actor| actor.absolute().inset_0())
         .size_full()
-        .into_any_element()
     }
 }
 
@@ -262,52 +272,56 @@ mod tests {
     use gpui::TestAppContext;
 
     #[test]
-    fn native_clips_have_timed_transparent_frames() {
-        for clip in [
-            Clip::Sill,
-            Clip::Left,
-            Clip::Right,
-            Clip::Ceiling,
-            Clip::Breach,
-            Clip::Caught,
-            Clip::Idle,
-            Clip::Wink,
-            Clip::Knock,
-            Clip::Talk,
-        ] {
-            let image = decode_webp_animation(Cursor::new(clip.bytes()))
-                .unwrap()
-                .unwrap();
-            let frames = image.render_images();
-            assert!(frames.len() > 10);
-            assert!(
-                frames
+    fn only_a_click_on_visible_ink_can_dismiss_attrea() {
+        let pose = Clip::Perch.pose(10.);
+        let frame = rig::frame(Clip::Perch, &pose, 296, 1.);
+        let bounds = Bounds::new(point(px(31.), px(43.)), size(px(148.), px(148.)));
+        assert!(!hits_ink(
+            &frame,
+            bounds,
+            bounds.origin + point(px(1.), px(1.))
+        ));
+        assert!(hits_ink(&frame, bounds, bounds.center()));
+    }
+
+    #[test]
+    fn visits_linger_blink_and_leave_the_surface_clear() {
+        for &clip in VISITS {
+            let time = if clip == Clip::Perch { 56. } else { 12. };
+            let visible = |age| {
+                let image = rig::frame(clip, &clip.pose(age), 160, 1.);
+                image
+                    .as_bytes(0)
+                    .unwrap()
+                    .as_chunks::<4>()
+                    .0
                     .iter()
-                    .all(|frame| Duration::from(frame.delay(0)) >= Duration::from_millis(10))
-            );
-            let bytes = frames[frames.len() / 2].as_bytes(0).unwrap();
-            let (pixels, _) = bytes.as_chunks::<4>();
-            assert!(pixels.iter().any(|pixel| pixel[3] == 0));
-            assert!(pixels.iter().any(|pixel| pixel[3] == 255));
+                    .filter(|px| px[3] > 0)
+                    .count()
+            };
+            assert!(visible(time) > 500, "{clip:?}");
+            assert_eq!(visible(clip.duration()), 0, "{clip:?}");
         }
+        assert!(Clip::Perch.pose(3.9).lids[0] < 0.2);
+        assert!(Clip::Perch.pose(4.5).lids[0] > 0.9);
     }
 
     #[gpui::test]
-    fn input_interrupts_a_visit_and_postpones_the_next_one(cx: &mut TestAppContext) {
-        let scene = Scene::Visit(std::mem::discriminant(&Route::Tasks), Clip::Caught);
-        let actor = cx.new(|cx| Player::new(scene, px(120.), Duration::ZERO, cx));
+    fn a_long_visit_can_be_dismissed_and_resumes_after_a_break(cx: &mut TestAppContext) {
+        let scene = Scene::Visit(std::mem::discriminant(&Route::library_root()), Clip::Perch);
+        let actor = cx.new(|cx| Player::new(scene, px(148.), Duration::ZERO, cx));
         cx.run_until_parked();
-        assert!(actor.read_with(cx, |actor, _| actor.frame.is_some()));
-        actor.update(cx, Player::retreat);
-        cx.run_until_parked();
-        cx.executor().advance_clock(REST / 2);
-        actor.update(cx, Player::retreat);
-        cx.executor().advance_clock(REST / 2);
-        cx.run_until_parked();
-        assert!(actor.read_with(cx, |actor, _| actor.frame.is_none()));
-        cx.executor().advance_clock(REST / 2);
-        cx.run_until_parked();
-        assert!(actor.read_with(cx, |actor, _| actor.frame.is_some()
-            && actor.clip == Clip::Sill));
+        let advance = |cx: &TestAppContext, duration| {
+            cx.executor().advance_clock(duration);
+            cx.run_until_parked();
+        };
+        advance(cx, Duration::from_millis(100));
+        assert!(actor.read_with(cx, |player, _| player.frame.is_some()));
+        actor.update(cx, Player::dismiss);
+        advance(cx, Duration::from_millis(400));
+        assert!(actor.read_with(cx, |player, _| player.frame.is_none()));
+        advance(cx, REST);
+        assert!(actor.read_with(cx, |player, _| player.frame.is_some()
+            && player.clip == Clip::Ceiling));
     }
 }

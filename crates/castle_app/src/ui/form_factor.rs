@@ -105,7 +105,7 @@ const DESKTOP_METRICS: Metrics = Metrics {
     controls_fill_width: false,
     task_relation_row: px(28.),
     canvas_action: px(32.),
-    attrea_size: px(122.),
+    attrea_size: px(148.),
 };
 
 const PHONE_METRICS: Metrics = Metrics {
@@ -127,7 +127,7 @@ const PHONE_METRICS: Metrics = Metrics {
     controls_fill_width: true,
     task_relation_row: px(44.),
     canvas_action: px(36.),
-    attrea_size: px(84.),
+    attrea_size: px(96.),
 };
 
 /// Behaviour that differs between layouts.

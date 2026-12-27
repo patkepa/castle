@@ -46,6 +46,17 @@ pub(in crate::ui) fn decode(
         Transform::from_scale(scale, scale),
         &mut pixmap.as_mut(),
     );
+    let image = rendered_frame(pixmap);
+    #[cfg(target_os = "macos")]
+    if animated && bytes.len() as u64 <= MAX_SVG_BYTES {
+        return Ok(DecodedImage::animated_svg(image, bytes.into()));
+    }
+    Ok(DecodedImage::buffered(image))
+}
+
+/// tiny-skia stores premultiplied RGBA. GPUI expects straight BGRA.
+pub(in crate::ui) fn rendered_frame(pixmap: Pixmap) -> Arc<RenderImage> {
+    let (width, height) = (pixmap.width(), pixmap.height());
     let mut pixels = pixmap.take();
     for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
@@ -56,13 +67,8 @@ pub(in crate::ui) fn decode(
             }
         }
     }
-    let frame = RgbaImage::from_raw(width, height, pixels).context("Invalid decoded SVG image.")?;
-    let image = Arc::new(RenderImage::new([Frame::new(frame)]));
-    #[cfg(target_os = "macos")]
-    if animated && bytes.len() as u64 <= MAX_SVG_BYTES {
-        return Ok(DecodedImage::animated_svg(image, bytes.into()));
-    }
-    Ok(DecodedImage::buffered(image))
+    let frame = RgbaImage::from_raw(width, height, pixels).expect("RGBA pixmap dimensions");
+    Arc::new(RenderImage::new([Frame::new(frame)]))
 }
 
 fn parse_svg(bytes: &[u8]) -> Result<roxmltree::Document<'_>> {
