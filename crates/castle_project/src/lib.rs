@@ -5,6 +5,7 @@ mod media;
 mod reconcile_worktree;
 mod recovery;
 mod sync;
+pub use castle_sync::agents;
 pub use castle_sync::{
     Client as CloudClient, ConflictReview as CloudConflict, Content as CloudContent,
     DeviceInfo as CloudDevice, Entry as CloudEntry, HistoryPage as CloudHistory, LivePeer,

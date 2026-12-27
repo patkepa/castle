@@ -700,6 +700,7 @@ async fn run(db: &Connection, credential: &str, request: Request) -> Result<Valu
             db.execute("DELETE FROM pairing WHERE issuer=?", [device])
                 .await?;
         }
+        Request::AgentsV1 { .. } => bail!("Agents are ephemeral"),
         Request::Present { .. } | Request::WatchPresence { .. } => bail!("Presence is ephemeral"),
         Request::PairDevice { .. } | Request::CancelPairing { .. } => {
             bail!("Unexpected sign-in")

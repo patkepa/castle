@@ -16,7 +16,14 @@ mod terminal;
 mod transcript;
 mod worktrees;
 
-fn project(root: &Path) -> (SessionLauncher, LibrarySession, RuntimeEvent) {
+pub(in crate::ui) fn project(
+    root: &Path,
+) -> (
+    SessionLauncher,
+    LibrarySession,
+    RuntimeEvent,
+    std::sync::mpsc::Receiver<RuntimeEvent>,
+) {
     let source = root.join("Example");
     let cache = root.join("cache");
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -41,10 +48,10 @@ fn project(root: &Path) -> (SessionLauncher, LibrarySession, RuntimeEvent) {
             break event;
         }
     };
-    (SessionLauncher::new(repo, cache), session, ready)
+    (SessionLauncher::new(repo, cache), session, ready, events)
 }
 
-fn click(cx: &mut VisualTestContext, id: &'static str) {
+pub(in crate::ui) fn click(cx: &mut VisualTestContext, id: &'static str) {
     cx.run_until_parked();
     let point = cx
         .debug_bounds(id)
@@ -62,10 +69,13 @@ fn code_window<'a>(
     cx.update(crate::ui::bind_keys);
     cx.update(|cx| cx.set_reduce_motion(true));
     let layout = FormFactor::Desktop;
-    let (launcher, session, ready) = project(root);
+    let (launcher, session, ready, events) = project(root);
     let mut handle = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
         let app = cx.new(|cx| {
+            // Keep the receiver alive. Otherwise the worker stops as soon as
+            // it acknowledges the first sidebar toggle or other setting.
+            cx.on_release(move |_, _| drop(events)).detach();
             let mut app = CastleApp::with_layout(launcher, Ok(vec![]), Ok(None), layout, cx);
             app.library_chooser_visible = false;
             app.library_state.activate(session.epoch());
@@ -111,7 +121,7 @@ fn pick_project(app: &Entity<CastleApp>, cx: &mut VisualTestContext) {
 }
 
 /// Signs in and opens the example project after `prepare` has set it up.
-fn open_example<'a>(
+pub(super) fn open_example<'a>(
     cx: &'a mut gpui::TestAppContext,
     root: &Path,
     prepare: impl FnOnce(&Path),

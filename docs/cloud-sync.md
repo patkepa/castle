@@ -29,6 +29,13 @@ Open the same project canvas on two devices to see labeled pointers and strokes 
 
 Project members, including viewers, can see the display name, device type and active project location. Only writers can send ink previews. The host keeps these updates in memory. They expire after ten seconds without a heartbeat and stay out of project files, backups and history.
 
+## Share Agents with iPad or iPhone
+
+Pairing leaves Agents access off. On the hosting Mac, select the folder in
+**Agents**, then open **Sync & devices**, choose the device and set its
+[Remote Agents permission](remote-agents.md). Keep the Mac awake and the
+window open. The standalone host only supports sync.
+
 ## Keeping your work
 
 Use **More options** for history, project sharing, offline attachments, pending edits and host controls. Text downloads immediately. To cache a large attachment before disconnecting, choose **Offline attachments** and **Keep offline**. **Stop hosting** retains the database and pairings and disables automatic startup. **Resume sync** brings the host back online.

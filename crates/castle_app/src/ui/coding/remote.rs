@@ -1,0 +1,401 @@
+//! The Mac window owns both local and remote turns. All actions run on its
+//! foreground executor, including validation against the current CLI request.
+mod snapshot;
+
+use super::*;
+use castle_runtime::agents::{self, Access, Action as Command, Pending, Reply, Request};
+use castle_runtime::coding::git;
+use castle_server::{DesktopHost, HostStatus};
+use gpui::{Div, div};
+use gpui_kit::component::button::Button;
+
+pub(super) fn id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
+pub(super) struct Share {
+    device: String,
+    host: DesktopHost,
+    path: PathBuf,
+    access: Access,
+    _task: gpui::Task<()>,
+}
+
+impl Drop for Share {
+    fn drop(&mut self) {
+        self.host.unshare_agents(&self.device);
+    }
+}
+
+struct Grant {
+    id: String,
+    folder: Workspace,
+    owners: HashMap<Agent, String>,
+    access: Access,
+    ticket: String,
+    accepted: Option<(String, String)>,
+}
+
+fn label(access: Access) -> &'static str {
+    match access {
+        Access::View => "View",
+        Access::Control => "Control",
+        Access::Approve => "Control + approve",
+    }
+}
+
+impl CastleApp {
+    pub(in crate::ui) fn agent_access(
+        &self,
+        device: &str,
+        endpoint: &str,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let coding = &self.coding;
+        let mut view = div().flex().flex_col().gap_2().child("Remote Agents");
+        if let Some(share) = coding.shares.get(device) {
+            let device = device.to_owned();
+            view = view
+                .child(format!(
+                    "{} · {}",
+                    label(share.access),
+                    share.path.display()
+                ))
+                .child(
+                    Button::new("agents-unshare")
+                        .label("Turn off access")
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.coding.shares.remove(&device);
+                            cx.notify();
+                        })),
+                );
+        }
+        let Some(folder) = coding
+            .threads
+            .get(coding.selected)
+            .filter(|t| t.worktree.is_none())
+            .and_then(|t| t.folder.as_ref())
+            .filter(|folder| folder.verify().is_ok())
+        else {
+            return view.child("Choose a project in Agents on this Mac to share its threads.");
+        };
+        let owners: HashMap<_, _> = Agent::ALL
+            .into_iter()
+            .filter_map(|agent| {
+                let backend = coding.backend(agent);
+                if !backend.ready() {
+                    return None;
+                }
+                Some((agent, backend.owner.clone()?))
+            })
+            .collect();
+        if owners.is_empty() {
+            return view.child("Sign in to an agent on this Mac first.");
+        }
+        let names = Agent::ALL
+            .into_iter()
+            .filter(|a| owners.contains_key(a))
+            .map(Agent::name)
+            .collect::<Vec<_>>()
+            .join(" and ");
+        view = view.child(format!("Share open and new {names} threads in {}", folder.path().display()))
+            .child(div().text_sm().child("View includes messages and changes. Control can run commands and modify files with your agent’s permissions. Approval also lets this device authorize requests. Access ends when this window closes or hosting stops."));
+        let mut row = div().flex().flex_wrap().gap_2();
+        for (i, access) in [Access::View, Access::Control, Access::Approve]
+            .into_iter()
+            .enumerate()
+        {
+            let (device, endpoint, folder, owners) = (
+                device.to_owned(),
+                endpoint.to_owned(),
+                folder.clone(),
+                owners.clone(),
+            );
+            row = row.child(Button::new(("agents-access", i)).label(label(access))
+                .on_click(cx.listener(move |app, _, window, cx| {
+                    if !matches!(app.launcher.host.status(), HostStatus::Running(ref active) if active == &endpoint)
+                        || folder.verify().is_err() { return; }
+                    app.share_agents(device.clone(), Grant {
+                        id: id(), folder: folder.clone(), owners: owners.clone(), access,
+                        ticket: id(), accepted: None,
+                    }, window, cx);
+                })));
+        }
+        view.child(row)
+    }
+
+    fn share_agents(
+        &mut self,
+        device: String,
+        mut grant: Grant,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.coding.shares.remove(&device);
+        let host = self.launcher.host.clone();
+        let mut calls = host.share_agents(device.clone());
+        let path = grant.folder.path().to_owned();
+        let access = grant.access;
+        let key = device.clone();
+        let bg = cx.background_executor().clone();
+        let task = cx.spawn_in(window, async move |this, cx| {
+            while let Some(call) = calls.recv().await {
+                // Capture the same clean-file baseline as a local send. Validate
+                // the live grant, request and thread again after the Git read.
+                let baseline = if grant.access != Access::View
+                    && grant.folder.git_root.is_some()
+                    && matches!(call.request(), Request::Act {
+                        ticket, action: Command::Start { .. } | Command::Send { .. }
+                    } if ticket == &grant.ticket)
+                {
+                    let folder = grant.folder.clone();
+                    bg.spawn(async move {
+                        folder.verify().ok()?;
+                        git::status(&folder).ok().flatten()
+                    })
+                    .await
+                } else {
+                    None
+                };
+                if this
+                    .update_in(cx, |app, window, cx| {
+                        call.respond(|req, revision| {
+                            grant.handle(app, req, revision, baseline, window, cx)
+                        });
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            let _ = this.update_in(cx, |app, _, cx| {
+                app.coding.shares.remove(&key);
+                cx.notify();
+            });
+        });
+        self.coding.shares.insert(
+            device.clone(),
+            Share {
+                device,
+                path,
+                host,
+                access,
+                _task: task,
+            },
+        );
+        cx.notify();
+    }
+}
+
+impl Grant {
+    fn contains(&self, coding: &Coding, t: &Thread) -> bool {
+        !t.archived
+            && t.worktree.is_none()
+            && self.owners.contains_key(&t.agent)
+            && self.owners.get(&t.agent) == coding.backend(t.agent).owner.as_ref()
+            && t.folder.as_ref().is_some_and(|folder| {
+                folder.path() == self.folder.path() && folder.verify().is_ok()
+            })
+    }
+
+    fn can_send(&self, coding: &Coding, t: &Thread) -> bool {
+        !t.busy()
+            && !t.waiting()
+            && t.queue.is_empty()
+            && !t.dispatch
+            && !t.repo.action
+            && !coding.occupied(t)
+            && coding.backend(t.agent).settled()
+    }
+
+    fn handle(
+        &mut self,
+        app: &mut CastleApp,
+        request: Request,
+        revision: u64,
+        baseline: Option<git::Status>,
+        window: &mut Window,
+        cx: &mut Context<CastleApp>,
+    ) -> Reply {
+        if self.folder.verify().is_err() {
+            return Reply::NoAccess;
+        }
+        match request {
+            Request::Watch {
+                thread, changes, ..
+            } => self.snapshot(&app.coding, thread, revision, changes),
+            Request::Act { ticket, action } => {
+                if self.access == Access::View || ticket != self.ticket {
+                    return Reply::Rejected(
+                        "Access or session changed. Check the latest thread.".into(),
+                    );
+                }
+                match self.apply(app, action, baseline, window, cx) {
+                    Err(reason) => Reply::Rejected(reason.into()),
+                    Ok(thread) => {
+                        self.accepted = Some((ticket, thread.clone()));
+                        self.ticket = id();
+                        app.coding.dirty = true;
+                        app.launcher.host.agents_changed();
+                        cx.notify();
+                        Reply::Accepted { thread }
+                    }
+                }
+            }
+        }
+    }
+
+    fn apply(
+        &self,
+        app: &mut CastleApp,
+        action: Command,
+        baseline: Option<git::Status>,
+        window: &mut Window,
+        cx: &mut Context<CastleApp>,
+    ) -> Result<String, &'static str> {
+        const STALE: &str = "This thread changed. Review the latest update.";
+        const BUSY: &str = "The agent or checkout is busy. Try again when it is ready.";
+        let coding = &mut app.coding;
+        let mut created = false;
+        let index = match &action {
+            Command::Start { agent, prompt } => {
+                check_text(prompt)?;
+                let agent = Agent::ALL
+                    .into_iter()
+                    .find(|a| a.name() == agent)
+                    .ok_or(STALE)?;
+                let thread = coding.new_thread_for(agent, Some(self.folder.clone()), window, cx);
+                if !self.contains(coding, &thread) || !self.can_send(coding, &thread) {
+                    return Err(BUSY);
+                }
+                coding.threads.push(thread);
+                created = true;
+                coding.threads.len() - 1
+            }
+            Command::Send { thread, turn, .. }
+            | Command::Stop { thread, turn }
+            | Command::Decide { thread, turn, .. }
+            | Command::Answer { thread, turn, .. } => coding
+                .threads
+                .iter()
+                .position(|t| {
+                    &t.remote_id == thread
+                        && &t.remote_turn == turn
+                        && !t.turns.is_empty()
+                        && self.contains(coding, t)
+                })
+                .ok_or(STALE)?,
+        };
+        let t = &coding.threads[index];
+        let key = t.key();
+        let id = t.remote_id.clone();
+        match action {
+            Command::Start { prompt, .. } | Command::Send { prompt, .. } => {
+                check_text(&prompt)?;
+                if !self.can_send(coding, t) {
+                    return Err(BUSY);
+                }
+                // Never include the Mac's unsent draft, attachments, slash
+                // commands or review comments. Dispatch while the grant is live.
+                let mut options = t.options.clone();
+                options.attachments.clear();
+                let action = Action::Send {
+                    key,
+                    folder: self.folder.clone(),
+                    id: t.id.clone(),
+                    prompt: prompt.clone(),
+                    options,
+                };
+                if !coding.send(action) {
+                    if created {
+                        coding.threads.pop();
+                    }
+                    return Err(BUSY);
+                }
+                let t = &mut coding.threads[index];
+                t.notice = None;
+                t.started_turn(prompt, baseline);
+            }
+            Command::Stop { .. } => {
+                if t.activity != Activity::Working || !coding.send(Action::Stop(key)) {
+                    return Err(STALE);
+                }
+                let t = &mut coding.threads[index];
+                t.dispatch = false;
+                t.queue_paused = !t.queue.is_empty();
+                t.activity = Activity::Stopping;
+            }
+            Command::Decide { request, allow, .. } => {
+                if self.access != Access::Approve
+                    || !matches!(pending(t), Some(Pending::Approval {request: r,..}) if r == request)
+                    || !app.decide_thread(index, request, allow)
+                {
+                    return Err(STALE);
+                }
+            }
+            Command::Answer {
+                request,
+                index: n,
+                text,
+                ..
+            } => {
+                check_text(&text)?;
+                if !matches!(pending(t), Some(Pending::Question {request: r, index: i,..}) if r == request && i == n)
+                {
+                    return Err(STALE);
+                }
+                if !app.answer_thread(index, (key, request, n), Some(text), window, cx) {
+                    return Err(STALE);
+                }
+            }
+        }
+        Ok(id)
+    }
+}
+
+fn check_text(text: &str) -> Result<(), &'static str> {
+    if text.trim().is_empty() || text.len() > agents::MAX_PROMPT || text.contains('\0') {
+        return Err("Enter a message up to 32 KB.");
+    }
+    Ok(())
+}
+
+fn pending(t: &Thread) -> Option<Pending> {
+    if t.activity != Activity::Working {
+        return None;
+    }
+    if let Some(a) = t.approvals.front() {
+        // Never allow a decision against an abbreviated preview.
+        if a.detail.is_empty() || a.detail.len() > 48 * 1024 {
+            return Some(Pending::OnMac);
+        }
+        return Some(Pending::Approval {
+            request: a.request,
+            title: a.title.into(),
+            detail: a.detail.clone(),
+        });
+    }
+    let q = t.questions.front()?;
+    let index = q.answers.len();
+    let item = q.questions.get(index)?;
+    if item.options.len() > 32
+        || item.text.len()
+            + item
+                .options
+                .iter()
+                .map(|(a, b)| a.len() + b.len())
+                .sum::<usize>()
+            > 32 * 1024
+    {
+        return Some(Pending::OnMac);
+    }
+    Some(Pending::Question {
+        request: q.request,
+        index,
+        text: item.text.clone(),
+        options: item.options.clone(),
+    })
+}
+
+#[cfg(test)]
+mod tests;

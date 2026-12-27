@@ -29,7 +29,7 @@ use crate::{
 use castle_runtime::coding::{Content, StepKind, StepStatus};
 use regex::Regex;
 
-pub(super) fn code(text: &str) -> Div {
+pub(in crate::ui) fn code(text: &str) -> Div {
     div()
         .text_size(px(12.))
         .line_height(px(19.))
@@ -43,7 +43,7 @@ pub(super) fn code(text: &str) -> Div {
         .child(text.to_owned())
 }
 
-fn prompt(text: String) -> Div {
+pub(in crate::ui) fn prompt(text: String) -> Div {
     div().flex().justify_end().child(
         div()
             .max_w(gpui::relative(0.9))

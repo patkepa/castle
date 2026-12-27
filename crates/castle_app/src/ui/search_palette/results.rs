@@ -156,7 +156,6 @@ pub(super) fn find(client: &LibraryClient, library: &AppSnapshot, query: &str) -
     }
     let mut pages = PAGES
         .into_iter()
-        .filter(|page| page.3 != "/code" || castle_runtime::coding::SUPPORTED)
         .filter_map(|(label, description, aliases, path, icon)| {
             let searchable = normalize_search_text(&format!("{label} {description} {aliases}"));
             matches(&searchable, &tokens).then(|| {

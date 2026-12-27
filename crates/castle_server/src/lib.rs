@@ -1,3 +1,5 @@
+mod agents;
+pub use agents::AgentCall;
 mod desktop;
 pub use desktop::{DesktopHost, HostStatus};
 mod admin;
@@ -65,6 +67,7 @@ fn response(status: StatusCode, body: serde_json::Value) -> Response<HttpBody> {
 }
 #[derive(Clone)]
 struct Changes {
+    agents: Option<agents::Agents>,
     commits: tokio::sync::broadcast::Sender<String>,
     live: Rc<presence::Presence>,
 }
@@ -72,6 +75,7 @@ struct Changes {
 impl Default for Changes {
     fn default() -> Self {
         Self {
+            agents: None,
             commits: tokio::sync::broadcast::channel(256).0,
             live: Rc::default(),
         }
@@ -86,6 +90,12 @@ async fn sync_request(
 ) -> Result<serde_json::Value> {
     use castle_sync::Request as Rpc;
     match request {
+        Rpc::AgentsV1 { request } => {
+            return match &changes.agents {
+                Some(agents) => agents.handle(db, credential, request).await,
+                None => Ok(json!(castle_sync::agents::Reply::Unavailable)),
+            };
+        }
         Rpc::Present {
             project,
             session,
@@ -147,6 +157,9 @@ async fn sync_request(
         changes.live.membership_changed(project);
     }
     if let Some(device) = revoked {
+        if let Some(agents) = &changes.agents {
+            agents.revoke(&device);
+        }
         changes.live.revoke(&device);
     }
     if let Some(project) = project {
@@ -227,6 +240,12 @@ async fn route(
             ));
         }
     };
+    if matches!(request, castle_sync::Request::AgentsV1 { .. }) && body.len() > 256 * 1024 {
+        return Ok(response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            json!({"error":"Agents request too large"}),
+        ));
+    }
     if unpaired
         && !matches!(
             request,

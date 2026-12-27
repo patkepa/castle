@@ -46,11 +46,7 @@ impl SidebarApp {
     ];
 
     pub(super) fn available() -> &'static [Self] {
-        if castle_runtime::coding::SUPPORTED {
-            &Self::ALL
-        } else {
-            &Self::ALL[..Self::ALL.len() - 1]
-        }
+        &Self::ALL
     }
 
     /// The app a page belongs to. Notes, sheets and insights are part of the
@@ -316,6 +312,7 @@ impl CastleApp {
             ),
             SidebarApp::Tasks => (None, self.tasks_sidebar(library, cx)),
             SidebarApp::Calendar => (None, self.calendar_sidebar(library, cx)),
+            SidebarApp::Code if self.policy().remote_agents => (None, self.remote_threads(cx)),
             SidebarApp::Code => (None, self.code_sidebar(cx)),
             SidebarApp::Canvas => (
                 Some(self.canvas_sidebar_actions(cx)),
@@ -324,7 +321,7 @@ impl CastleApp {
         };
         let footer = match sidebar {
             SidebarApp::Library => Some(self.library_sidebar_notes(library, cx)),
-            SidebarApp::Code => self.code_usage_footer(cx),
+            SidebarApp::Code if !self.policy().remote_agents => self.code_usage_footer(cx),
             _ => None,
         };
         Some(

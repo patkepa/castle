@@ -12,6 +12,7 @@ use tokio::sync::mpsc;
 
 #[derive(Clone, Debug)]
 pub struct DesktopHost {
+    pub(super) agents: agents::Agents,
     directory: PathBuf,
     state: Arc<StateLock<State>>,
 }
@@ -46,6 +47,7 @@ pub enum HostStatus {
 impl DesktopHost {
     pub fn new(directory: PathBuf) -> Self {
         Self {
+            agents: Default::default(),
             directory,
             state: Default::default(),
         }
@@ -155,6 +157,7 @@ impl DesktopHost {
 
     /// Closing the application preserves the user's startup preference.
     pub fn shutdown(&self) -> Result<()> {
+        self.agents.clear();
         self.state.lock().unwrap().shutdown()
     }
 
@@ -171,6 +174,7 @@ impl DesktopHost {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             other => other,
         };
+        self.agents.clear();
         state.shutdown()?;
         removed.context("Hosting stopped, but could not disable launch at startup")
     }
@@ -179,6 +183,8 @@ impl DesktopHost {
         if let Some(worker) = state.worker.take() {
             let _ = join(worker.thread);
         }
+        self.agents.clear();
+        let agents = self.agents.clone();
         let root = self.directory.clone();
         let (ready, wait) = blocking::channel();
         let (control, commands) = mpsc::channel(4);
@@ -190,7 +196,8 @@ impl DesktopHost {
                     .enable_all()
                     .build()?;
                 rt.block_on(
-                    tokio::task::LocalSet::new().run_until(run(&root, resume, ready, commands)),
+                    tokio::task::LocalSet::new()
+                        .run_until(run(&root, resume, ready, commands, agents)),
                 )
             })?;
         let address = match wait.recv_timeout(Duration::from_secs(20)) {
@@ -287,6 +294,7 @@ async fn run(
     resume: bool,
     ready: blocking::Sender<String>,
     mut commands: mpsc::Receiver<Command>,
+    agents: agents::Agents,
 ) -> Result<()> {
     let _lock = prepare(root)?;
     let path = root.join("workspace.db");
@@ -326,7 +334,10 @@ async fn run(
     let db = database.connect()?;
     store::init(&db).await?;
     let db = Rc::new(Mutex::new(db));
-    let changes = Changes::default();
+    let changes = Changes {
+        agents: Some(agents),
+        ..Changes::default()
+    };
     let (local, mut requests) = mpsc::channel(32);
     Client::register_host(endpoint.id(), local)?;
     let remote = peer::serve(endpoint.clone(), db.clone(), changes.clone());
@@ -402,6 +413,45 @@ mod tests {
         })?;
         assert_eq!(phone.projects()?[0].name, "Journal");
 
+        let watch = Rpc::AgentsV1 {
+            request: castle_sync::agents::Request::Watch {
+                changes: false,
+                thread: None,
+                after: None,
+            },
+        };
+        use castle_sync::agents::Reply;
+        assert!(matches!(phone.call::<Reply>(&watch)?, Reply::NoAccess));
+        let device = phone
+            .call::<Vec<DeviceInfo>>(&Rpc::Devices)?
+            .into_iter()
+            .find(|d| d.current)
+            .unwrap()
+            .id;
+        let mut inbox = host.share_agents(device.clone());
+        assert!(matches!(client.call::<Reply>(&watch)?, Reply::NoAccess));
+        thread::scope(|scope| -> Result<()> {
+            let call = scope.spawn(|| phone.call::<Reply>(&watch));
+            let request = inbox.blocking_recv().context("missing request")?;
+            // The desktop has not answered yet. Ordinary sync must still work.
+            assert_eq!(phone.projects()?[0].name, "Journal");
+            request.respond(|req, _| {
+                assert!(matches!(req, castle_sync::agents::Request::Watch { .. }));
+                Reply::Unchanged
+            });
+            assert!(matches!(call.join().unwrap()?, Reply::Unchanged));
+            Ok(())
+        })?;
+        thread::scope(|scope| -> Result<()> {
+            let call = scope.spawn(|| phone.call::<Reply>(&watch));
+            let queued = inbox.blocking_recv().context("missing request")?;
+            host.unshare_agents(&device);
+            queued.respond(|_, _| panic!("revoked call reached the Mac"));
+            assert!(matches!(call.join().unwrap()?, Reply::NoAccess));
+            Ok(())
+        })?;
+        let _inbox = host.share_agents(device.clone());
+
         // A normal app quit retains the startup preference.
         host.shutdown()?;
         assert!(phone.projects().is_err());
@@ -416,6 +466,17 @@ mod tests {
             |_| panic!("Unexpected new credential"),
         )?;
         assert_eq!(client.call::<Vec<DeviceInfo>>(&Rpc::Devices)?.len(), 2);
+        assert!(matches!(phone.call::<Reply>(&watch)?, Reply::NoAccess));
+        let mut inbox = next.share_agents(device.clone());
+        thread::scope(|scope| -> Result<()> {
+            let call = scope.spawn(|| phone.call::<Reply>(&watch));
+            let queued = inbox.blocking_recv().context("missing request")?;
+            client.call::<bool>(&Rpc::Revoke { device })?;
+            queued.respond(|_, _| panic!("removed device reached the Mac"));
+            assert!(call.join().unwrap().is_err());
+            assert!(phone.call::<Reply>(&watch).is_err());
+            Ok(())
+        })?;
         next.stop()?;
         next.resume();
         assert!(matches!(next.status(), HostStatus::Stopped));

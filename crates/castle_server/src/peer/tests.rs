@@ -110,17 +110,30 @@ async fn pair_from_loopback_sync_over_iroh_reconnect_and_revoke() -> Result<()> 
             Client::use_iroh_endpoint(endpoint.clone())?;
             let storage = Builder::new_local(":memory:").build().await?;
             let db = Rc::new(Mutex::new(storage.connect()?));
-            let changes = Changes::default();
+            let bridge = DesktopHost::new(dir.path().to_owned());
+            let changes = Changes {
+                agents: Some(bridge.agents.clone()),
+                ..Changes::default()
+            };
             let host = desktop(db.clone(), id).await?;
             tokio::task::spawn_local(serve(server.clone(), db.clone(), changes.clone()));
-            let (host, phone) = tokio::task::spawn_blocking(move || -> Result<_> {
-                let host = Arc::new(host);
-                let phone = Arc::new(enroll(&host, id)?);
-                assert_eq!(phone.projects()?.len(), 2);
-                stream_pair(host.clone(), phone.clone())?;
-                Ok((host, phone))
-            })
-            .await??;
+            let (host, phone, mut inbox, revision) =
+                tokio::task::spawn_blocking(move || -> Result<_> {
+                    let host = Arc::new(host);
+                    let phone = Arc::new(enroll(&host, id)?);
+                    assert_eq!(phone.projects()?.len(), 2);
+                    stream_pair(host.clone(), phone.clone())?;
+                    let device = phone
+                        .call::<Vec<DeviceInfo>>(&Rpc::Devices)?
+                        .into_iter()
+                        .find(|d| d.current)
+                        .unwrap()
+                        .id;
+                    let mut inbox = bridge.share_agents(device.clone());
+                    let revision = watch_agents(&phone, &bridge, &mut inbox, None)?;
+                    Ok((host, phone, (bridge, inbox), revision))
+                })
+                .await??;
             server.close().await;
             // Simulate losing the direct route. The restarted server has no IP
             // transport at all, so the next request must use the relay.
@@ -139,6 +152,9 @@ async fn pair_from_loopback_sync_over_iroh_reconnect_and_revoke() -> Result<()> 
             Client::network_change();
             tokio::task::spawn_blocking(move || -> Result<()> {
                 assert_eq!(phone.projects()?[0].name, "Library");
+                // Resume the same view after the direct connection goes away.
+                let current = watch_agents(&phone, &inbox.0, &mut inbox.1, Some(revision))?;
+                assert_ne!(current, revision);
                 let change = castle_sync::Change {
                     operation: "b".repeat(32),
                     identity: "c".repeat(32),
@@ -200,6 +216,49 @@ async fn pair_from_loopback_sync_over_iroh_reconnect_and_revoke() -> Result<()> 
             Ok(())
         })
         .await
+}
+
+fn watch_agents(
+    phone: &Client,
+    bridge: &DesktopHost,
+    inbox: &mut tokio::sync::mpsc::Receiver<AgentCall>,
+    after: Option<u64>,
+) -> Result<u64> {
+    use castle_sync::agents::{Access, Reply, Request, Snapshot};
+    std::thread::scope(|scope| {
+        let view = scope.spawn(|| {
+            phone.call::<Reply>(&Rpc::AgentsV1 {
+                request: Request::Watch {
+                    changes: false,
+                    thread: None,
+                    after,
+                },
+            })
+        });
+        if after.is_some() {
+            bridge.agents_changed();
+        }
+        let call = tokio::runtime::Handle::current()
+            .block_on(async { tokio::time::timeout(Duration::from_secs(5), inbox.recv()).await })?
+            .context("missing Agents request")?;
+        call.respond(|_, revision| {
+            Reply::Snapshot(Box::new(Snapshot {
+                revision,
+                access: Access::View,
+                grant: "one".into(),
+                folder: "Example".into(),
+                ticket: "ticket".into(),
+                accepted: None,
+                agents: vec![],
+                threads: vec![],
+                selected: None,
+            }))
+        });
+        let Reply::Snapshot(view) = view.join().unwrap()? else {
+            anyhow::bail!("missing view")
+        };
+        Ok(view.revision)
+    })
 }
 
 /// Send more than a window of stroke samples without issuing
