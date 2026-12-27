@@ -8,10 +8,10 @@ mod sync;
 pub use castle_sync::agents;
 pub use castle_sync::{
     Client as CloudClient, ConflictReview as CloudConflict, Content as CloudContent,
-    DeviceInfo as CloudDevice, Entry as CloudEntry, HistoryPage as CloudHistory, LivePeer,
-    LiveView, MemberInfo as CloudMember, NoteCaret, PAIRING_SECONDS, PairingDevice, PairingLink,
-    PairingStatus, PresencePage, ProjectInfo as CloudProjectInfo, Request as CloudRequest,
-    Revision as CloudRevision, merge_canvas, merge_markdown,
+    DeviceInfo as CloudDevice, Entry as CloudEntry, HistoryPage as CloudHistory, InkKind, LivePeer,
+    LiveStroke, LiveView, MemberInfo as CloudMember, NoteCaret, PAIRING_SECONDS, PairingDevice,
+    PairingLink, PairingStatus, PresencePage, ProjectInfo as CloudProjectInfo,
+    Request as CloudRequest, Revision as CloudRevision, merge_canvas, merge_markdown,
     response_status as cloud_response_status,
 };
 pub use media::mime as media_mime;
@@ -292,8 +292,15 @@ impl Project {
             let row = self.db.query("SELECT pending FROM cleanup", ()).await?
                 .next().await?.context("Missing cleanup state")?;
             if row.get::<i64>(0)? != 0 {
+                // Deferred revisions can still reference downloaded chunks
+                // whose piece rows are created only when the revision lands.
+                // Leave cleanup pending until those revisions are resolved.
+                if self.sync_enabled && self.db.query("SELECT 1 FROM sync_deferred LIMIT 1", ())
+                    .await?.next().await?.is_some() {
+                    return Ok(());
+                }
                 let retain_pending = if self.sync_enabled {
-                    "AND NOT EXISTS (SELECT 1 FROM sync_change WHERE sync_change.digest=piece.payload) AND NOT EXISTS (SELECT 1 FROM sync_deferred)"
+                    "AND NOT EXISTS (SELECT 1 FROM sync_change WHERE sync_change.digest=piece.payload)"
                 } else { "" };
                 self.db.execute_batch(&format!(
                     "BEGIN;

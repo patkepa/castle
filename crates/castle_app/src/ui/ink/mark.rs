@@ -5,13 +5,14 @@ use crate::ui::canvas::{
     geometry::{Rect, SAFE_INTEGER, display},
     viewport::CanvasViewport,
 };
+use castle_runtime::LiveStroke;
 use gpui::{
     Bounds, LineCap, LineJoin, PathBuilder, PathStyle, Pixels, Point, StrokeOptions, Window, fill,
     point, px, rgba, size,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{cell::RefCell, fmt::Write};
+use std::{cell::RefCell, fmt::Write, sync::Arc};
 
 pub(in crate::ui) type Position = (f64, f64);
 
@@ -22,13 +23,7 @@ fn sample((x, y): Position) -> Position {
     (round(x), round(y))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(in crate::ui) enum Kind {
-    Pen,
-    Highlighter,
-    Arrow,
-}
+pub(in crate::ui) use castle_runtime::InkKind as Kind;
 
 #[derive(Clone)]
 pub(in crate::ui) struct Mark {
@@ -133,18 +128,47 @@ impl Mark {
         self.kind != Kind::Arrow || (self.points.len() == 2 && self.points[0] != self.points[1])
     }
 
-    /// Keep a full centerline in each preview, even if a long gesture needs
-    /// fewer samples on the wire. The committed mark always uses every point.
-    pub(in crate::ui) fn preview(&self, id: &str) -> Value {
-        const LIMIT: usize = 512;
-        if self.points.len() <= LIMIT {
-            return self.write(id);
+    /// Keep the sampled prefix stable as the stroke grows. Only a change
+    /// in stride resamples the whole preview. Always include the live tip.
+    pub(in crate::ui) fn preview(&self, id: &str) -> Arc<LiveStroke> {
+        let last = self.points.len() - 1;
+        let stride = last
+            .div_ceil(LiveStroke::MAX_POINTS - 1)
+            .next_power_of_two();
+        let indices = (0..last).step_by(stride).chain(std::iter::once(last));
+        Arc::new(LiveStroke {
+            id: id.into(),
+            kind: self.kind,
+            color: self.color,
+            width: self.width,
+            points: indices.clone().map(|i| self.points[i]).collect(),
+            nibs: if self.nibs.is_empty() {
+                Vec::new()
+            } else {
+                indices
+                    .map(|i| [self.nibs[i].size, self.nibs[i].degrees])
+                    .collect()
+            },
+        })
+    }
+
+    pub(in crate::ui) fn from_preview(stroke: &LiveStroke) -> Self {
+        Self {
+            kind: stroke.kind,
+            color: stroke.color,
+            width: stroke.width,
+            points: stroke.points.clone(),
+            nibs: stroke
+                .nibs
+                .iter()
+                .map(|&[size, degrees]| Nib {
+                    size,
+                    degrees,
+                    index: None,
+                })
+                .collect(),
+            outline: RefCell::default(),
         }
-        let mut sample = Self::new(self.kind, self.color, self.width, self.points[0]);
-        let indices = (0..LIMIT).map(|i| i * (self.points.len() - 1) / (LIMIT - 1));
-        sample.points = indices.clone().map(|i| self.points[i]).collect();
-        sample.nibs = indices.filter_map(|i| self.nibs.get(i).copied()).collect();
-        sample.write(id)
     }
 
     // SVG-style point pairs keep long strokes compact even in pretty-printed
@@ -397,6 +421,28 @@ fn near_segment(a: Position, b: Position, c: Position, d: Position, reach: f64) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_previews_keep_their_prefix_tip_and_pressure_without_changing_saved_ink() {
+        let nib = Nib::new(Kind::Pen, Some(0.5), 0., 0., None);
+        let mut mark = Mark::new(Kind::Pen, 0x55bbff, 2.5, (0., 0.)).with_nib(Some(nib));
+        for i in 1..=600 {
+            mark.extend((i as f64, 0.), 1., true);
+        }
+        let first = mark.preview("p");
+        let tip = Nib::new(Kind::Pen, Some(1.), 0., 0., None);
+        mark.extend_scaled((601., 0.), (1., 1.), true, Some(tip));
+        let next = mark.preview("p");
+        assert!(next.points.len() <= LiveStroke::MAX_POINTS);
+        assert!(next.points.starts_with(&first.points));
+        assert!(next.nibs.starts_with(&first.nibs));
+        assert_eq!(next.points.len(), next.nibs.len());
+        let shown = Mark::from_preview(&next);
+        assert_eq!(shown.endpoints(), mark.endpoints());
+        assert_eq!(shown.nibs.last(), Some(&tip));
+        assert_eq!(shown.write("p"), serde_json::to_value(&next).unwrap());
+        assert_eq!(Mark::read(&mark.write("p")).unwrap().points.len(), 602);
+    }
 
     #[test]
     fn pencil_pressure_survives_projection_and_bad_profiles_fall_back_to_plain_ink() {

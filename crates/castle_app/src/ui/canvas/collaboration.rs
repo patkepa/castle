@@ -3,10 +3,9 @@
 use super::super::{cloud::live, ink::Mark};
 use super::*;
 use anyhow::Context as _;
-use castle_runtime::LiveView;
+use castle_runtime::{LiveStroke, LiveView};
 use gpui::{Bounds, Pixels, Point, canvas, fill, point, px, size};
-use serde_json::Value;
-use std::{cell::RefCell, rc::Rc, time::Instant};
+use std::{cell::RefCell, rc::Rc, sync::Arc, time::Instant};
 
 mod cursor;
 use cursor::Cursor;
@@ -14,25 +13,25 @@ use cursor::Cursor;
 #[derive(Default)]
 struct PeerDrawing {
     cursor: Option<Cursor>,
-    // Keep the parsed mark and its tessellated outline across cursor frames.
-    ink: Vec<(Value, Rc<Mark>)>,
+    // Keep the mark and its tessellated outline across cursor frames.
+    ink: Vec<(Arc<LiveStroke>, Rc<Mark>)>,
 }
 
 impl PeerDrawing {
-    fn update_ink(&mut self, ink: &[Value]) {
+    fn update_ink(&mut self, ink: &[Arc<LiveStroke>]) {
         if self.ink.iter().map(|(value, _)| value).eq(ink) {
             return;
         }
         self.ink = ink
             .iter()
-            .filter_map(|value| {
+            .map(|value| {
                 let mark = self
                     .ink
                     .iter()
                     .find(|(old, _)| old == value)
                     .map(|(_, mark)| mark.clone())
-                    .or_else(|| Mark::read(value).map(Rc::new))?;
-                Some((value.clone(), mark))
+                    .unwrap_or_else(|| Rc::new(Mark::from_preview(value)));
+                (value.clone(), mark)
             })
             .collect();
     }
@@ -44,15 +43,14 @@ pub(super) struct SyncedBoard {
     pub pending: bool,
     pub reading: Option<gpui::Task<()>>,
     pub pointer: Option<Point<Pixels>>,
-    recent: VecDeque<(Instant, Value, usize)>,
+    recent: VecDeque<(Instant, Arc<LiveStroke>)>,
     peers: RefCell<HashMap<String, PeerDrawing>>,
 }
 
 impl SyncedBoard {
-    pub fn completed(&mut self, preview: Value, now: Instant) {
-        let bytes = serde_json::to_vec(&preview).unwrap().len();
-        self.recent.push_front((now, preview, bytes));
-        self.recent.truncate(8);
+    pub fn completed(&mut self, preview: Arc<LiveStroke>, now: Instant) {
+        self.recent.push_front((now, preview));
+        self.recent.truncate(LiveStroke::MAX_STROKES);
     }
 
     pub fn new(document: &CanvasDocument, managed: bool) -> Self {
@@ -160,18 +158,18 @@ impl CastleApp {
         // Keep newly completed strokes visible across pen-up until their
         // committed counterparts arrive. Erase and undo remove them at once.
         let now = cx.background_executor().now();
-        let mut bytes = None;
-        for (when, preview, length) in &board.synced.recent {
-            if ink.len() == 8 || now.saturating_duration_since(*when) > Duration::from_secs(2) {
+        for (when, preview) in &board.synced.recent {
+            if ink.len() == LiveStroke::MAX_STROKES
+                || now.saturating_duration_since(*when) > Duration::from_secs(2)
+            {
                 break;
             }
-            if board.drawing.ids.contains(preview["id"].as_str()?) {
-                let used = bytes.get_or_insert_with(|| serde_json::to_vec(&ink).unwrap().len());
-                *used += length + usize::from(!ink.is_empty());
-                if *used > 32 * 1024 {
+            if board.drawing.ids.contains(&preview.id) {
+                ink.push(preview.clone());
+                if !LiveStroke::fits(&ink) {
+                    ink.pop();
                     break;
                 }
-                ink.push(preview.clone());
             }
         }
         ink.reverse();
@@ -218,7 +216,7 @@ impl CastleApp {
                 let drawing = drawings.entry(peer.id.clone()).or_default();
                 drawing.update_ink(ink);
                 previews.extend(drawing.ink.iter().filter_map(|(value, mark)| {
-                    if board.drawing.ids.contains(value.get("id")?.as_str()?) {
+                    if board.drawing.ids.contains(&value.id) {
                         return None;
                     }
                     Some(mark.clone())

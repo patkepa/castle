@@ -212,11 +212,8 @@ async fn route(
         None
     };
     let unpaired = device.is_none();
-    let upgrade = request
-        .headers()
-        .get("upgrade")
-        .is_some_and(|v| v == castle_sync::presence_stream::PROTOCOL)
-        .then(|| hyper::upgrade::on(&mut request));
+    let upgrade = castle_sync::presence_stream::Protocol::negotiate(request.headers())
+        .map(|protocol| (protocol, hyper::upgrade::on(&mut request)));
     let limit = if unpaired || upgrade.is_some() {
         4096
     } else {

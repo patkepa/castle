@@ -264,7 +264,7 @@ fn watch_agents(
 /// Send more than a window of stroke samples without issuing
 /// another watch. A busy peer can skip samples but must get the final tip.
 fn stream_pair(host: Arc<Client>, phone: Arc<Client>) -> Result<()> {
-    use castle_sync::LiveView;
+    use castle_sync::{InkKind, LiveStroke, LiveView};
     let (updates, mut source) = tokio::sync::mpsc::unbounded_channel();
     let (pages, observed) = std::sync::mpsc::channel();
     let reader = std::thread::spawn(move || {
@@ -280,11 +280,20 @@ fn stream_pair(host: Arc<Client>, phone: Arc<Client>) -> Result<()> {
     let writer = std::thread::spawn(move || {
         phone.publish_presence(&"b".repeat(32), async || source.recv().await)
     });
-    let points = (0..200).map(|x| format!("{x},1 ")).collect::<String>();
     let drawing = |x: i32| LiveView::Canvas {
         path: "a.canvas".into(),
         cursor: Some((f64::from(x), 2.)),
-        ink: vec![json!({"id":"stroke","points":format!("{points}{x},2")})],
+        ink: vec![Arc::new(LiveStroke {
+            id: "stroke".into(),
+            kind: InkKind::Pen,
+            color: 0x55bbff,
+            width: 2.,
+            points: (0..200)
+                .map(|i| (f64::from(i), 1.))
+                .chain((1..=x).map(|i| (f64::from(i), 2.)))
+                .collect(),
+            nibs: vec![[95, 0]; 200 + x as usize],
+        })],
     };
     for x in 1..=16 {
         updates.send(Some(drawing(x)))?;
@@ -329,7 +338,7 @@ fn live_pair(host: Arc<Client>, ipad: Arc<Client>) -> Result<()> {
     let drawing = LiveView::Canvas {
         path: "test.canvas".into(),
         cursor: Some((30., 40.)),
-        ink: vec![first.clone()],
+        ink: vec![serde_json::from_value(first.clone())?],
     };
     let present = |session: &str, view| Rpc::Present {
         project: project.clone(),

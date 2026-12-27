@@ -701,9 +701,32 @@ fn atomic_text_edits_queue_only_the_file_and_keep_the_same_identity() -> Result<
     Ok(())
 }
 
+fn remote_revision(cursor: i64, path: &str, content: CloudContent) -> CloudRevision {
+    use castle_sync::{Change, Entry, Revision};
+    let entry = Some(Entry {
+        path: path.into(),
+        content,
+    });
+    Revision {
+        cursor,
+        accepted_ns: 42,
+        author: "remote".into(),
+        conflict: false,
+        result: entry.clone(),
+        change: Change {
+            operation: format!("{cursor:032x}"),
+            identity: "a".repeat(32),
+            parent: None,
+            parent_pending: false,
+            resolves: None,
+            entry,
+        },
+    }
+}
+
 #[test]
 fn incoming_replacement_preserves_unrelated_files_and_rolls_back_bad_payloads() -> Result<()> {
-    use castle_sync::{Change, Content, Entry, Revision};
+    use castle_sync::Content;
     let temp = tempfile::tempdir()?;
     let file = temp.path().join("sync.castle");
     Project::create(&file)?;
@@ -712,27 +735,7 @@ fn incoming_replacement_preserves_unrelated_files_and_rolls_back_bad_payloads() 
     fs::write(&other, vec![8; CHUNK + 1])?;
     lib.commit()?;
     lib.project.enable_sync(TEST_HOST)?;
-    let revision = |cursor: i64, content| {
-        let entry = Some(Entry {
-            path: "notes/remote.md".into(),
-            content,
-        });
-        Revision {
-            cursor,
-            accepted_ns: 42,
-            author: "remote".into(),
-            conflict: false,
-            result: entry.clone(),
-            change: Change {
-                operation: format!("{cursor:032x}"),
-                identity: "a".repeat(32),
-                parent: None,
-                parent_pending: false,
-                resolves: None,
-                entry,
-            },
-        }
-    };
+    let revision = |cursor, content| remote_revision(cursor, "notes/remote.md", content);
     let text = |value: &str| Content::Text {
         source: value.into(),
     };
@@ -934,5 +937,127 @@ fn a_server_that_refuses_a_shared_identity_gets_an_ordinary_new_file() -> Result
         castle_sync::drawing_identity("castle-drawings").unwrap()
     );
     assert_ne!(seen[2], seen[0]);
+    Ok(())
+}
+
+#[test]
+fn restores_pending_ink_and_notes_after_an_offline_trash_round_trip() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("ink.castle");
+    Project::create(&file)?;
+    let mut lib = Library::open(&file)?;
+    let drawing = "castle-drawings/notes/a.json";
+    let ink = lib.root().join(drawing);
+    let trash = lib.root().join("castle-drawings/trash/x/a.json");
+    fs::create_dir_all(ink.parent().unwrap())?;
+    let source = r#"{"strokes":[{"id":"line"}]}"#;
+    fs::write(&ink, source)?;
+    lib.commit()?;
+    lib.project.enable_sync(TEST_HOST)?;
+    fs::create_dir_all(trash.parent().unwrap())?;
+    fs::rename(&ink, &trash)?;
+    lib.commit()?;
+    fs::rename(&trash, &ink)?;
+    fs::write(lib.root().join("notes/draft.md"), "draft")?;
+    lib.commit()?;
+
+    let archive = dir.path().join("pending.castle");
+    let restored = dir.path().join("restored.castle");
+    lib.export_pending(&archive)?;
+    import_recovery(&archive, &restored)?;
+    let recovered = Library::open(&restored)?;
+    assert_eq!(fs::read_to_string(recovered.root().join(drawing))?, source);
+    assert_eq!(fs::read(recovered.root().join("notes/draft.md"))?, b"draft");
+    Ok(())
+}
+
+#[test]
+fn deferred_attachment_survives_reopen_until_the_local_conflict_clears() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("deferred.castle");
+    Project::create(&file)?;
+    let mut lib = Library::open(&file)?;
+    fs::write(lib.root().join("image.png"), b"local")?;
+    lib.commit()?;
+    lib.project.enable_sync(TEST_HOST)?;
+    let p = &lib.project;
+    let (_, local) = p.rt.block_on(sync::pending(&p.db, 0))?.unwrap();
+    assert_eq!(local.entry.as_ref().unwrap().path, "image.png");
+
+    // Stage the bytes as a download would, before the manifest can be applied.
+    let digest = castle_sync::digest(b"remote");
+    p.rt.block_on(p.db.execute(
+        "INSERT INTO chunk VALUES(?,?)",
+        params![digest.as_str(), b"remote".to_vec()],
+    ))?;
+    let binary = CloudContent::Binary {
+        size: 6,
+        digest: digest.clone(),
+        chunks: vec![digest],
+    };
+    assert!(!lib.accept_page(&[remote_revision(1, "image.png", binary)])?);
+    drop(lib);
+
+    let mut lib = Library::open(&file)?;
+    let conflict = CloudRevision {
+        cursor: 2,
+        change: local,
+        result: None,
+        accepted_ns: 2,
+        author: "me".into(),
+        conflict: true,
+    };
+    assert!(lib.accept_page(&[conflict])?);
+    assert_eq!(fs::read(lib.root().join("image.png"))?, b"remote");
+    drop(lib);
+    let p = Project::open(&file)?;
+    assert_eq!(
+        p.rt.block_on(async {
+            p.db.query("SELECT count(*) FROM chunk", ())
+                .await?
+                .next()
+                .await?
+                .unwrap()
+                .get::<i64>(0)
+        })?,
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn publishes_a_synced_note_while_a_reader_delays_the_checkpoint() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("busy.castle");
+    Project::create(&file)?;
+    Project::open(&file)?.enable_sync(TEST_HOST)?;
+    let mut lib = Library::open(&file)?;
+    let reader = lib.project.database.connect()?;
+    lib.project.rt.block_on(async {
+        reader.execute("BEGIN", ()).await?;
+        reader
+            .query("SELECT revision FROM project", ())
+            .await?
+            .next()
+            .await?
+            .unwrap();
+        Ok::<_, anyhow::Error>(())
+    })?;
+    let path = "notes/remote.md";
+    let page = [remote_revision(
+        1,
+        path,
+        CloudContent::Text {
+            source: "remote".into(),
+        },
+    )];
+    assert_eq!(lib.accept_page_update(&page)?, SyncUpdate::Rebuilt);
+    assert_eq!(lib.sync_status()?["cursor"], 1);
+    assert_eq!(fs::read(lib.root().join(path))?, b"remote");
+    assert!(lib.checkpoint_warning().is_some());
+    lib.project.rt.block_on(reader.execute("ROLLBACK", ()))?;
+    lib.pending_checkpoint.as_mut().unwrap().retry_at = Instant::now();
+    lib.retry_checkpoint();
+    assert!(lib.checkpoint_warning().is_none());
     Ok(())
 }

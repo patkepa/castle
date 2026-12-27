@@ -2,6 +2,7 @@
 //! upgrade its own streams without blocking uploads or revision watches.
 use std::{sync::OnceLock, time::Duration};
 
+use super::presence_stream::Protocol;
 use anyhow::{Context, Result, ensure};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{Request, body::Bytes};
@@ -182,9 +183,12 @@ async fn request(
         .header("content-type", "application/json")
         .header("authorization", format!("Bearer {credential}"));
     if upgrade {
+        // V1 hosts inspect only the first Upgrade header. Offer both in a
+        // single handshake so they can still stream without a retry.
         request = request
             .header("connection", "upgrade")
-            .header("upgrade", super::presence_stream::PROTOCOL);
+            .header("upgrade", Protocol::Json.name())
+            .header("upgrade", Protocol::Protobuf.name());
     }
     Ok(client
         .send_request(request.body(Full::new(Bytes::from(data)))?)
@@ -203,7 +207,7 @@ fn redial(used: Option<usize>) {
 pub(super) async fn upgrade(
     client: &super::Client,
     hello: super::Request,
-) -> Result<Option<TokioIo<hyper::upgrade::Upgraded>>> {
+) -> Result<Option<(Protocol, TokioIo<hyper::upgrade::Upgraded>)>> {
     ensure!(
         super::valid_id(&client.credential, 64),
         "Invalid device credential"
@@ -219,12 +223,13 @@ pub(super) async fn upgrade(
         )
         .await?;
         match response.status().as_u16() {
-            101 if response
-                .headers()
-                .get("upgrade")
-                .is_some_and(|v| v == super::presence_stream::PROTOCOL) =>
-            {
-                Ok(Some(TokioIo::new(hyper::upgrade::on(response).await?)))
+            101 => {
+                let protocol = Protocol::negotiate(response.headers())
+                    .context("Unsupported presence protocol")?;
+                Ok(Some((
+                    protocol,
+                    TokioIo::new(hyper::upgrade::on(response).await?),
+                )))
             }
             // Older hosts answer the ordinary Present or WatchPresence RPC.
             200 => Ok(None),

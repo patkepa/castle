@@ -873,7 +873,7 @@ impl Library {
         if page.is_empty() {
             return Ok(SyncUpdate::Unchanged);
         }
-        self.commit()?;
+        self.commit_changes()?;
         let p = &mut self.project;
         let staging = tempfile::tempdir_in(
             self.root
@@ -890,7 +890,9 @@ impl Library {
             }
             SyncUpdate::Rebuilt => self.known = scan(&self.root)?,
         }
-        p.checkpoint()?;
+        // The cursor and files have already advanced. Publish this update
+        // even if an active reader delays checkpointing the journal.
+        self.try_live_checkpoint(Duration::from_millis(100));
         Ok(update)
     }
 }
