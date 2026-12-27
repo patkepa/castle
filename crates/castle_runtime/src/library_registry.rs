@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -27,6 +28,10 @@ pub struct LibraryRegistry {
 struct RegistryDocument {
     version: u32,
     libraries: Vec<PathBuf>,
+    // Synced replicas have opaque filenames. Keep their display names
+    // alongside the paths so they are usable when the host is offline.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    display_names: BTreeMap<PathBuf, String>,
 }
 
 impl LibraryRegistry {
@@ -46,12 +51,16 @@ impl LibraryRegistry {
     }
 
     fn recent_libraries_unlocked(&self) -> Result<Vec<RecentLibrary>> {
-        Ok(self
-            .load_document()?
+        let document = self.load_document()?;
+        Ok(document
             .libraries
             .into_iter()
             .map(|path| RecentLibrary {
-                name: library_name(&path),
+                name: document
+                    .display_names
+                    .get(&path)
+                    .cloned()
+                    .unwrap_or_else(|| library_name(&path)),
                 available: castle_project::is_project(&path),
                 path,
             })
@@ -59,6 +68,14 @@ impl LibraryRegistry {
     }
 
     pub fn remember(&self, library_root: &Path) -> Result<Vec<RecentLibrary>> {
+        self.remember_as(library_root, None)
+    }
+
+    pub fn remember_as(
+        &self,
+        library_root: &Path,
+        display_name: Option<String>,
+    ) -> Result<Vec<RecentLibrary>> {
         let _access = self
             .access
             .lock()
@@ -78,8 +95,14 @@ impl LibraryRegistry {
 
         let mut document = self.load_document()?;
         document.libraries.retain(|path| path != &canonical);
+        if let Some(name) = display_name.filter(|name| !name.trim().is_empty()) {
+            document.display_names.insert(canonical.clone(), name);
+        }
         document.libraries.insert(0, canonical);
         document.libraries.truncate(MAX_RECENT_LIBRARIES);
+        document
+            .display_names
+            .retain(|path, _| document.libraries.contains(path));
         self.store_document(&document)?;
         self.recent_libraries_unlocked()
     }
@@ -91,6 +114,7 @@ impl LibraryRegistry {
                 return Ok(RegistryDocument {
                     version: REGISTRY_VERSION,
                     libraries: Vec::new(),
+                    display_names: BTreeMap::new(),
                 });
             }
             Err(reason) => {
@@ -169,6 +193,24 @@ mod tests {
         assert_eq!(recents[0].name, "first");
         assert_eq!(recents[1].path, second.canonicalize().unwrap());
         assert!(recents.iter().all(|library| library.available));
+    }
+
+    #[test]
+    fn synced_project_names_survive_an_offline_reopen_with_the_same_path() {
+        let temporary = tempfile::tempdir().unwrap();
+        let storage = temporary.path().join("state");
+        let replica = temporary.path().join(format!("{}.castle", "a".repeat(32)));
+        castle_project::Project::create(&replica).unwrap();
+        let registry = LibraryRegistry::new(&storage);
+        registry.remember(&replica).unwrap();
+        registry
+            .remember_as(&replica, Some("Library · aaaaaaa".into()))
+            .unwrap();
+
+        let reopened = LibraryRegistry::new(&storage).remember(&replica).unwrap();
+        assert_eq!(reopened.len(), 1);
+        assert_eq!(reopened[0].name, "Library · aaaaaaa");
+        assert_eq!(reopened[0].path, replica.canonicalize().unwrap());
     }
 
     #[test]

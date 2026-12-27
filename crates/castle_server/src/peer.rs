@@ -1,5 +1,4 @@
-//! Optional Iroh listener for the existing sync API. No TCP forwarding,
-//! administrative socket, or export endpoint is reachable through it.
+//! Iroh is the only network transport. HTTP framing stays inside a QUIC stream.
 use super::*;
 use iroh::{Endpoint, SecretKey, endpoint::presets};
 use std::{io::Write, path::Path, sync::Arc};
@@ -89,7 +88,7 @@ pub(super) async fn serve_stream(
 ) {
     let http = http1::Builder::new().keep_alive(false).serve_connection(
         TokioIo::new(stream),
-        service_fn(move |request| route(db.clone(), changes.clone(), Access::Peer, request)),
+        service_fn(move |request| route(db.clone(), changes.clone(), request)),
     );
     let _ = tokio::time::timeout(Duration::from_secs(90), http).await;
 }

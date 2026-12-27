@@ -159,6 +159,10 @@ impl SessionLauncher {
     pub fn remember_library(&self, library_root: &Path) -> Result<Vec<RecentLibrary>> {
         self.library_registry.remember(library_root)
     }
+
+    pub fn remember_replica(&self, path: &Path, name: String) -> Result<Vec<RecentLibrary>> {
+        self.library_registry.remember_as(path, Some(name))
+    }
 }
 
 fn semantic_search_enabled(cache: &Path) -> bool {

@@ -816,6 +816,7 @@ fn live_ink_previews_then_merges_an_incoming_board_without_moving_the_camera(
         view.project_cloud.peers = vec![LivePeer {
             id: "another".into(),
             label: "iPad".into(),
+            device: None,
             view: LiveView::Canvas {
                 path: path.clone(),
                 cursor: Some((30., 30.)),

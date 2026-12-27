@@ -96,13 +96,30 @@ the median of the next 50 redraws for each view.
 rules. On opt-in, the project owner journals edits and outgoing operations in
 the same database transaction. A device advances its cursor when it applies a
 server page. `crates/castle_server` authorizes operations, orders revisions,
-stores chunks and provides authenticated exports in the standalone service.
-The desktop app also links the server library. On opt-in, a dedicated worker
-owns a private database and Iroh endpoint across window and project changes.
-Local requests to that endpoint use an in-process stream with the same device
-authorization as remote requests. Only a private control channel can enroll the
-host. iOS builds include the client only.
-See [hosting and recovery](docs/cloud-sync.md) for upgrade instructions.
+stores chunks and serves paired devices exclusively over Iroh. The HTTP framing
+inside a QUIC stream preserves compatibility with earlier Iroh peers. There is
+no HTTP listener. Backups and standalone project exports require local access
+to the host database.
+
+The desktop app links the server library. A dedicated worker owns a private
+database and Iroh endpoint across window and project changes. Requests to
+the app’s own endpoint use an in-process stream with the same authorization.
+Only a private control channel can enroll the host. A standalone host can
+approve its first pairing at the terminal. iOS builds include the client only.
+A project with an older, non-Iroh address keeps its local data and outbox.
+See [pairing and recovery](docs/cloud-sync.md) for upgrade instructions.
+
+When a device shows a pairing QR from a synced project, the host associates
+the request with that project's ID for the lifetime of the code. The QR
+contains no project metadata. An existing device on the same account can
+look up the live code. After approval, only the newly enrolled device can
+retrieve the target. The receiving app checks the account's project list
+and opens the matching replica once, preserving any local drafts.
+
+The device list is scoped to the paired account. The host tracks recent
+authenticated activity in memory for 15 seconds. The app matches devices to
+active cursors by project-specific IDs. Other members see a display name and
+device type without access to the account’s device IDs or pairing controls.
 
 Project presence travels on separate authenticated requests over the same
 transport. The server keeps an expiring view per device in memory. A view

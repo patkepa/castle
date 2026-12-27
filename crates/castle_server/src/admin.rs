@@ -1,84 +1,76 @@
-//! Local operator control. The socket lives in an owner-only directory beside
-//! the server database and accepts a single account name per connection.
+//! The terminal that owns a standalone Iroh host can approve its first
+//! device. There is no network method for self-enrollment.
 use super::*;
-use std::os::unix::fs::PermissionsExt;
-use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    net::{UnixListener, UnixStream},
-};
+use castle_sync::{PairingLink, PairingStatus};
+use qrcodegen_no_heap::{QrCode, QrCodeEcc, Version};
 
-pub fn socket(database: &std::path::Path) -> PathBuf {
-    let mut name = database.as_os_str().to_os_string();
-    name.push(".admin");
-    PathBuf::from(name).join("control")
-}
-pub async fn request(database: &std::path::Path, account: &str) -> Result<Option<String>> {
-    let mut stream = match UnixStream::connect(socket(database)).await {
-        Ok(stream) => stream,
-        Err(e)
-            if matches!(
-                e.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
-            ) =>
-        {
-            return Ok(None);
-        }
-        Err(e) => return Err(e.into()),
-    };
+pub(super) async fn pair(
+    db: Rc<Mutex<Connection>>,
+    host: iroh::EndpointId,
+    account: String,
+) -> Result<()> {
     ensure!(
-        !account.contains(['\n', '\r']) && !account.is_empty() && account.len() <= 256,
-        "Invalid account"
+        !account.trim().is_empty() && account.len() <= 256 && !account.contains(char::is_control),
+        "Invalid account name"
     );
-    stream.write_all(account.as_bytes()).await?;
-    stream.write_all(b"\n").await?;
-    let mut reply = String::new();
-    BufReader::new(stream.take(128))
-        .read_line(&mut reply)
-        .await?;
-    ensure!(
-        castle_sync::valid_id(reply.trim(), 64),
-        "Ticket request failed"
-    );
-    Ok(Some(reply.trim().to_owned()))
-}
-pub fn listener(database: &std::path::Path) -> Result<UnixListener> {
-    use std::os::unix::fs::DirBuilderExt;
-    let path = socket(database);
-    let parent = path.parent().context("Missing control directory")?;
-    if !parent.try_exists()? {
-        std::fs::DirBuilder::new().mode(0o700).create(parent)?;
-    }
-    let metadata = std::fs::symlink_metadata(parent)?;
-    ensure!(
-        metadata.is_dir() && metadata.permissions().mode() & 0o077 == 0,
-        "Choose a private control directory"
-    );
-    if path.try_exists()? {
-        std::fs::remove_file(&path)?;
-    }
-    Ok(UnixListener::bind(path)?)
-}
-pub async fn serve(listener: UnixListener, db: Rc<Mutex<Connection>>) -> Result<()> {
-    loop {
-        let (stream, _) = listener.accept().await?;
-        let db = db.clone();
-        tokio::task::spawn_local(async move {
-            let (read, mut write) = stream.into_split();
-            let mut line = String::new();
-            if let Ok(Ok(_)) = tokio::time::timeout(
-                Duration::from_secs(5),
-                BufReader::new(read.take(258)).read_line(&mut line),
+    let issuer = format!("terminal-{}", getrandom::u64()?);
+    let id = store::pairing::start(&*db.lock().await, &issuer, None).await?;
+    let id = id.as_str().context("Invalid pairing ID")?;
+    let link = PairingLink::new(&format!("iroh://{host}"), id.to_owned())?;
+    let len = Version::MAX.buffer_len();
+    let mut output = vec![0; len];
+    let code = QrCode::encode_text(
+        &link.url(),
+        &mut vec![0; len],
+        &mut output,
+        QrCodeEcc::Medium,
+        Version::MIN,
+        Version::MAX,
+        None,
+        true,
+    )
+    .map_err(|_| anyhow::anyhow!("Could not encode the pairing link"))?;
+    eprintln!("Scan this code to pair with {account} or open the link in Castle.");
+    for y in (-4..code.size() + 4).step_by(2) {
+        let line: String = (-4..code.size() + 4)
+            .map(
+                |x| match (code.get_module(x, y), code.get_module(x, y + 1)) {
+                    (true, true) => '█',
+                    (true, false) => '▀',
+                    (false, true) => '▄',
+                    (false, false) => ' ',
+                },
             )
-            .await
-            {
-                let name = line.trim();
-                if !name.is_empty() && name.len() <= 256 {
-                    let db = db.lock().await;
-                    if let Ok(ticket) = store::login_ticket(&db, name).await {
-                        let _ = write.write_all(ticket.as_bytes()).await;
-                    }
-                }
-            }
-        });
+            .collect();
+        eprintln!("\x1b[30;107m{line}\x1b[0m");
     }
+    eprintln!("{}", link.url());
+    let device = loop {
+        let state = store::pairing::check(&*db.lock().await, &issuer, id).await?;
+        if let PairingStatus::Confirm { device, .. } = serde_json::from_value(state)? {
+            break device;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    };
+    eprintln!("Enter the six digits on the {device} to approve access, or press Return to cancel.");
+    let input = tokio::task::spawn_blocking(|| {
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).map(|_| line)
+    })
+    .await??;
+    let mut db = db.lock().await;
+    let input = input.trim();
+    if input.is_empty() {
+        db.execute("DELETE FROM pairing WHERE issuer=?", [issuer])
+            .await?;
+        eprintln!("Pairing cancelled.");
+        return Ok(());
+    }
+    let tx = db
+        .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
+        .await?;
+    store::pairing::approve(&tx, &issuer, &account, id, input).await?;
+    tx.commit().await?;
+    eprintln!("{device} paired.");
+    Ok(())
 }

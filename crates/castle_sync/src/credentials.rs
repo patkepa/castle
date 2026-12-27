@@ -2,9 +2,12 @@ use anyhow::Result;
 
 #[cfg(target_vendor = "apple")]
 pub fn load(endpoint: &str) -> Result<String> {
-    Ok(String::from_utf8(
-        security_framework::passwords::get_generic_password("Castle Cloud", endpoint)?,
-    )?)
+    match security_framework::passwords::get_generic_password("Castle Cloud", endpoint) {
+        Ok(bytes) => Ok(String::from_utf8(bytes)?),
+        // Only errSecItemNotFound means a fresh pairing can replace this entry.
+        Err(e) if e.code() == -25300 => Err(super::Refused(401).into()),
+        Err(e) => Err(e.into()),
+    }
 }
 #[cfg(target_vendor = "apple")]
 pub fn save(endpoint: &str, secret: &str) -> Result<()> {
@@ -22,7 +25,7 @@ pub fn load(endpoint: &str) -> Result<String> {
         .args(["lookup", "application", "castle", "endpoint", endpoint])
         .output()
         .context("Install libsecret's secret-tool to open the desktop keyring")?;
-    ensure!(out.status.success(), "Sign in to this Castle server");
+    ensure!(out.status.success(), super::Refused(401));
     Ok(String::from_utf8(out.stdout)?.trim().to_owned())
 }
 #[cfg(target_os = "linux")]
@@ -74,7 +77,7 @@ mod windows {
         unsafe {
             ensure!(
                 CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut credential) != 0,
-                "Sign in to this Castle server"
+                super::Refused(401)
             );
             let bytes = std::slice::from_raw_parts(
                 (*credential).CredentialBlob,

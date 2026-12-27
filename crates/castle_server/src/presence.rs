@@ -1,5 +1,5 @@
 //! One transient view per authenticated device and project. The hub lives
-//! alongside the server (shared by HTTP, Iroh and the desktop host).
+//! alongside the Iroh host, including the desktop app’s local stream.
 use super::*;
 use castle_sync::{LivePeer, LiveView, PresencePage, digest, valid_id};
 use serde_json::Value;
@@ -12,19 +12,15 @@ const MAX_PEERS: usize = 32;
 struct Device {
     id: String,
     label: String,
+    kind: Option<String>,
     can_draw: bool,
-}
-
-// Do not expose a device's account-management ID across projects.
-fn peer_id(project: &str, device: &str) -> String {
-    digest(format!("{project}/{device}").as_bytes())[..16].into()
 }
 
 async fn access(db: &Mutex<Connection>, credential: &str, project: &str) -> Result<Device> {
     ensure!(valid_id(project, 32), "Invalid project");
     let db = db.lock().await;
     let row = db.query(
-        "SELECT d.id,d.label,m.role FROM device d LEFT JOIN member m ON m.account=d.account AND m.project=? WHERE d.credential=?",
+        "SELECT d.id,COALESCE(n.name,d.label),m.role,d.label FROM device d LEFT JOIN device_name n ON n.device=d.id LEFT JOIN member m ON m.account=d.account AND m.project=? WHERE d.credential=?",
         turso::params![project, digest(credential.as_bytes())],
     ).await?.next().await?.context("Sign in required")?;
     let role = row
@@ -32,8 +28,15 @@ async fn access(db: &Mutex<Connection>, credential: &str, project: &str) -> Resu
         .context("Project access denied")?;
     let id = row.get::<String>(0)?;
     let label = row.get::<String>(1)?;
+    let kind = row.get::<String>(3)?;
     Ok(Device {
-        id: peer_id(project, &id),
+        id: castle_sync::project_peer_id(project, &id),
+        kind: (label != kind
+            && matches!(
+                kind.as_str(),
+                "iPhone" | "iPad" | "Mac" | "Computer" | "Host computer"
+            ))
+        .then_some(kind),
         label: label
             .trim()
             .chars()
@@ -64,6 +67,9 @@ struct State {
 
 pub(super) struct Presence {
     state: RefCell<State>,
+    // Device availability is account scoped. Project cursors are separately
+    // authorized, and disappear when the user leaves that project.
+    connected: RefCell<BTreeMap<String, Instant>>,
     // No frames in the queue. A lagging watcher just gets the latest snapshot.
     changed: broadcast::Sender<(String, String)>,
 }
@@ -72,12 +78,27 @@ impl Default for Presence {
     fn default() -> Self {
         Self {
             state: RefCell::default(),
+            connected: RefCell::default(),
             changed: broadcast::channel(128).0,
         }
     }
 }
 
 impl Presence {
+    pub fn seen(&self, device: String) {
+        let now = Instant::now();
+        let mut connected = self.connected.borrow_mut();
+        connected.retain(|_, expires| *expires > now);
+        connected.insert(device, now + Duration::from_secs(15));
+    }
+
+    pub fn online(&self, device: &str) -> bool {
+        self.connected
+            .borrow()
+            .get(device)
+            .is_some_and(|expires| *expires > Instant::now())
+    }
+
     pub fn membership_changed(&self, project: String) {
         // Recheck viewers and writers on the next heartbeat.
         self.state.borrow_mut().rooms.remove(&project);
@@ -85,9 +106,14 @@ impl Presence {
     }
 
     pub fn revoke(&self, device: &str) {
+        self.connected.borrow_mut().remove(device);
         let State { rooms, sequence } = &mut *self.state.borrow_mut();
         for (project, room) in rooms {
-            if room.entries.remove(&peer_id(project, device)).is_some() {
+            if room
+                .entries
+                .remove(&castle_sync::project_peer_id(project, device))
+                .is_some()
+            {
                 *sequence += 1;
                 room.version = *sequence;
             }
@@ -137,7 +163,7 @@ impl Presence {
             );
             let room = rooms.entry(project.clone()).or_default();
             if let Some(entry) = room.entries.get_mut(&device.id) {
-                if entry.peer.view == view {
+                if entry.peer.view == view && entry.peer.label == device.label {
                     entry.session = session;
                     entry.expires = now + TTL;
                     return Ok(json!(true));
@@ -153,6 +179,7 @@ impl Presence {
                     peer: LivePeer {
                         id: device.id.clone(),
                         label: device.label,
+                        device: device.kind,
                         view,
                     },
                 },
@@ -229,6 +256,20 @@ mod tests {
     use super::*;
     use castle_sync::Request;
 
+    #[test]
+    fn availability_expires_without_a_project_and_revocation_clears_it_immediately() {
+        let hub = Presence::default();
+        hub.seen("phone".into());
+        assert!(hub.online("phone"));
+        hub.connected
+            .borrow_mut()
+            .insert("phone".into(), Instant::now());
+        assert!(!hub.online("phone"));
+        hub.seen("phone".into());
+        hub.revoke("phone");
+        assert!(!hub.online("phone"));
+    }
+
     #[tokio::test]
     async fn private_presence_expires_and_late_departures_do_not_remove_a_new_session() -> Result<()>
     {
@@ -237,17 +278,7 @@ mod tests {
         store::init(&connection).await?;
         let mut tokens = Vec::new();
         for user in ["writer", "writer", "stranger"] {
-            let ticket = store::login_ticket(&connection, user).await?;
-            let result = store::handle(
-                &mut connection,
-                "",
-                Request::SignIn {
-                    ticket,
-                    device: user.into(),
-                },
-            )
-            .await?;
-            tokens.push(result["token"].as_str().unwrap().to_owned());
+            tokens.push(store::enroll_local(&connection, user, user).await?.0);
         }
         let project = "b".repeat(32);
         let other = "c".repeat(32);

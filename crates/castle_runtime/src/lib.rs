@@ -838,7 +838,7 @@ pub struct LibraryClient {
 pub use castle_project::{
     CloudClient, CloudConflict, CloudContent, CloudDevice, CloudEntry, CloudHistory, CloudMember,
     CloudProjectInfo, CloudRequest, LivePeer, LiveView, NoteCaret, PAIRING_SECONDS, PairingDevice,
-    PairingLink, PairingStatus, PresencePage, merge_canvas, merge_markdown,
+    PairingLink, PairingStatus, PresencePage, cloud_response_status, merge_canvas, merge_markdown,
 };
 pub use castle_project::{RecoverySummary, import_recovery, is_project};
 pub fn import_project(source: &Path, destination: &Path) -> Result<()> {

@@ -18,9 +18,9 @@ pub(super) struct Session {
 // and probe for an upgrade infrequently. Avoid repeated Keychain reads
 // during a network outage.
 fn retry(error: &anyhow::Error, client: &mut Option<CloudClient>) {
-    let seconds = match error.downcast_ref::<ureq::Error>() {
-        Some(ureq::Error::StatusCode(400 | 404)) => 60,
-        Some(ureq::Error::StatusCode(401 | 403)) => {
+    let seconds = match castle_runtime::cloud_response_status(error) {
+        Some(400 | 404) => 60,
+        Some(401 | 403) => {
             *client = None;
             15
         }
@@ -82,7 +82,13 @@ fn listen(
                     .peers
                     .into_iter()
                     .take(32)
-                    .filter(|peer| peer.view.valid() && peer.label.len() <= 256)
+                    .filter(|peer| {
+                        peer.view.valid()
+                            && peer.label.len() <= 256
+                            && peer.device.as_ref().is_none_or(|name| {
+                                name.len() <= 64 && !name.contains(char::is_control)
+                            })
+                    })
                     .collect();
                 let _ = incoming.force_send(Some(peers));
             }
@@ -183,7 +189,13 @@ impl CastleApp {
             wait.await;
             let _ = this.update(cx, |app, cx| {
                 let active = app.project_cloud.live.as_ref().is_some_and(|s| s.active);
-                let view = (active && !app.library_chooser_visible).then(|| app.live_view(cx));
+                let view = if !active {
+                    None
+                } else if app.cloud.is_some() {
+                    Some(LiveView::Project)
+                } else {
+                    (!app.library_chooser_visible).then(|| app.live_view(cx))
+                };
                 let Some(session) = &mut app.project_cloud.live else {
                     return;
                 };
@@ -220,37 +232,63 @@ impl CastleApp {
         }
     }
 
-    pub(in crate::ui) fn presence_badge(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(in crate::ui) fn presence_badge(&self, cx: &mut Context<Self>) -> AnyElement {
         let peers = &self.project_cloud.peers;
-        let first = peers.first()?;
-        let description = peers.iter().map(describe).collect::<Vec<_>>().join("\n");
-        let summary = if peers.len() == 1 && (1..=12).contains(&first.label.chars().count()) {
-            first.label.clone()
+        let description = if peers.is_empty() {
+            format!(
+                "Sync & devices · {}",
+                self.project_cloud.label().unwrap_or("Set up sync")
+            )
         } else {
-            format!("{} here", peers.len())
+            peers.iter().map(describe).collect::<Vec<_>>().join("\n")
         };
-        Some(
-            Button::new("live-peers")
-                .ghost()
-                .accessibility_label(description.clone())
-                .tooltip(description)
-                .h(px(if self.on_tablet() { 44. } else { 28. }))
-                .px_2()
-                .child(div().size(px(8.)).rounded_full().bg(rgb(peer_color(first))))
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(rgb(TEXT))
-                        .child(summary),
-                )
-                .on_click(cx.listener(|app, _, _, cx| app.show_cloud(cx)))
-                .into_any_element(),
-        )
+        let summary = match peers.as_slice() {
+            [] if self.project_cloud.status.offline => "Offline".into(),
+            [] => "Sync".into(),
+            [peer] if peer.label.chars().count() > 12 => {
+                format!("{}…", peer.label.chars().take(11).collect::<String>())
+            }
+            [peer] if (1..=12).contains(&peer.label.chars().count()) => peer.label.clone(),
+            _ => format!("{} here", peers.len()),
+        };
+        Button::new("live-peers")
+            .ghost()
+            .accessibility_label(description.clone())
+            .tooltip(description)
+            .h(px(if self.on_tablet() { 44. } else { 28. }))
+            .px_2()
+            .when(peers.is_empty(), |button| {
+                button.child(icon(
+                    "globe-network",
+                    16,
+                    if self.project_cloud.status.offline || self.project_cloud.status.conflicts {
+                        WAITING
+                    } else if self.project_cloud.linked() {
+                        ACCENT_HOVER
+                    } else {
+                        MUTED
+                    },
+                ))
+            })
+            .children(
+                peers
+                    .iter()
+                    .take(3)
+                    .map(|p| div().size(px(8.)).rounded_full().bg(rgb(peer_color(p)))),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(TEXT))
+                    .child(summary),
+            )
+            .on_click(cx.listener(|app, _, _, cx| app.show_cloud(cx)))
+            .into_any_element()
     }
 }
 
-pub(super) fn describe(peer: &LivePeer) -> String {
-    let place = match &peer.view {
+pub(super) fn place(peer: &LivePeer) -> &str {
+    match &peer.view {
         LiveView::Note { id, .. } => id.rsplit('/').next().unwrap_or("Note"),
         LiveView::Canvas { path, .. } => path.strip_suffix(".canvas").unwrap_or(path),
         LiveView::Library => "Library",
@@ -259,8 +297,14 @@ pub(super) fn describe(peer: &LivePeer) -> String {
         LiveView::People => "People",
         LiveView::Sheets => "Sheets",
         LiveView::Project => "Project",
-    };
-    format!("{} · {place}", peer.label)
+    }
+}
+
+pub(super) fn describe(peer: &LivePeer) -> String {
+    match &peer.device {
+        Some(kind) => format!("{} · {kind} · {}", peer.label, place(peer)),
+        None => format!("{} · {}", peer.label, place(peer)),
+    }
 }
 
 pub(in crate::ui) fn peer_color(peer: &LivePeer) -> u32 {

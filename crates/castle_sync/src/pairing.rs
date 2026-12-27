@@ -3,7 +3,7 @@
 use super::{Client, Request, valid_id};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use url::{Host, Url};
+use url::Url;
 
 pub const PAIRING_SECONDS: u64 = 300;
 
@@ -14,36 +14,8 @@ pub struct PairingLink {
 }
 
 impl PairingLink {
-    fn validate_endpoint(endpoint: &str) -> Result<()> {
-        if endpoint.starts_with("iroh://") {
-            super::peer::parse(endpoint)?;
-            return Ok(());
-        }
-        let url = Url::parse(endpoint)?;
-        let remote_host = match url.host() {
-            Some(Host::Domain(name)) => {
-                let name = name.trim_end_matches('.');
-                !name.is_empty() && name != "localhost" && !name.ends_with(".localhost")
-            }
-            Some(Host::Ipv4(ip)) => !ip.is_loopback() && !ip.is_unspecified(),
-            Some(Host::Ipv6(ip)) => {
-                !ip.is_loopback() && !ip.is_unspecified() && ip.to_ipv4_mapped().is_none()
-            }
-            None => false,
-        };
-        ensure!(
-            remote_host
-                && url.scheme() == "https"
-                && url.port() != Some(0)
-                && url.origin().ascii_serialization() == endpoint
-                && endpoint.len() <= 300,
-            "Pairing needs an HTTPS server address reachable from both devices. Use the full Tailscale Serve address."
-        );
-        Ok(())
-    }
-
     pub fn new(endpoint: &str, id: String) -> Result<Self> {
-        Self::validate_endpoint(endpoint)?;
+        super::peer::parse(endpoint)?;
         ensure!(valid_id(&id, 32), "Invalid Castle pairing ID");
         Ok(Self {
             endpoint: endpoint.into(),
@@ -96,42 +68,45 @@ impl Client {
                 Err(e) if super::is_unauthorized(&e) => {}
                 Err(e) => return Err(e),
             },
-            // Only errSecItemNotFound means the Apple keychain has no entry.
+            Err(e) if super::is_unauthorized(&e) => {}
             // A locked keychain or a missing entitlement must stop enrollment.
-            #[cfg(target_vendor = "apple")]
-            Err(e)
-                if !e
-                    .downcast_ref::<security_framework::base::Error>()
-                    .is_some_and(|s| s.code() == -25300) =>
-            {
+            Err(e) => {
                 return Err(e.context("Unlock this device and check Castle's Keychain access"));
             }
-            Err(_) => {}
         }
         Ok(None)
     }
 
     pub fn start_pairing(&self) -> Result<PairingLink> {
+        self.start_pairing_for(None)
+    }
+
+    /// Keep the QR format unchanged. The host only reveals the project
+    /// behind a code to an authenticated device on the same account.
+    pub fn start_pairing_for(&self, project: Option<String>) -> Result<PairingLink> {
         #[derive(Deserialize)]
         struct Started {
             id: String,
-            iroh: Option<String>,
         }
-        let local = self.endpoint().starts_with("http://");
-        if !local {
-            PairingLink::validate_endpoint(self.endpoint())?;
-        }
-        let session: Started = self.call(&Request::StartPairing)?;
-        let endpoint = if local {
-            let url = session.iroh.as_deref().context(
-                "Start Castle Server with --iroh or use the HTTPS address from Tailscale Serve.",
-            )?;
-            super::peer::parse(url)?;
-            url
+        let session: Started = if let Some(project) = project {
+            ensure!(valid_id(&project, 32), "Invalid project ID");
+            match self.call(&Request::StartProjectPairing { project }) {
+                // Older hosts reject unknown requests before starting a pairing.
+                Err(e) if super::is_rejected(&e) => self.call(&Request::StartPairing)?,
+                result => result?,
+            }
         } else {
-            self.endpoint()
+            self.call(&Request::StartPairing)?
         };
-        PairingLink::new(endpoint, session.id)
+        PairingLink::new(self.endpoint(), session.id)
+    }
+
+    pub fn pairing_project(&self, id: &str) -> Result<Option<String>> {
+        ensure!(valid_id(id, 32), "Invalid Castle pairing ID");
+        match self.call(&Request::PairingProject { id: id.into() }) {
+            Err(e) if super::is_rejected(&e) => Ok(None),
+            result => result,
+        }
     }
 }
 
@@ -201,11 +176,6 @@ mod tests {
             "https://pc.tail123.ts.net",
             "https://castle.example:8443",
             "https://[fd00::7]",
-        ] {
-            let link = PairingLink::new(endpoint, ID.into()).unwrap();
-            assert_eq!(PairingLink::parse(&link.url()), Some(link));
-        }
-        for endpoint in [
             "http://pc.ts.net",
             "http://localhost",
             "https://localhost",
@@ -225,9 +195,7 @@ mod tests {
                 "{endpoint:?}"
             );
         }
-        let qr = PairingLink::new("https://pc.tail123.ts.net", ID.into())
-            .unwrap()
-            .url();
+        let qr = PairingLink::new(&endpoint, ID.into()).unwrap().url();
         for bad in [
             qr.replace("pair/", "user@pair/"),
             qr.replace("v1", "v2"),

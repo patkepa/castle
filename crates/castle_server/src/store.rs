@@ -21,15 +21,28 @@ async fn token(db: &Connection) -> Result<String> {
         .unwrap()
         .get(0)?)
 }
-pub async fn login_ticket(db: &Connection, account: &str) -> Result<String> {
-    let ticket = token(db).await?;
+/// A local app host enrolls itself through its private control channel.
+/// No network request can create the first device.
+pub async fn enroll_local(db: &Connection, account: &str, label: &str) -> Result<(String, String)> {
+    let secret = token(db).await?;
+    let id = token(db).await?;
     db.execute(
-        "INSERT INTO login VALUES(?,?)",
-        params![digest(ticket.as_bytes()), account],
+        "INSERT INTO device VALUES(?,?,?,?)",
+        params![id.as_str(), account, label, digest(secret.as_bytes())],
     )
     .await?;
-    Ok(ticket)
+    Ok((secret, id))
 }
+
+pub async fn snapshot(db: &Connection, project: &str) -> Result<Vec<Revision>> {
+    let mut rows = db.query("SELECT cursor,change,result,conflict,author,accepted_ns FROM revision r JOIN head h ON h.project=r.project AND h.operation=r.operation WHERE r.project=? ORDER BY cursor", [project]).await?;
+    let mut items = Vec::new();
+    while let Some(row) = rows.next().await? {
+        items.push(revision(row)?);
+    }
+    Ok(items)
+}
+
 fn revision(row: Row) -> Result<Revision> {
     Ok(Revision {
         author: row.get(4)?,
@@ -198,45 +211,20 @@ async fn push(db: &Connection, p: &str, author: &str, c: Change) -> Result<Value
     }))
 }
 
-pub async fn known_device(db: &Connection, secret: &str) -> Result<bool> {
+pub async fn device_id(db: &Connection, secret: &str) -> Result<Option<String>> {
     Ok(db
         .query(
-            "SELECT 1 FROM device WHERE credential=?",
+            "SELECT id FROM device WHERE credential=?",
             [digest(secret.as_bytes())],
         )
         .await?
         .next()
         .await?
-        .is_some())
+        .map(|row| row.get::<String>(0))
+        .transpose()?)
 }
 
 async fn run(db: &Connection, credential: &str, request: Request) -> Result<Value> {
-    if let Request::SignIn { ticket, device } = request {
-        ensure!(device.len() <= 256, "Device name too long");
-        let hash = digest(ticket.as_bytes());
-        let account = db
-            .query("SELECT account FROM login WHERE ticket=?", [hash.as_str()])
-            .await?
-            .next()
-            .await?
-            .context("Invalid sign-in ticket")?
-            .get::<String>(0)?;
-        let secret = token(db).await?;
-        let id = token(db).await?;
-        db.execute(
-            "INSERT INTO device VALUES(?,?,?,?)",
-            params![
-                id.as_str(),
-                account.as_str(),
-                device,
-                digest(secret.as_bytes())
-            ],
-        )
-        .await?;
-        db.execute("DELETE FROM login WHERE ticket=?", [hash])
-            .await?;
-        return Ok(json!({"token":secret,"account":account,"device":id}));
-    }
     if let Request::PairDevice { id, device } = &request {
         return pairing::claim(db, credential, id, device).await;
     }
@@ -263,7 +251,8 @@ async fn run(db: &Connection, credential: &str, request: Request) -> Result<Valu
         Request::Resolve { project, .. }
         | Request::Push { project, .. }
         | Request::PutChunk { project, .. } => (Some(project), true, false),
-        Request::Conflicts { project, .. }
+        Request::StartProjectPairing { project }
+        | Request::Conflicts { project, .. }
         | Request::Watch { project, .. }
         | Request::Pull { project, .. }
         | Request::History { project, .. }
@@ -575,14 +564,7 @@ async fn run(db: &Connection, credential: &str, request: Request) -> Result<Valu
             }
             return Ok(json!(castle_sync::SnapshotPage { through, revisions }));
         }
-        Request::Snapshot { project } => {
-            let mut rows=db.query("SELECT cursor,change,result,conflict,author,accepted_ns FROM revision r JOIN head h ON h.project=r.project AND h.operation=r.operation WHERE r.project=? ORDER BY cursor",[project]).await?;
-            let mut items = Vec::new();
-            while let Some(row) = rows.next().await? {
-                items.push(revision(row)?);
-            }
-            return Ok(json!(items));
-        }
+        Request::Snapshot { project } => return Ok(json!(snapshot(db, &project).await?)),
         Request::PutChunk {
             project,
             digest: hash,
@@ -661,17 +643,35 @@ async fn run(db: &Connection, credential: &str, request: Request) -> Result<Valu
             db.execute("DELETE FROM invitation WHERE ticket=?", [hash])
                 .await?;
         }
-        Request::StartPairing => return pairing::start(db, &session.get::<String>(1)?).await,
+        Request::StartPairing => return pairing::start(db, &session.get::<String>(1)?, None).await,
+        Request::StartProjectPairing { project } => {
+            return pairing::start(db, &session.get::<String>(1)?, Some(&project)).await;
+        }
+        Request::PairingProject { id } => {
+            return pairing::project(db, &session.get::<String>(1)?, a, &id).await;
+        }
         Request::CheckPairing { id } => {
             return pairing::check(db, &session.get::<String>(1)?, &id).await;
         }
         Request::ApprovePairing { id, code } => {
             return pairing::approve(db, &session.get::<String>(1)?, a, &id, &code).await;
         }
+        Request::RenameDevice { name } => {
+            let name = name.trim();
+            ensure!(
+                !name.is_empty() && name.chars().count() <= 40 && !name.contains(char::is_control),
+                "Invalid device name"
+            );
+            db.execute(
+                "INSERT OR REPLACE INTO device_name VALUES(?,?)",
+                params![session.get::<String>(1)?, name],
+            )
+            .await?;
+        }
         Request::Devices => {
             let mut rows = db
                 .query(
-                    "SELECT id,label,credential FROM device WHERE account=? ORDER BY label,id",
+                    "SELECT d.id,COALESCE(n.name,d.label),d.credential,d.label FROM device d LEFT JOIN device_name n ON n.device=d.id WHERE d.account=? ORDER BY COALESCE(n.name,d.label),d.id",
                     [a],
                 )
                 .await?;
@@ -681,33 +681,34 @@ async fn run(db: &Connection, credential: &str, request: Request) -> Result<Valu
                 devices.push(json!({
                     "id": row.get::<String>(0)?,
                     "label": row.get::<String>(1)?,
+                    "kind": row.get::<String>(3)?,
                     "current": row.get::<String>(2)? == current
                 }));
             }
             return Ok(json!(devices));
         }
         Request::Revoke { device } => {
-            if db
+            let removed = db
                 .execute(
                     "DELETE FROM device WHERE id=? AND account=?",
                     params![device.as_str(), a],
                 )
-                .await?
-                > 0
-            {
-                db.execute("DELETE FROM pairing WHERE issuer=?", [device])
-                    .await?;
-            }
+                .await?;
+            ensure!(removed > 0, "Device is not paired with this account");
+            db.execute("DELETE FROM device_name WHERE device=?", [device.as_str()])
+                .await?;
+            db.execute("DELETE FROM pairing WHERE issuer=?", [device])
+                .await?;
         }
         Request::Present { .. } | Request::WatchPresence { .. } => bail!("Presence is ephemeral"),
-        Request::SignIn { .. } | Request::PairDevice { .. } | Request::CancelPairing { .. } => {
+        Request::PairDevice { .. } | Request::CancelPairing { .. } => {
             bail!("Unexpected sign-in")
         }
     }
     Ok(json!(true))
 }
 pub async fn handle(db: &mut Connection, credential: &str, request: Request) -> Result<Value> {
-    // A disconnected or timed-out HTTP request can drop this future at any
+    // A disconnected or timed-out request can drop this future at any
     // await. Turso rolls back an unfinished transaction on the next access.
     let tx = db
         .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
@@ -722,23 +723,18 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn an_interrupted_sign_in_rolls_back_before_the_next_request() -> Result<()> {
+    async fn interrupted_enrollment_rolls_back_before_the_next_request() -> Result<()> {
         let storage = turso::Builder::new_local(":memory:").build().await?;
         let mut db = storage.connect()?;
         init(&db).await?;
-        let request = Request::SignIn {
-            ticket: login_ticket(&db, "owner").await?,
-            device: "phone".into(),
-        };
         {
             let tx = db
                 .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
                 .await?;
-            run(&tx, "", request.clone()).await?;
-            // Simulate cancellation after the one-time ticket was consumed.
+            enroll_local(&tx, "owner", "Interrupted").await?;
         }
-        let signed_in = handle(&mut db, "", request).await?;
-        let token = signed_in["token"].as_str().unwrap();
+        let (secret, _) = enroll_local(&db, "owner", "Host").await?;
+        let token = secret.as_str();
         let devices = handle(&mut db, token, Request::Devices).await?;
         assert_eq!(devices.as_array().unwrap().len(), 1);
         Ok(())

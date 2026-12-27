@@ -216,11 +216,9 @@ pub(super) fn call(
     });
     let (status, body) = rx
         .recv_timeout(deadline + Duration::from_secs(1))
-        .context("Iroh worker did not reply")
-        .and_then(|r| r)
-        .map_err(|e| ureq::Error::Io(std::io::Error::other(e)))?;
+        .context("Iroh worker did not reply")??;
     if status != 200 {
-        return Err(ureq::Error::StatusCode(status).into());
+        return Err(super::Refused(status).into());
     }
     Ok(body)
 }

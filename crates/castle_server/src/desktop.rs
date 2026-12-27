@@ -273,23 +273,13 @@ fn prepare(root: &Path) -> Result<File> {
 }
 
 async fn enroll(db: &mut Connection, address: &str) -> Result<Client> {
-    let ticket = store::login_ticket(db, "owner").await?;
-    let session = store::handle(
-        db,
-        "",
-        Rpc::SignIn {
-            ticket,
-            device: "Host computer".into(),
-        },
-    )
-    .await?;
-    Client::new(
-        address,
-        session["token"]
-            .as_str()
-            .context("Missing local sign-in")?
-            .into(),
-    )
+    let label = if cfg!(target_os = "macos") {
+        "Mac"
+    } else {
+        "Host computer"
+    };
+    let (secret, _) = store::enroll_local(db, "owner", label).await?;
+    Client::new(address, secret)
 }
 
 async fn run(

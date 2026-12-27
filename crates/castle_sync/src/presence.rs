@@ -38,6 +38,9 @@ pub struct NoteCaret {
 pub struct LivePeer {
     pub id: String,
     pub label: String,
+    /// Hardware type for a named device. Older hosts only send a label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
     pub view: LiveView,
 }
 

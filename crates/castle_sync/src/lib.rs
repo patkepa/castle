@@ -349,11 +349,13 @@ mod tests {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
-    SignIn {
-        ticket: String,
-        device: String,
-    },
     StartPairing,
+    StartProjectPairing {
+        project: String,
+    },
+    PairingProject {
+        id: String,
+    },
     CheckPairing {
         id: String,
     },
@@ -453,6 +455,9 @@ pub enum Request {
         ticket: String,
     },
     Devices,
+    RenameDevice {
+        name: String,
+    },
     Revoke {
         device: String,
     },
@@ -502,82 +507,51 @@ pub fn validate_change(change: &Change) -> anyhow::Result<()> {
     Ok(())
 }
 
-enum Transport {
-    Http(ureq::Agent),
-    Iroh(iroh::EndpointId),
-}
-
 pub struct Client {
     endpoint: String,
     credential: String,
-    transport: Transport,
+    peer: iroh::EndpointId,
+}
+
+#[derive(Debug)]
+struct Refused(u16);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self.0 {
+            401 => "Pair this device again",
+            403 => "Project access denied",
+            410 => "Pairing expired",
+            _ => "The host declined the request",
+        })
+    }
+}
+impl std::error::Error for Refused {}
+
+pub fn response_status(error: &anyhow::Error) -> Option<u16> {
+    error.downcast_ref::<Refused>().map(|e| e.0)
 }
 pub fn is_unauthorized(error: &anyhow::Error) -> bool {
-    matches!(
-        error.downcast_ref::<ureq::Error>(),
-        Some(ureq::Error::StatusCode(401))
-    )
+    response_status(error) == Some(401)
 }
-/// An editor can lose write access while retaining permission to pull.
 pub fn is_forbidden(error: &anyhow::Error) -> bool {
-    matches!(
-        error.downcast_ref::<ureq::Error>(),
-        Some(ureq::Error::StatusCode(403))
-    )
+    response_status(error) == Some(403)
 }
-/// The server understood the request and refuses it.
 pub fn is_rejected(error: &anyhow::Error) -> bool {
-    matches!(
-        error.downcast_ref::<ureq::Error>(),
-        Some(ureq::Error::StatusCode(400))
-    )
+    response_status(error) == Some(400)
 }
+
 impl Client {
     pub fn new(endpoint: &str, credential: String) -> anyhow::Result<Self> {
-        if endpoint.starts_with("iroh://") {
-            return Ok(Self {
-                endpoint: endpoint.into(),
-                credential,
-                transport: Transport::Iroh(peer::parse(endpoint)?),
-            });
-        }
-        let url = url::Url::parse(endpoint)?;
-        anyhow::ensure!(
-            url.username().is_empty()
-                && url.password().is_none()
-                && url.query().is_none()
-                && url.fragment().is_none()
-                && (url.scheme() == "https"
-                    || (url.scheme() == "http"
-                        && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))),
-            "Choose an HTTPS server or a local test server"
-        );
-        let mut agent = ureq::Agent::config_builder();
-        // Device builds for a private HTTPS development server may pin its own CA.
-        // Scope that trust to the configured endpoint.
-        if option_env!("CASTLE_LOCAL_TLS_ENDPOINT") == Some(url.as_str().trim_end_matches('/'))
-            && let Some(pem) = option_env!("CASTLE_LOCAL_TLS_CA_PEM")
-        {
-            let cert = ureq::tls::Certificate::from_pem(pem.as_bytes())?;
-            agent = agent.tls_config(
-                ureq::tls::TlsConfig::builder()
-                    .root_certs([cert].into())
-                    .build(),
-            );
-        }
         Ok(Self {
-            endpoint: url.as_str().trim_end_matches('/').to_owned(),
+            endpoint: endpoint.into(),
             credential,
-            transport: Transport::Http(
-                agent
-                    .max_redirects(0)
-                    .timeout_resolve(Some(std::time::Duration::from_secs(8)))
-                    .timeout_connect(Some(std::time::Duration::from_secs(10)))
-                    .timeout_global(Some(std::time::Duration::from_secs(60)))
-                    .build()
-                    .into(),
-            ),
+            peer: peer::parse(endpoint)?,
         })
+    }
+
+    pub fn valid_endpoint(endpoint: &str) -> bool {
+        peer::parse(endpoint).is_ok()
     }
     pub fn network_change() {
         peer::network_change();
@@ -588,52 +562,29 @@ impl Client {
     pub fn call<T: serde::de::DeserializeOwned>(&self, request: &Request) -> anyhow::Result<T> {
         let (timeout, limit) = match request {
             Request::StartPairing
+            | Request::StartProjectPairing { .. }
+            | Request::PairingProject { .. }
             | Request::PairDevice { .. }
             | Request::CheckPairing { .. }
             | Request::ApprovePairing { .. }
             | Request::CancelPairing { .. } => (15, 4096),
+            Request::Devices | Request::Projects | Request::RenameDevice { .. } => {
+                (12, 4 * 1024 * 1024)
+            }
             Request::Present { .. } | Request::WatchPresence { .. } => (12, 2 * 1024 * 1024),
             _ => (60, 256 * 1024 * 1024),
         };
         let data = serde_json::to_vec(request)?;
-        let agent = match &self.transport {
-            Transport::Iroh(id) => {
-                let body = peer::call(
-                    *id,
-                    &self.credential,
-                    data,
-                    std::time::Duration::from_secs(timeout),
-                    limit,
-                )?;
-                return Ok(serde_json::from_slice(&body)?);
-            }
-            Transport::Http(agent) => agent,
-        };
-        let mut req = agent
-            .post(format!("{}/v1/sync", self.endpoint))
-            .header("content-type", "application/json");
-        if !self.credential.is_empty() {
-            req = req.header("authorization", format!("Bearer {}", self.credential));
-        }
-        if timeout < 60 {
-            req = req
-                .config()
-                .timeout_global(Some(std::time::Duration::from_secs(12)))
-                .build();
-        }
-        let mut response = req.send(data)?;
-        anyhow::ensure!(response.status().is_success(), "Unexpected server response");
-        Ok(serde_json::from_reader(
-            response
-                .body_mut()
-                .with_config()
-                .limit(limit as u64)
-                .reader(),
-        )?)
+        let body = peer::call(
+            self.peer,
+            &self.credential,
+            data,
+            std::time::Duration::from_secs(timeout),
+            limit,
+        )?;
+        Ok(serde_json::from_slice(&body)?)
     }
-}
 
-impl Client {
     /// Retrieve the device credential for exactly this server.
     pub fn saved(endpoint: &str) -> anyhow::Result<Self> {
         let client = Self::new(endpoint, String::new())?;
@@ -643,17 +594,6 @@ impl Client {
     pub fn save_device(&self) -> anyhow::Result<()> {
         anyhow::ensure!(valid_id(&self.credential, 64), "Invalid device credential");
         credentials::save(self.endpoint(), &self.credential)
-    }
-    pub fn sign_in(endpoint: &str, ticket: String, device: String) -> anyhow::Result<Self> {
-        #[derive(Deserialize)]
-        struct Session {
-            token: String,
-        }
-        let mut client = Self::new(endpoint, String::new())?;
-        let session: Session = client.call(&Request::SignIn { ticket, device })?;
-        client.credential = session.token;
-        client.save_device()?;
-        Ok(client)
     }
 }
 
@@ -672,12 +612,29 @@ pub struct HistoryPage {
     pub more: bool,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct DeviceInfo {
     pub id: String,
     pub label: String,
     #[serde(default)]
     pub current: bool,
+    /// Absent on hosts that predate device presence.
+    #[serde(default)]
+    pub online: Option<bool>,
+    #[serde(default)]
+    pub kind: Option<String>,
+}
+
+impl DeviceInfo {
+    pub fn peer_id(&self, project: &str) -> String {
+        project_peer_id(project, &self.id)
+    }
+}
+
+/// Correlate a paired device with a cursor without exposing device IDs
+/// to other project members.
+pub fn project_peer_id(project: &str, device: &str) -> String {
+    digest(format!("{project}/{device}").as_bytes())[..16].into()
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -11,8 +11,9 @@ fn now() -> Result<i64> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64)
 }
 
-pub async fn start(db: &Connection, issuer: &str) -> Result<Value> {
+pub async fn start(db: &Connection, issuer: &str, project: Option<&str>) -> Result<Value> {
     let now = now()?;
+    let expires = now + PAIRING_SECONDS as i64;
     let mut random = [0; 16];
     getrandom::fill(&mut random)?;
     let id = &digest(&random)[..32];
@@ -22,11 +23,41 @@ pub async fn start(db: &Connection, issuer: &str) -> Result<Value> {
     )
     .await?;
     db.execute(
+        "DELETE FROM pairing_project WHERE expires<=? OR (device IS NULL AND id NOT IN (SELECT id FROM pairing))",
+        [now],
+    ).await?;
+    db.execute(
         "INSERT INTO pairing(id,issuer,expires) VALUES(?,?,?)",
-        params![id, issuer, now + PAIRING_SECONDS as i64],
+        params![id, issuer, expires],
     )
     .await?;
+    if let Some(project) = project {
+        db.execute(
+            "INSERT INTO pairing_project(id,project,expires) VALUES(?,?,?)",
+            params![id, project, expires],
+        )
+        .await?;
+    }
     Ok(json!(id))
+}
+
+/// An already paired device can scan a live code without re-enrolling.
+/// After approval, only the newly enrolled device can retry this lookup.
+pub async fn project(db: &Connection, device: &str, account: &str, id: &str) -> Result<Value> {
+    ensure!(valid_id(id, 32), GONE);
+    let row = db
+        .query(
+            "SELECT t.project FROM pairing_project t
+         JOIN member m ON m.project=t.project AND m.account=?
+         LEFT JOIN pairing p ON p.id=t.id
+         LEFT JOIN device issuer ON issuer.id=p.issuer
+         WHERE t.id=? AND t.expires>? AND (t.device=? OR issuer.account=m.account)",
+            params![account, id, now()?, device],
+        )
+        .await?
+        .next()
+        .await?;
+    Ok(json!(row.map(|row| row.get::<String>(0)).transpose()?))
 }
 
 pub async fn claim(db: &Connection, secret: &str, id: &str, device: &str) -> Result<Value> {
@@ -36,7 +67,7 @@ pub async fn claim(db: &Connection, secret: &str, id: &str, device: &str) -> Res
         "Invalid device"
     );
     // Approval may have committed between polls, even if its response was lost.
-    if known_device(db, secret).await? {
+    if device_id(db, secret).await?.is_some() {
         return Ok(json!(PairingStatus::Paired));
     }
     let hash = digest(secret.as_bytes());
@@ -102,14 +133,22 @@ pub async fn approve(
         .next()
         .await?
         .context(GONE)?;
+    let device = token(db).await?;
     db.execute(
         "INSERT INTO device VALUES(?,?,?,?)",
         params![
-            token(db).await?,
+            device.as_str(),
             account,
             row.get::<String>(0)?,
             row.get::<String>(1)?
         ],
+    )
+    .await?;
+    // Give the device time to fetch the project even if approval came in
+    // just before expiry. The scan itself expires with the pairing row.
+    db.execute(
+        "UPDATE pairing_project SET device=?,expires=? WHERE id=?",
+        params![device, now()? + PAIRING_SECONDS as i64, id],
     )
     .await?;
     db.execute("DELETE FROM pairing WHERE id=?", [id]).await?;
@@ -121,16 +160,8 @@ mod tests {
     use super::*;
 
     async fn sign_in(db: &mut Connection, account: &str) -> Result<Value> {
-        let ticket = login_ticket(db, account).await?;
-        handle(
-            db,
-            "",
-            Request::SignIn {
-                ticket,
-                device: "Computer".into(),
-            },
-        )
-        .await
+        let (secret, id) = enroll_local(db, account, "Computer").await?;
+        Ok(json!({"token":secret,"device":id,"account":account}))
     }
 
     async fn begin(db: &mut Connection, issuer: &str) -> Result<String> {
@@ -146,6 +177,66 @@ mod tests {
             id: id.into(),
             device: "iPhone".into(),
         }
+    }
+
+    #[tokio::test]
+    async fn pairing_target_is_private_and_bound_to_the_live_code_and_new_device() -> Result<()> {
+        let storage = turso::Builder::new_local(":memory:").build().await?;
+        let mut db = storage.connect()?;
+        init(&db).await?;
+        let (host, _) = enroll_local(&db, "owner", "Mac").await?;
+        let (tablet, _) = enroll_local(&db, "owner", "iPad").await?;
+        let (guest, _) = enroll_local(&db, "guest", "Computer").await?;
+        let project = "a".repeat(32);
+        handle(
+            &mut db,
+            &host,
+            Request::Create {
+                project: project.clone(),
+                name: "Library".into(),
+            },
+        )
+        .await?;
+        let start = Request::StartProjectPairing {
+            project: project.clone(),
+        };
+        assert!(handle(&mut db, &guest, start.clone()).await.is_err());
+        db.execute(
+            "INSERT INTO member VALUES(?,'guest','viewer')",
+            [project.as_str()],
+        )
+        .await?;
+        let id = handle(&mut db, &host, start.clone()).await?;
+        let request = Request::PairingProject {
+            id: id.as_str().unwrap().into(),
+        };
+        assert_eq!(handle(&mut db, &guest, request.clone()).await?, Value::Null);
+        assert_eq!(handle(&mut db, &tablet, request.clone()).await?, project);
+        let next = handle(&mut db, &host, start).await?;
+        assert_eq!(handle(&mut db, &tablet, request).await?, Value::Null);
+        let id = next.as_str().unwrap();
+        let phone = "1".repeat(64);
+        let claimed = handle(&mut db, &phone, claim_phone(id)).await?;
+        let request = Request::PairingProject { id: id.into() };
+        assert!(handle(&mut db, &phone, request.clone()).await.is_err());
+        handle(
+            &mut db,
+            &host,
+            Request::ApprovePairing {
+                id: id.into(),
+                code: claimed["code"].as_str().unwrap().into(),
+            },
+        )
+        .await?;
+        assert_eq!(handle(&mut db, &phone, request.clone()).await?, project);
+        assert_eq!(
+            handle(&mut db, &tablet, request.clone()).await?,
+            Value::Null
+        );
+        db.execute("UPDATE pairing_project SET expires=0", ())
+            .await?;
+        assert_eq!(handle(&mut db, &phone, request).await?, Value::Null);
+        Ok(())
     }
 
     #[tokio::test]

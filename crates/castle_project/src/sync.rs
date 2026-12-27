@@ -20,6 +20,10 @@ impl Project {
     }
 
     pub fn enable_sync(&mut self, endpoint: &str) -> Result<()> {
+        ensure!(
+            Client::valid_endpoint(endpoint),
+            "Pair with an Iroh host first"
+        );
         if let Some(existing) = self.sync_endpoint()? {
             ensure!(
                 existing == endpoint,
@@ -846,10 +850,16 @@ impl Library {
                 .next()
                 .await?
                 .context("Missing sync state")?;
+            let endpoint = row.get::<String>(0)?;
+            // Keep a legacy replica and its outbox readable offline. Never
+            // send either to a different host without the owner's choice.
+            if !Client::valid_endpoint(&endpoint) {
+                return Ok(None);
+            }
             Ok(Some(Transfer {
                 uploaded: p.uploaded.clone(),
                 database: p.database.clone(),
-                endpoint: row.get(0)?,
+                endpoint,
                 project: row.get(1)?,
                 cursor: row.get(2)?,
             }))
@@ -1076,8 +1086,10 @@ impl CloudPoller {
                         Ok((page, client))
                     },
                 )?);
-                library.upload_requested = false;
             }
+            // The durable outbox is untouched if a legacy address has no
+            // transfer. Consume the wake so the owner can still go idle.
+            library.upload_requested = false;
         }
         Ok(SyncUpdate::Unchanged)
     }
@@ -1090,7 +1102,12 @@ pub(super) async fn fetch_chunk(db: &Connection, hash: &str) -> Result<Vec<u8>> 
         .next()
         .await?
         .context("Missing attachment bytes")?;
-    let client = Client::saved(&config.get::<String>(0)?)?;
+    let endpoint = config.get::<String>(0)?;
+    ensure!(
+        Client::valid_endpoint(&endpoint),
+        "An attachment is missing on this device. Recover it from a complete copy or host backup."
+    );
+    let client = Client::saved(&endpoint)?;
     download_chunk(db, &client, &config.get::<String>(1)?, hash).await
 }
 async fn download_chunk(
@@ -1117,7 +1134,7 @@ async fn download_chunk(
 }
 impl Project {
     pub fn keep_offline(&self, path: &str) -> Result<()> {
-        let endpoint = self.sync_endpoint()?.context("Enable cloud sync first")?;
+        let endpoint = self.sync_endpoint()?.context("Enable sync first")?;
         self.keep_offline_with(&Client::saved(&endpoint)?, path)
     }
     pub fn keep_offline_with(&self, client: &Client, path: &str) -> Result<()> {
@@ -1177,7 +1194,7 @@ impl Library {
     /// include. Preserve their manifests and all available edits even offline.
     pub fn export_pending(&self, destination: &Path) -> Result<usize> {
         let p = &self.project;
-        ensure!(p.sync_enabled, "Choose a cloud project");
+        ensure!(p.sync_enabled, "Choose a synced project");
         destination_parent(destination)?;
         let dir = tempfile::tempdir()?;
         let root = dir.path();

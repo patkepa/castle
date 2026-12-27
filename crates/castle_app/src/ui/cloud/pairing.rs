@@ -16,8 +16,17 @@ pub(super) struct Pairing {
     remaining: u64,
 }
 
+pub(super) struct ScannedCode {
+    pub id: String,
+    pub newly_paired: bool,
+}
+
 enum Peer {
-    Host(CloudClient, Arc<RenderImage>),
+    Host {
+        client: CloudClient,
+        qr: Arc<RenderImage>,
+        project: Option<String>,
+    },
     Device(PairingDevice),
 }
 
@@ -25,6 +34,7 @@ impl Peer {
     fn start(
         scanned: Option<PairingLink>,
         endpoint: Option<String>,
+        library: Option<LibraryClient>,
         device: &str,
     ) -> Result<Option<(PairingLink, Arc<Self>)>> {
         let (link, peer) = if let Some(link) = scanned {
@@ -33,25 +43,42 @@ impl Peer {
             };
             (link, Self::Device(candidate))
         } else {
-            let client =
-                CloudClient::saved(&endpoint.ok_or_else(|| anyhow::anyhow!("Sign in first."))?)?;
-            let link = client.start_pairing()?;
+            let client = CloudClient::saved(
+                &endpoint.ok_or_else(|| anyhow::anyhow!("Pair this device first."))?,
+            )?;
+            // The first QR can appear before the UI's next sync status poll.
+            // Ask the project owner after enable_cloud has finished.
+            let project = library
+                .map(|library| library.cloud_status())
+                .transpose()?
+                .and_then(|status| {
+                    let status = SyncStatus::from_response(&status);
+                    status.project_at(client.endpoint()).map(str::to_owned)
+                });
+            let link = client.start_pairing_for(project.clone())?;
             let qr = qr_image(&link)?;
-            (link, Self::Host(client, qr))
+            (
+                link,
+                Self::Host {
+                    client,
+                    qr,
+                    project,
+                },
+            )
         };
         Ok(Some((link, Arc::new(peer))))
     }
 
     fn poll(&self, id: String) -> Result<PairingStatus> {
         match self {
-            Self::Host(client, _) => client.call(&Request::CheckPairing { id }),
+            Self::Host { client, .. } => client.call(&Request::CheckPairing { id }),
             Self::Device(device) => device.poll(),
         }
     }
 
     fn cancel(&self, id: String) -> Result<bool> {
         match self {
-            Self::Host(client, _) => client.call(&Request::CancelPairing { id }),
+            Self::Host { client, .. } => client.call(&Request::CancelPairing { id }),
             Self::Device(device) => device.cancel(id),
         }
     }
@@ -85,12 +112,13 @@ fn qr_image(link: &PairingLink) -> Result<Arc<RenderImage>> {
 }
 
 fn failure(error: &anyhow::Error) -> String {
-    match error.downcast_ref::<ureq::Error>() {
-        Some(ureq::Error::StatusCode(410)) => "This code expired, was cancelled or was already scanned. Show a new code on the computer.".into(),
-        Some(ureq::Error::StatusCode(400 | 404)) => "Update Castle Server to use pairing, or sign in with a ticket.".into(),
-        Some(ureq::Error::StatusCode(401)) => "Sign in again on the computer to pair a device.".into(),
-        Some(_) => "Can't reach Castle Server. Check that the server is running and both devices are online.".into(),
-        None => format!("{error:#}"),
+    match castle_runtime::cloud_response_status(error) {
+        Some(410) => {
+            "This code is no longer available. Show a new code on the other device.".into()
+        }
+        Some(400 | 404) => "Update Castle on the other device and try again.".into(),
+        Some(401) => "Pair this device again to continue.".into(),
+        _ => format!("Couldn’t pair. {error:#}"),
     }
 }
 
@@ -108,19 +136,6 @@ pub(super) fn server_label(endpoint: &str) -> String {
     endpoint.to_owned()
 }
 
-fn connection_hint(endpoint: &str) -> &'static str {
-    if endpoint.starts_with("iroh://") {
-        "Iroh tries a direct connection and can use an encrypted relay. Keep Castle Server running on your computer."
-    } else if url::Url::parse(endpoint)
-        .ok()
-        .is_some_and(|url| url.host_str().is_some_and(|name| name.ends_with(".ts.net")))
-    {
-        "Connect both devices to the same Tailscale network."
-    } else {
-        "Castle will use HTTPS to connect to this server."
-    }
-}
-
 impl CloudPanel {
     pub(in crate::ui) fn pairing_busy(&self) -> bool {
         self.busy || self.pairing.as_ref().is_some_and(|p| p.peer.is_some())
@@ -130,9 +145,6 @@ impl CloudPanel {
 impl CastleApp {
     pub(in crate::ui) fn review_pairing(&mut self, link: PairingLink, cx: &mut Context<Self>) {
         let mut panel = CloudPanel::new(cx);
-        panel
-            .endpoint
-            .update(cx, |field, cx| field.set_text(link.endpoint(), cx));
         panel.pairing = Some(Pairing {
             link,
             peer: None,
@@ -163,6 +175,7 @@ impl CastleApp {
         }
         let scanned = panel.pairing.as_ref().map(|p| p.link.clone());
         let endpoint = panel.loaded_from.clone();
+        let library = self.client.clone();
         let bg = cx.background_executor().clone();
         panel.busy = true;
         panel.message = "Preparing pairing…".into();
@@ -170,17 +183,13 @@ impl CastleApp {
         panel.job = Some(cx.spawn(async move |this, cx| {
             let start = Instant::now();
             let result = bg
-                .spawn(async move { Peer::start(scanned, endpoint, device) })
+                .spawn(async move { Peer::start(scanned, endpoint, library, device) })
                 .await;
             let (link, peer) = match result {
                 Ok(Some(pair)) => pair,
                 Ok(None) => {
                     let _ = this.update(cx, |app, cx| {
-                        if let Some(panel) = &mut app.cloud {
-                            panel.busy = false;
-                            panel.pairing = None;
-                            app.cloud_connect(cx);
-                        }
+                        app.paired(cx);
                     });
                     return;
                 }
@@ -224,14 +233,13 @@ impl CastleApp {
                     cx.notify();
                     match result {
                         Ok(PairingStatus::Paired) => {
-                            panel.pairing = None;
-                            app.cloud_connect(cx);
+                            app.paired(cx);
                             return false;
                         }
                         Err(ref e)
                             if matches!(
-                                e.downcast_ref::<ureq::Error>(),
-                                Some(ureq::Error::StatusCode(400..=499)) | None
+                                castle_runtime::cloud_response_status(e),
+                                Some(400..=499)
                             ) =>
                         {
                             panel.message = failure(e);
@@ -260,6 +268,73 @@ impl CastleApp {
         }));
     }
 
+    fn paired(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = &mut self.cloud else { return };
+        let Some(pair) = panel.pairing.take() else {
+            return;
+        };
+        let endpoint = pair.link.endpoint();
+        let scan = ScannedCode {
+            id: pair.link.id().into(),
+            newly_paired: matches!(pair.peer.as_deref(), Some(Peer::Device(_))),
+        };
+        if scan.newly_paired && self.project_cloud.status.endpoint.as_deref() == Some(endpoint) {
+            self.project_cloud.live = None;
+            self.project_cloud.peers.clear();
+            if let Some(client) = &self.client {
+                let _ = client.reconnect_cloud();
+            }
+        }
+        panel.busy = false;
+        panel.return_to_project = self.library_state.snapshot().is_some();
+        panel.message = "Paired. Finding the shared project…".into();
+        self.watch_account(endpoint.into(), Some(scan), cx);
+    }
+
+    /// Only the device which scanned the code follows the project. A normal
+    /// roster refresh, reconnect or approval on the host never switches it.
+    pub(super) fn open_after_pairing(
+        &mut self,
+        target: Option<String>,
+        newly_paired: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let can_leave = self.may_close(cx);
+        let Some(panel) = self.cloud.as_mut() else {
+            return;
+        };
+        let Some(endpoint) = panel.loaded_from.as_deref() else {
+            return;
+        };
+        let project = match (target, panel.projects.as_slice()) {
+            (Some(id), projects) => projects.iter().find(|p| p.id == id),
+            // Older hosts do not associate a project with an approval. A
+            // rescan without a target could also be a stale or canceled code.
+            (None, [only]) if newly_paired => Some(only),
+            _ => None,
+        };
+        let Some(project) = project else {
+            panel.message = if panel.projects.is_empty() {
+                "Paired. On your computer, open a project and turn on sync to share it here.".into()
+            } else {
+                "Paired. Choose a synced project to open on this device.".into()
+            };
+            return;
+        };
+        if self.project_cloud.status.project_at(endpoint) == Some(&project.id) {
+            self.refresh_replica_title(cx);
+            self.hide_library_chooser(cx);
+        } else if !can_leave {
+            panel.message = format!(
+                "Paired. Save your changes, then open “{}” in Sync & devices.",
+                panel.project_title(project)
+            );
+        } else {
+            let id = project.id.clone();
+            self.cloud_open(id, cx);
+        }
+    }
+
     fn approve_pairing(&mut self, cx: &mut Context<Self>) {
         let Some(panel) = &mut self.cloud else { return };
         let Some(pair) = &panel.pairing else { return };
@@ -269,7 +344,7 @@ impl CastleApp {
         let PairingStatus::Confirm { code, .. } = &pair.status else {
             return;
         };
-        if panel.busy || !matches!(&*peer, Peer::Host(..)) {
+        if panel.busy || !matches!(&*peer, Peer::Host { .. }) {
             return;
         }
         let request = Request::ApprovePairing {
@@ -283,7 +358,7 @@ impl CastleApp {
         panel.job = Some(cx.spawn(async move |this, cx| {
             let result = bg
                 .spawn(async move {
-                    let Peer::Host(client, _) = &*peer else {
+                    let Peer::Host { client, .. } = &*peer else {
                         unreachable!()
                     };
                     client.call::<bool>(&request)
@@ -294,12 +369,15 @@ impl CastleApp {
                     panel.busy = false;
                     panel.pairing = None;
                     panel.message = match result {
-                        Ok(true) => "Device paired. Open a project on the new device.".into(),
+                        Ok(true) => "Device paired.".into(),
                         _ => {
-                            "Couldn't confirm approval. Check Manage devices before pairing again."
+                            "Couldn’t confirm approval. Check the device list before pairing again."
                                 .into()
                         }
                     };
+                    if let Some(endpoint) = panel.loaded_from.clone() {
+                        app.cloud_connect(endpoint, cx);
+                    }
                     cx.notify();
                 }
             });
@@ -335,36 +413,46 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let peer = pair.peer.as_deref();
-        let host = matches!(peer, Some(Peer::Host(..)));
+        let host = matches!(peer, Some(Peer::Host { .. }));
         let title = match peer {
-            None => "Connect to Castle Server?",
-            Some(Peer::Host(..)) => "Pair a device",
-            Some(Peer::Device(_)) => "Approve on your computer",
+            None => "Pair this device?",
+            Some(Peer::Host { .. }) => "Pair device",
+            Some(Peer::Device(_)) => "Confirm on the other device",
+        };
+        let host_id = || {
+            div()
+                .text_color(rgb(TEXT_SECONDARY))
+                .text_sm()
+                .child(server_label(pair.link.endpoint()))
         };
         let mut view = div()
             .flex()
             .flex_col()
             .gap_3()
-            .child(div().text_2xl().font_weight(FontWeight::BOLD).child(title))
-            .child(
-                div()
-                    .text_color(rgb(ACCENT_HOVER))
-                    .text_sm()
-                    .child(server_label(pair.link.endpoint())),
-            );
+            .child(div().text_2xl().font_weight(FontWeight::BOLD).child(title));
         match (peer, &pair.status) {
             (None, _) => {
                 view = view
-                    .child("Check that the server matches your computer. Pairing gives this device access to your entire Castle account.")
-                    .child(connection_hint(pair.link.endpoint()))
-                    .child(Button::new("cloud-request-pairing").primary().label("Request pairing")
+                    .child("Check that this Iroh ID matches the other screen. Pairing gives this device access to all projects on the account.")
+                    .child(host_id())
+                    .child(Button::new("cloud-request-pairing").primary().label("Continue")
                         .disabled(panel.busy).on_click(cx.listener(|app, _, _, cx| app.begin_pairing(cx))));
             }
-            (Some(Peer::Host(_, qr)), PairingStatus::Waiting) => {
+            (Some(Peer::Host { qr, project, .. }), PairingStatus::Waiting) => {
                 view = view
                     .child("Scan with Camera on your iPhone or iPad, then open Castle.")
-                    .child(gpui::img(qr.clone()).size(px(264.)).flex_none())
-                    .child("Keep this screen open. Only approve a device when both codes match.");
+                    .child(gpui::img(qr.clone()).size(px(264.)).flex_none());
+                if let Some(project) = panel
+                    .projects
+                    .iter()
+                    .find(|p| Some(&p.id) == project.as_ref())
+                {
+                    view = view.child(format!(
+                        "“{}” will open on the other device after approval.",
+                        panel.project_title(project)
+                    ));
+                }
+                view = view.child(host_id());
             }
             (_, PairingStatus::Confirm { code, device }) => {
                 view = view.child(
@@ -378,7 +466,7 @@ impl CastleApp {
                         .child(Button::new("cloud-approve").primary().label("Codes match · Approve")
                             .disabled(panel.busy).on_click(cx.listener(|app, _, _, cx| app.approve_pairing(cx))));
                 } else {
-                    view = view.child("Compare this code with the one on the computer. If they match, approve there. Keep Castle open.");
+                    view = view.child("Confirm these digits on the device that showed the QR code. Keep Castle open.");
                 }
             }
             _ => view = view.child("Requesting a code…"),

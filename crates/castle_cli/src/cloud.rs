@@ -9,7 +9,6 @@ use std::io::Read;
 enum Command {
     Connect {
         endpoint: String,
-        ticket: Option<String>,
     },
     Open {
         endpoint: String,
@@ -62,13 +61,7 @@ pub(super) fn run() -> Result<()> {
     std::io::stdin().take(16385).read_to_end(&mut input)?;
     ensure!(input.len() <= 16384, "Cloud request too large");
     let result = match serde_json::from_slice::<Command>(&input)? {
-        Command::Connect { endpoint, ticket } => {
-            let client = match ticket.filter(|s| !s.is_empty()) {
-                Some(t) => CloudClient::sign_in(&endpoint, t, "Castle Desktop".into())?,
-                None => CloudClient::saved(&endpoint)?,
-            };
-            json!(client.projects()?)
-        }
+        Command::Connect { endpoint } => json!(CloudClient::saved(&endpoint)?.projects()?),
         Command::Open { endpoint, project } => {
             let client = CloudClient::saved(&endpoint)?;
             ensure!(

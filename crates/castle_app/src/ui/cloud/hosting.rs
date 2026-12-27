@@ -5,77 +5,55 @@ use gpui::Div;
 
 impl CastleApp {
     fn project_to_host(&self) -> Option<String> {
-        if self.client.is_none() || self.project_cloud.status.endpoint.is_some() {
+        if self.client.is_none() || self.project_cloud.label().is_some() {
             return None;
         }
         let project = &self.library_state.snapshot()?.project_path;
         Some(project.file_stem()?.to_string_lossy().into_owned())
     }
 
-    pub(super) fn hosting_controls(
-        &self,
-        panel: &CloudPanel,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
+    pub(super) fn hosting_controls(&self, panel: &CloudPanel, cx: &mut Context<Self>) -> Div {
+        let mut view = div().flex().flex_col().gap_3();
         let status = self.launcher.host.status();
-        let mut view = div().flex().flex_col().gap_2();
-        let can_stop = matches!(status, HostStatus::Running(_) | HostStatus::Failed(_));
-        match &status {
-            HostStatus::Busy => return Some(view.child("Updating hosting…")),
-            HostStatus::Stopped if panel.loaded_from.is_some() => return None,
-            HostStatus::Stopped => {
-                view = view.child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Host on this computer"),
-                );
-            }
-            HostStatus::Running(_) => {
-                view = view.child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(ACCENT_HOVER))
-                        .child("Hosting on this computer"),
-                );
-            }
-            HostStatus::Failed(reason) => {
-                view = view.child(format!("Hosting unavailable. {reason}"))
-            }
+        if matches!(status, HostStatus::Busy) {
+            return view.child("Starting sync…");
+        }
+        if let HostStatus::Failed(reason) = &status {
+            view = view.child(format!("Hosting unavailable. {reason}"));
         }
         if panel.loaded_from.is_none() {
             let (label, detail) = if panel.resume_host {
-                ("Resume hosting", "Reconnect your paired devices to this workspace. They can keep their existing sign-ins.".into())
+                (
+                    "Resume sync",
+                    "Restart this host to reconnect your paired devices.".to_owned(),
+                )
             } else if let Some(name) = self.project_to_host() {
                 (
-                    "Host this project and pair",
+                    "Pair device",
                     format!(
-                        "Sync “{name}” with your devices over Iroh. Scan the QR code and approve each device here."
+                        "Sync “{name}” over Iroh. Scan the code with your iPad or iPhone, then approve it here."
                     ),
-                )
-            } else if matches!(status, HostStatus::Running(_)) {
-                (
-                    "Open hosted projects and pair",
-                    "Pair a device with this computer’s hosted account.".into(),
                 )
             } else {
                 (
-                    "Start hosting and pair",
-                    "Pair a device over Iroh, then enable sync for the projects you want to share."
-                        .into(),
+                    "Pair device",
+                    "Scan the code with your iPad or iPhone, then choose which projects to sync."
+                        .to_owned(),
                 )
             };
             view = view.child(detail).child(
                 Button::new("cloud-host")
+                    .debug_selector(|| "cloud-host".into())
                     .primary()
                     .label(label)
                     .disabled(panel.busy)
                     .on_click(cx.listener(|app, _, _, cx| app.start_hosting(cx))),
             );
         }
-        view = view.child(div().text_sm().text_color(rgb(TEXT_SECONDARY)).child(
-            "Keep Castle open and this computer awake. Hosting resumes when Castle launches. Iroh can use encrypted relays."
+        view = view.child(div().text_sm().text_color(rgb(MUTED)).child(
+            "Keep this computer awake and Castle open. Changes save locally while offline.",
         ));
-        if can_stop {
+        if matches!(status, HostStatus::Running(_) | HostStatus::Failed(_)) {
             view = view.child(
                 Button::new("cloud-stop-host")
                     .label("Stop hosting")
@@ -83,22 +61,34 @@ impl CastleApp {
                     .on_click(cx.listener(|app, _, _, cx| app.stop_hosting(cx))),
             );
         }
-        Some(view)
+        view
+    }
+
+    pub(super) fn reconnect_local_host(&mut self, resume: bool, cx: &mut Context<Self>) {
+        let Some(panel) = &mut self.cloud else { return };
+        if panel.pairing_busy() {
+            return;
+        }
+        let back = panel.return_to_project;
+        *panel = CloudPanel::new(cx);
+        panel.return_to_project = back;
+        panel.resume_host = resume;
+        self.start_hosting(cx);
     }
 
     fn start_hosting(&mut self, cx: &mut Context<Self>) {
         // Capture the exact project named by the button, even if a different
         // library is opened while the server is starting.
-        let publish = self.project_to_host().is_some();
+        let publish =
+            self.project_to_host().is_some() && self.cloud.as_ref().is_some_and(|p| !p.resume_host);
         let current = self.client.clone();
         let host = self.launcher.host.clone();
         let Some(panel) = &mut self.cloud else { return };
         if panel.pairing_busy() || panel.loaded_from.is_some() {
             return;
         }
-        panel.ticket.update(cx, |field, cx| field.clear(cx));
         panel.busy = true;
-        panel.message = "Starting Castle Server…".into();
+        panel.message = "Starting sync…".into();
         let bg = cx.background_executor().clone();
         panel.job = Some(cx.spawn(async move |this, cx| {
             let result = bg
@@ -121,16 +111,16 @@ impl CastleApp {
                 panel.busy = false;
                 match result {
                     Ok((endpoint, projects)) => {
-                        panel
-                            .endpoint
-                            .update(cx, |field, cx| field.set_text(endpoint.clone(), cx));
-                        panel.loaded_from = Some(endpoint);
                         panel.projects = projects;
-                        panel.code.update(cx, |field, cx| field.clear(cx));
-                        if panel.resume_host {
-                            panel.resume_host = false;
-                            panel.message = "Hosting resumed.".into();
-                        } else {
+                        let resume = panel.resume_host;
+                        panel.resume_host = false;
+                        panel.message.clear();
+                        if app.project_cloud.status.endpoint.as_ref() == Some(&endpoint) {
+                            app.project_cloud.live = None;
+                            app.project_cloud.peers.clear();
+                        }
+                        app.cloud_connect(endpoint, cx);
+                        if !resume {
                             app.begin_pairing(cx);
                         }
                     }
@@ -150,14 +140,16 @@ impl CastleApp {
         }
         let local = panel.loaded_from.as_deref().is_some_and(|id| host.owns(id));
         panel.busy = true;
-        panel.message = "Stopping Castle Server…".into();
+        panel.message = "Stopping sync…".into();
         let bg = cx.background_executor().clone();
         panel.job = Some(cx.spawn(async move |this, cx| {
             let result = bg.spawn(async move { host.stop() }).await;
             let _ = this.update(cx, |app, cx| {
                 let Some(panel) = &mut app.cloud else { return };
                 if local {
+                    let back = panel.return_to_project;
                     *panel = CloudPanel::new(cx);
+                    panel.return_to_project = back;
                     panel.resume_host = true;
                 }
                 panel.busy = false;
@@ -179,7 +171,7 @@ mod tests {
     use gpui_kit::test::TestWindowExt;
 
     #[gpui::test]
-    fn host_failure_leaves_manual_connection_available_and_clears_ticket(
+    fn host_failure_keeps_pairing_available_without_a_second_transport(
         cx: &mut gpui::TestAppContext,
     ) {
         cx.update(crate::theme::init_kit);
@@ -198,10 +190,6 @@ mod tests {
                     cx,
                 );
                 app.show_cloud(cx);
-                let panel = app.cloud.as_ref().unwrap();
-                panel
-                    .ticket
-                    .update(cx, |field, cx| field.set_text("unrelated", cx));
                 app
             });
             handle = Some(app.clone());
@@ -214,21 +202,14 @@ mod tests {
         });
         cx.run_until_parked();
         let app = handle.unwrap();
-        app.update(cx, |app, cx| {
+        app.update(cx, |app, _| {
             let panel = app.cloud.as_ref().unwrap();
             assert!(!panel.busy && !panel.message.is_empty());
-            assert!(panel.ticket.read(cx).text().is_empty());
+            assert!(panel.monitor.is_none());
             assert!(panel.pairing.is_none() && panel.loaded_from.is_none());
         });
-        cx.update(|window, cx| {
-            window.render_frame(cx);
-            window.click("cloud-local", cx);
-        });
-        cx.run_until_parked();
-        app.update(cx, |app, cx| {
-            let panel = app.cloud.as_ref().unwrap();
-            assert_eq!(panel.endpoint.read(cx).text(), "http://127.0.0.1:8941");
-        });
+        assert!(cx.debug_bounds("cloud-host").is_some());
+        assert!(cx.debug_bounds("cloud-connect").is_none());
         assert_eq!(
             std::fs::read_to_string(temp.path().join("server")).unwrap(),
             "occupied"

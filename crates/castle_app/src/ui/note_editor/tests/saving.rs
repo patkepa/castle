@@ -696,6 +696,7 @@ fn live_carets_stay_in_their_note_and_do_not_move_the_local_selection(cx: &mut T
             .map(|id| LivePeer {
                 id: id.into(),
                 label: "iPad".into(),
+                device: None,
                 view: LiveView::Note {
                     id: id.into(),
                     caret: Some(NoteCaret {

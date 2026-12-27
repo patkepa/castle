@@ -35,49 +35,23 @@ async fn local_server(db: &Path, lookup: &MemoryLookup) -> Result<Endpoint> {
     Ok(server)
 }
 
-async fn desktop(
-    db: Rc<Mutex<Connection>>,
-    id: iroh::EndpointId,
-    changes: Changes,
-) -> Result<Client> {
-    let mut store = db.lock().await;
+async fn desktop(db: Rc<Mutex<Connection>>, id: iroh::EndpointId) -> Result<Client> {
+    let store = db.lock().await;
     store::init(&store).await?;
-    let ticket = store::login_ticket(&store, "owner").await?;
-    let account = store::handle(
-        &mut store,
-        "",
-        Rpc::SignIn {
-            ticket,
-            device: "Computer".into(),
-        },
-    )
-    .await?;
-    drop(store);
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let host = Client::new(
-        &format!("http://{}", listener.local_addr()?),
-        account["token"].as_str().unwrap().into(),
-    )?;
-    tokio::task::spawn_local(async move {
-        while let Ok((socket, _)) = listener.accept().await {
-            let (db, changes) = (db.clone(), changes.clone());
-            tokio::task::spawn_local(async move {
-                let _ = http1::Builder::new()
-                    .serve_connection(
-                        TokioIo::new(socket),
-                        service_fn(move |request| {
-                            route(db.clone(), changes.clone(), Access::Http(Some(id)), request)
-                        }),
-                    )
-                    .await;
-            });
-        }
-    });
-    Ok(host)
+    let (secret, _) = store::enroll_local(&store, "owner", "Computer").await?;
+    Client::new(&format!("iroh://{id}"), secret)
 }
 
 fn enroll(host: &Client, id: iroh::EndpointId) -> Result<Client> {
-    let qr = host.start_pairing()?.url();
+    let target = "a".repeat(32);
+    for project in ["b".repeat(32), target.clone()] {
+        host.call::<bool>(&Rpc::Create {
+            project,
+            name: "Library".into(),
+        })?;
+    }
+    let qr = host.start_pairing_for(Some(target.clone()))?.url();
+    assert!(!qr.contains(&target));
     let link = PairingLink::parse(&qr).unwrap();
     assert_eq!(link.endpoint(), format!("iroh://{id}"));
     // Use a disposable token instead of writing to the user's keychain.
@@ -88,6 +62,9 @@ fn enroll(host: &Client, id: iroh::EndpointId) -> Result<Client> {
     };
     let status: PairingStatus = phone.call(&claim)?;
     assert!(castle_sync::is_unauthorized(&phone.projects().unwrap_err()));
+    assert!(castle_sync::is_unauthorized(
+        &phone.pairing_project(link.id()).unwrap_err()
+    ));
     let review: PairingStatus = host.call(&Rpc::CheckPairing {
         id: link.id().into(),
     })?;
@@ -100,6 +77,14 @@ fn enroll(host: &Client, id: iroh::EndpointId) -> Result<Client> {
         code
     })?);
     assert_eq!(phone.call::<PairingStatus>(&claim)?, PairingStatus::Paired);
+    assert_eq!(phone.pairing_project(link.id())?, Some(target.clone()));
+    assert_eq!(phone.pairing_project(link.id())?, Some(target));
+    let rescan = host.start_pairing_for(Some("b".repeat(32)))?;
+    assert_eq!(phone.pairing_project(rescan.id())?, Some("b".repeat(32)));
+    host.call::<bool>(&Rpc::CancelPairing {
+        id: rescan.id().into(),
+    })?;
+    assert_eq!(phone.pairing_project(rescan.id())?, None);
     Ok(phone)
 }
 
@@ -126,15 +111,11 @@ async fn pair_from_loopback_sync_over_iroh_reconnect_and_revoke() -> Result<()> 
             let storage = Builder::new_local(":memory:").build().await?;
             let db = Rc::new(Mutex::new(storage.connect()?));
             let changes = Changes::default();
-            let host = desktop(db.clone(), id, changes.clone()).await?;
+            let host = desktop(db.clone(), id).await?;
             tokio::task::spawn_local(serve(server.clone(), db.clone(), changes.clone()));
             let (host, phone) = tokio::task::spawn_blocking(move || -> Result<_> {
                 let phone = enroll(&host, id)?;
-                phone.call::<serde_json::Value>(&Rpc::Create {
-                    project: "a".repeat(32),
-                    name: "Shared".into(),
-                })?;
-                assert_eq!(host.projects()?[0].name, "Shared");
+                assert_eq!(phone.projects()?.len(), 2);
                 Ok((host, phone))
             })
             .await??;
@@ -155,7 +136,7 @@ async fn pair_from_loopback_sync_over_iroh_reconnect_and_revoke() -> Result<()> 
             tokio::task::spawn_local(serve(restarted.clone(), db, changes));
             Client::network_change();
             tokio::task::spawn_blocking(move || -> Result<()> {
-                assert_eq!(phone.projects()?[0].name, "Shared");
+                assert_eq!(phone.projects()?[0].name, "Library");
                 let change = castle_sync::Change {
                     operation: "b".repeat(32),
                     identity: "c".repeat(32),
@@ -247,6 +228,17 @@ fn live_pair(host: Arc<Client>, ipad: Arc<Client>) -> Result<()> {
     assert_eq!(preview.peers.len(), 1);
     assert_eq!(preview.peers[0].view, drawing);
     assert_eq!(preview.peers[0].label, "iPhone");
+    let devices: Vec<DeviceInfo> = host.call(&Rpc::Devices)?;
+    let phone = devices.iter().find(|d| d.label == "iPhone").unwrap();
+    assert_eq!(phone.online, Some(true));
+    assert_eq!(phone.peer_id(&project), preview.peers[0].id);
+    ipad.call::<bool>(&Rpc::RenameDevice { name: "Sam".into() })?;
+    ipad.call::<bool>(&present("1", Some(drawing.clone())))?;
+    let renamed: PresencePage = host.call(&watch(None))?;
+    assert_ne!(renamed.version, preview.version);
+    assert_eq!(renamed.peers[0].id, preview.peers[0].id);
+    assert_eq!(renamed.peers[0].label, "Sam");
+    assert_eq!(renamed.peers[0].device.as_deref(), Some("iPhone"));
     assert!(ipad.call::<PresencePage>(&watch(None))?.peers.is_empty());
     let note = LiveView::Note {
         id: "notes/mobile".into(),
@@ -280,8 +272,13 @@ fn live_pair(host: Arc<Client>, ipad: Arc<Client>) -> Result<()> {
     fs::write(root.join("notes/a.md"), "Before\n")?;
     Project::import(&root, &desktop)?;
     let mut origin = Project::open(&desktop)?;
-    origin.publish(&host, "Whiteboard")?;
-    Project::download(&ipad, &origin.project_id()?, &tablet)?;
+    origin.publish(&host, "Library")?;
+    let code = host.start_pairing_for(Some(origin.project_id()?))?;
+    let selected = ipad
+        .pairing_project(code.id())?
+        .context("Missing paired project")?;
+    assert_eq!(selected, origin.project_id()?);
+    Project::download(&ipad, &selected, &tablet)?;
     drop(origin);
     let mut libraries = [Library::open(&desktop)?, Library::open(&tablet)?];
     let (wake, events) = mpsc::channel();
@@ -306,13 +303,22 @@ fn live_pair(host: Arc<Client>, ipad: Arc<Client>) -> Result<()> {
     }
     let board = serde_json::json!({"nodes":[],"edges":[],"castleDrawings":[first]}).to_string();
     for (writer, path, source) in [
+        (0, "canvas/fresh.canvas", r#"{"nodes":[],"edges":[]}"#),
         (1, "canvas/test.canvas", board.as_str()),
         (0, "notes/a.md", "Live\n"),
     ] {
         let reader = 1 - writer;
         let file = libraries[reader].root().join(path);
-        fs::write(libraries[writer].root().join(path), source)?;
-        libraries[writer].commit_live_edit()?;
+        let destination = libraries[writer].root().join(path);
+        let creating = !destination.exists();
+        fs::write(destination, source)?;
+        let expected = if creating {
+            libraries[writer].commit_created_file(path)?;
+            SyncUpdate::Rebuilt
+        } else {
+            libraries[writer].commit_live_edit()?;
+            SyncUpdate::ReplacedFile(path.into())
+        };
         pollers[writer].tick(&mut libraries[writer])?;
         // No reconnect or periodic fallback. Only worker notifications.
         loop {
@@ -323,7 +329,7 @@ fn live_pair(host: Arc<Client>, ipad: Arc<Client>) -> Result<()> {
                 "{:?}",
                 pollers[device].error
             );
-            if device == reader && update == SyncUpdate::ReplacedFile(path.into()) {
+            if device == reader && update == expected {
                 break;
             }
         }

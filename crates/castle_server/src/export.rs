@@ -1,23 +1,19 @@
 use super::*;
-use castle_sync::{Content, Request as CloudRequest, Revision, digest};
+use castle_sync::{Content, digest};
 use std::io::Write;
 use turso::params;
 
 /// Materialize a consistent server snapshot under a private temporary directory.
-pub async fn project(
-    db: &mut Connection,
-    credential: &str,
-    id: &str,
-) -> Result<tempfile::NamedTempFile> {
-    let snapshot = store::handle(
-        db,
-        credential,
-        CloudRequest::Snapshot {
-            project: id.to_owned(),
-        },
-    )
-    .await?;
-    let revisions: Vec<Revision> = serde_json::from_value(snapshot)?;
+pub async fn project(db: &mut Connection, id: &str) -> Result<tempfile::NamedTempFile> {
+    ensure!(
+        db.query("SELECT 1 FROM project WHERE id=?", [id])
+            .await?
+            .next()
+            .await?
+            .is_some(),
+        "Unknown project"
+    );
+    let revisions = store::snapshot(db, id).await?;
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("source");
     std::fs::create_dir(&root)?;
