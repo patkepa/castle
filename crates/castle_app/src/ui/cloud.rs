@@ -1,3 +1,5 @@
+#[cfg(not(target_os = "ios"))]
+mod hosting;
 mod management;
 mod pairing;
 #[cfg(not(target_os = "ios"))]
@@ -83,6 +85,8 @@ pub(super) struct CloudPanel {
     code: Entity<TextInput>,
     screen: Screen,
     pairing: Option<pairing::Pairing>,
+    #[cfg(not(target_os = "ios"))]
+    resume_host: bool,
     confirm: Option<(String, castle_runtime::CloudRequest)>,
     job: Option<Task<()>>,
     projects: Vec<CloudProjectInfo>,
@@ -120,6 +124,8 @@ impl CloudPanel {
             }),
             screen: Screen::Projects,
             pairing: None,
+            #[cfg(not(target_os = "ios"))]
+            resume_host: false,
             confirm: None,
             job: None,
             projects: Vec::new(),
@@ -148,6 +154,10 @@ impl CastleApp {
                 .font_weight(FontWeight::BOLD)
                 .child("Cloud projects"),
         );
+        #[cfg(not(target_os = "ios"))]
+        if let Some(controls) = self.hosting_controls(panel, cx) {
+            view = view.child(controls);
+        }
         if panel.loaded_from.is_some() {
             view = view
                 .child(
@@ -167,16 +177,20 @@ impl CastleApp {
                         })),
                 );
         } else {
-            view = view.child("To pair an iPhone or iPad, choose Pair a device on your signed-in computer and scan the QR code with Camera.");
+            #[cfg(target_os = "ios")]
+            {
+                view = view.child("To pair an iPhone or iPad, choose Pair a device on your signed-in computer and scan the QR code with Camera.");
+            }
             #[cfg(not(target_os = "ios"))]
             {
                 view = view
-                    .child(Button::new("cloud-local").label("Use this computer").disabled(panel.busy)
+                    .child(div().mt_2().font_weight(FontWeight::SEMIBOLD).child("Connect to an existing server"))
+                    .child(Button::new("cloud-local").label("Use local CLI server").disabled(panel.busy)
                         .on_click(cx.listener(|app, _, _, cx| {
                             let Some(panel) = &mut app.cloud else { return };
                             panel.ticket.update(cx, |input,cx| input.clear(cx));
                             panel.endpoint.update(cx, |input,cx| input.set_text("http://127.0.0.1:8941",cx));
-                            panel.message = "For QR pairing, start Castle Server with --iroh. Enter a ticket the first time you connect.".into();
+                            panel.message = "Enter a ticket from your local Castle Server the first time you connect.".into();
                             cx.notify();
                         })))
                     .child(self.tailscale_button(panel, cx));
@@ -595,6 +609,25 @@ impl CastleApp {
         self.trash = None;
         self.cloud = Some(panel);
         self.library_chooser_visible = true;
+        #[cfg(not(target_os = "ios"))]
+        if self
+            .project_cloud
+            .status
+            .endpoint
+            .as_deref()
+            .is_some_and(|id| self.launcher.host.owns(id))
+            && !matches!(
+                self.launcher.host.status(),
+                castle_server::HostStatus::Running(_)
+            )
+        {
+            if let Some(panel) = &mut self.cloud {
+                panel.resume_host = true;
+            }
+        } else if self.project_cloud.status.endpoint.is_some() {
+            self.cloud_connect(cx);
+        }
+        #[cfg(target_os = "ios")]
         if self.project_cloud.status.endpoint.is_some() {
             self.cloud_connect(cx);
         }

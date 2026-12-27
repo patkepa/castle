@@ -611,6 +611,10 @@ impl Client {
         let secret = credentials::load(client.endpoint())?;
         Self::new(client.endpoint(), secret)
     }
+    pub fn save_device(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(valid_id(&self.credential, 64), "Invalid device credential");
+        credentials::save(self.endpoint(), &self.credential)
+    }
     pub fn sign_in(endpoint: &str, ticket: String, device: String) -> anyhow::Result<Self> {
         #[derive(Deserialize)]
         struct Session {
@@ -618,8 +622,8 @@ impl Client {
         }
         let mut client = Self::new(endpoint, String::new())?;
         let session: Session = client.call(&Request::SignIn { ticket, device })?;
-        credentials::save(client.endpoint(), &session.token)?;
         client.credential = session.token;
+        client.save_device()?;
         Ok(client)
     }
 }

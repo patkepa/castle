@@ -12,7 +12,9 @@ use iroh::{
     endpoint::{Connection, presets},
 };
 use tokio::{
+    io::{AsyncRead, AsyncWrite, DuplexStream},
     runtime::Runtime,
+    sync::mpsc,
     sync::{Mutex, OnceCell},
 };
 
@@ -71,6 +73,23 @@ static RUNTIME: OnceLock<Runtime> = OnceLock::new();
 static ENDPOINT: OnceCell<Endpoint> = OnceCell::const_new();
 static CONNECTION: Mutex<Option<Connection>> = Mutex::const_new(None);
 
+// A desktop hosting its own Iroh ID can talk to the same authenticated
+// service offline. No loopback port or relay is needed for local traffic.
+static LOCAL: std::sync::Mutex<Option<(EndpointId, mpsc::Sender<DuplexStream>)>> =
+    std::sync::Mutex::new(None);
+
+impl super::Client {
+    pub fn register_host(id: EndpointId, sender: mpsc::Sender<DuplexStream>) -> Result<()> {
+        let mut slot = LOCAL.lock().unwrap();
+        ensure!(
+            slot.as_ref().is_none_or(|(_, tx)| tx.is_closed()),
+            "Castle is already hosting"
+        );
+        *slot = Some((id, sender));
+        Ok(())
+    }
+}
+
 fn runtime() -> Result<&'static Runtime> {
     if let Some(rt) = RUNTIME.get() {
         return Ok(rt);
@@ -124,14 +143,12 @@ async fn connect(id: EndpointId) -> Result<Connection> {
 }
 
 async fn exchange(
-    conn: &Connection,
+    stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
     credential: String,
     data: Vec<u8>,
     limit: usize,
 ) -> Result<(u16, Bytes)> {
-    let (send, recv) = conn.open_bi().await?;
-    let stream = TokioIo::new(tokio::io::join(recv, send));
-    let (mut client, driver) = hyper::client::conn::http1::handshake(stream).await?;
+    let (mut client, driver) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
     tokio::spawn(async move {
         let _ = driver.await;
     });
@@ -167,9 +184,23 @@ pub(super) fn call(
     runtime()?.spawn(async move {
         let mut used = None;
         let result = tokio::time::timeout(deadline, async {
+            let local = LOCAL
+                .lock()
+                .unwrap()
+                .as_ref()
+                .filter(|(host, _)| *host == id)
+                .map(|(_, sender)| sender.clone());
+            if let Some(local) = local {
+                let (client, server) = tokio::io::duplex(64 * 1024);
+                local
+                    .try_send(server)
+                    .map_err(|_| anyhow::anyhow!("Castle hosting is stopped or busy"))?;
+                return exchange(client, credential, data, limit).await;
+            }
             let conn = connect(id).await?;
             used = Some(conn.stable_id());
-            exchange(&conn, credential, data, limit).await
+            let (send, recv) = conn.open_bi().await?;
+            exchange(tokio::io::join(recv, send), credential, data, limit).await
         })
         .await
         .context("Iroh request timed out")

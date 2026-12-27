@@ -1,6 +1,6 @@
 //! A QR code identifies an expiring request. Only the signed-in device that
 //! created it can grant access. No keychain material crosses the URL handler.
-use super::{Client, Request, credentials, valid_id};
+use super::{Client, Request, valid_id};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use url::{Host, Url};
@@ -88,6 +88,29 @@ pub enum PairingStatus {
 }
 
 impl Client {
+    /// Reuse a working sign-in. Only replace missing or revoked sessions.
+    pub fn existing(endpoint: &str) -> Result<Option<Self>> {
+        match Self::saved(endpoint) {
+            Ok(existing) => match existing.projects() {
+                Ok(_) => return Ok(Some(existing)),
+                Err(e) if super::is_unauthorized(&e) => {}
+                Err(e) => return Err(e),
+            },
+            // Only errSecItemNotFound means the Apple keychain has no entry.
+            // A locked keychain or a missing entitlement must stop enrollment.
+            #[cfg(target_vendor = "apple")]
+            Err(e)
+                if !e
+                    .downcast_ref::<security_framework::base::Error>()
+                    .is_some_and(|s| s.code() == -25300) =>
+            {
+                return Err(e.context("Unlock this device and check Castle's Keychain access"));
+            }
+            Err(_) => {}
+        }
+        Ok(None)
+    }
+
     pub fn start_pairing(&self) -> Result<PairingLink> {
         #[derive(Deserialize)]
         struct Started {
@@ -124,23 +147,8 @@ impl PairingDevice {
     pub fn begin(link: &PairingLink, device: String) -> Result<Option<Self>> {
         // An external link must not silently switch a working account,
         // especially if this endpoint has locally queued edits.
-        match Client::saved(link.endpoint()) {
-            Ok(existing) => match existing.projects() {
-                Ok(_) => return Ok(None),
-                Err(e) if super::is_unauthorized(&e) => {}
-                Err(e) => return Err(e),
-            },
-            // Only errSecItemNotFound means the Apple keychain has no entry.
-            // A locked keychain or a missing entitlement must stop enrollment.
-            #[cfg(target_vendor = "apple")]
-            Err(e)
-                if !e
-                    .downcast_ref::<security_framework::base::Error>()
-                    .is_some_and(|s| s.code() == -25300) =>
-            {
-                return Err(e.context("Unlock this device and check Castle's Keychain access"));
-            }
-            Err(_) => {}
+        if Client::existing(link.endpoint())?.is_some() {
+            return Ok(None);
         }
         let mut bytes = [0; 32];
         getrandom::fill(&mut bytes)?;
@@ -161,7 +169,8 @@ impl PairingDevice {
     pub fn poll(&self) -> Result<PairingStatus> {
         let status = self.client.call(&self.request)?;
         if status == PairingStatus::Paired {
-            credentials::save(self.client.endpoint(), &self.client.credential)
+            self.client
+                .save_device()
                 .context("Could not save this device's credential")?;
         }
         Ok(status)

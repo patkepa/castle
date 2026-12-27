@@ -5,7 +5,7 @@ use iroh::{Endpoint, SecretKey, endpoint::presets};
 use std::{io::Write, path::Path, sync::Arc};
 use tokio::sync::Semaphore;
 
-fn identity(database: &Path) -> Result<SecretKey> {
+pub(super) fn identity(database: &Path) -> Result<SecretKey> {
     let mut name = database.as_os_str().to_owned();
     name.push(".iroh-key");
     let path = PathBuf::from(name);
@@ -75,18 +75,23 @@ pub async fn serve(endpoint: Endpoint, db: Rc<Mutex<Connection>>, changes: Chang
                 let (db, changes) = (db.clone(), changes.clone());
                 tokio::task::spawn_local(async move {
                     let _permit = permit;
-                    let stream = TokioIo::new(tokio::io::join(recv, send));
-                    let http = http1::Builder::new().keep_alive(false).serve_connection(
-                        stream,
-                        service_fn(move |request| {
-                            route(db.clone(), changes.clone(), Access::Peer, request)
-                        }),
-                    );
-                    let _ = tokio::time::timeout(Duration::from_secs(90), http).await;
+                    serve_stream(tokio::io::join(recv, send), db, changes).await;
                 });
             }
         });
     }
+}
+
+pub(super) async fn serve_stream(
+    stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static,
+    db: Rc<Mutex<Connection>>,
+    changes: Changes,
+) {
+    let http = http1::Builder::new().keep_alive(false).serve_connection(
+        TokioIo::new(stream),
+        service_fn(move |request| route(db.clone(), changes.clone(), Access::Peer, request)),
+    );
+    let _ = tokio::time::timeout(Duration::from_secs(90), http).await;
 }
 
 #[cfg(test)]

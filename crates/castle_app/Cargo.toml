@@ -39,6 +39,7 @@ url = "2.5.8"
 unicode-segmentation.workspace = true
 
 [target.'cfg(not(target_os = "ios"))'.dependencies]
+castle-server = { path = "../castle_server" }
 alacritty_terminal = { version = "0.26.0", default-features = false }
 
 [target.'cfg(target_vendor = "apple")'.dependencies]

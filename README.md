@@ -57,7 +57,7 @@ castle project export Atlas.castle restored-library
 
 Choose a new destination for each command. Import and export are data-transfer operations. Castle opens and edits `.castle` files only. A closed project or a successful **Save a copy** can be moved by itself. Use the application's copy action while editing. Castle allows one active owner per project and uses a private temporary directory for existing file-based editors. Search indexes and machine-local preferences can be rebuilt or recreated on another machine.
 
-[Pair an iPhone or iPad by QR code](docs/cloud-sync.md#pair-an-iphone-or-ipad-with-iroh) for sync away from home with Iroh, or [use Tailscale Serve](docs/cloud-sync.md#use-tailscale-serve).
+Open **Cloud projects → Host this project and pair** to [pair an iPhone or iPad by QR code](docs/cloud-sync.md#pair-an-iphone-or-ipad-with-iroh) for sync away from home with Iroh, or [use Tailscale Serve](docs/cloud-sync.md#use-tailscale-serve).
 
 ## License
 

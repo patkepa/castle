@@ -17,6 +17,28 @@ Back up the server database before upgrading. The new server serves only the syn
 
 ## Pair an iPhone or iPad with Iroh
 
+### Host from the desktop app
+
+1. Open a local project on your computer. Choose **Cloud projects → Host this project and pair**. Check the project name above the button. Castle starts the server, signs this computer into its own hosted account, enables sync for that project and displays a QR code. There is no separate install, terminal command or ticket to copy.
+2. Scan with Camera on your iPhone or iPad. Open Castle, compare the Iroh server ID on both screens and tap **Request pairing**.
+3. If both screens show the same six digits, choose **Codes match · Approve** on the computer. Open the project on your new device. Allow the initial upload and download to finish. For another device choose **Pair a device** to get a fresh code.
+
+Without an open project, use **Start hosting and pair**. You can enable sync later for each local project. If the current project already syncs with a different server, its connection stays unchanged. Pairing from an existing server session grants access to that account. Choose **Connect to another server** to switch to the desktop host controls.
+
+Keep Castle running and the computer awake for remote access. Hosting resumes on the next Castle launch. **Stop hosting** stops the server and disables automatic startup while keeping the database, identity and device list. **Resume hosting** brings an existing hosted project back online. Cancelling a QR request leaves hosting enabled. To remove an individual device, use **Manage devices**.
+
+The desktop server uses Iroh and an in-process connection. It opens no HTTP port or administrative socket. Its data is separate from any command-line server. The packaged Mac app stores it in `~/Library/Application Support/Castle/Server`. Development builds on Mac use the adjacent `Development Server` folder. An explicit desktop data root uses its `server` subfolder. Quit Castle before backing up the whole folder, including the database, journal and private identity. Keep the backup private. Restore it as a unit with Castle closed. A second Castle instance cannot host the same directory.
+
+### Pairing and account access
+
+The QR holds a server address and a random, five-minute request ID. Opening a link displays a review first. Only the first scanner to request pairing can reserve it. Only the original signed-in device can approve that reservation. If the code differs, cancel it and start again. A new code supersedes the old one. The new device generates its own credential, which Castle saves to Keychain on Apple devices after approval.
+
+**Pairing grants full account access**, including the ability to pair more devices. Use a project invitation for someone else. If approval was interrupted or a device is lost, check **Manage devices** and revoke the unwanted entry. Revocation stops future access and leaves downloaded files on that device.
+
+### Run a separate server instead
+
+Use this option for an always-on machine that should keep syncing when the desktop app quits. If you already have a command-line workspace, use its existing database and account.
+
 Update Castle on the computer and mobile devices together with Castle Server. Run the server on a computer that can stay awake and online. Build from the repository root and keep the database on durable local storage.
 
 ```sh
@@ -32,14 +54,10 @@ Leave this running. On Unix, open another terminal in the same repository and is
 target/release/castle-server --database "$HOME/castle-cloud/workspace.db" login-ticket alice
 ```
 
-1. On the computer, choose **Cloud projects → Use this computer**. Enter the ticket and choose **Connect**. The app uses `http://127.0.0.1:8941` locally. On subsequent connections leave the ticket blank.
+1. On the computer, choose **Cloud projects → Use local CLI server**. Enter the ticket and choose **Connect**. The app uses `http://127.0.0.1:8941` locally. On subsequent connections leave the ticket blank.
 2. Open the project you want to share with your devices and choose **Enable sync for this project** if needed. Let the first upload finish.
 3. Choose **Pair a device**. Scan the QR code with Camera on the phone or iPad and open Castle. Compare the full Iroh server ID on both screens, then tap **Request pairing**.
 4. Only if the six digits match on both screens, choose **Codes match · Approve** on the computer. Keep both apps open until the project list appears. Open the project on the new device. Generate a fresh QR code for each additional device.
-
-The QR holds a server address and a random, five-minute request ID. Opening a link displays a review first. Only the first scanner to request pairing can reserve it. Only the original signed-in device can approve that reservation. If the code differs, cancel it and start again. A new code supersedes the old one. The new device generates its own credential, which Castle saves to Keychain on Apple devices after approval.
-
-**Pairing grants full account access**, including the ability to pair more devices. Use a project invitation for someone else. If approval was interrupted or a device is lost, check **Manage devices** and revoke the unwanted entry. Revocation stops future access and leaves downloaded files on that device.
 
 ### What keeps sync working away from home
 
@@ -48,7 +66,7 @@ The QR holds a server address and a random, five-minute request ID. Opening a li
 - Keep the server running under a process supervisor for unattended use. A sleeping host cannot accept sync. iOS can [suspend the app in the background](https://developer.apple.com/documentation/uikit/preparing-your-ui-to-run-in-the-background). Castle saves edits locally, retries failed transfers and requests a fresh sync on foregrounding or a usable network change. It can resume from the last acknowledged revision even if the old connection is gone. **Sync now** requests an immediate retry.
 - A fresh connection by server ID depends on discovery and a reachable relay. The [public Iroh relays](https://docs.iroh.computer/add-a-relay) are rate limited and intended for development. For regular use, provision managed or self-hosted relays. Supply a comma-separated list such as `--iroh-relays https://relay1.example.org,https://relay2.example.org` after `serve --iroh`. To set home relays on clients as well, set `CASTLE_IROH_RELAYS` to that list **when building** the app and server. The server flag overrides its build default. This changes relay selection and still uses n0 discovery.
 - **Back up the identity separately.** The server creates `workspace.db.iroh-key` beside the database. Keep it private (mode 600 on Unix). The database backup command excludes it. Restore the key alongside the restored database under the matching name, for example `backup.db.iroh-key`. Run only one server with that identity. Losing the key changes the server ID and requires fresh pairing.
-- Existing projects retain their saved endpoint. For a computer already using an HTTPS address, pairing from that session shares the HTTPS address. To issue an Iroh QR from that host, choose **Connect to another server → Use this computer** and sign in locally to the same database and account. Before opening a new replica on mobile, sync or export pending edits from the old one. Castle keeps replicas and credentials separate by endpoint.
+- Existing projects retain their saved endpoint. For a computer already using an HTTPS address, pairing from that session shares the HTTPS address. To issue an Iroh QR from that host, choose **Connect to another server → Use local CLI server** and sign in locally to the same database and account. Before opening a new replica on mobile, sync or export pending edits from the old one. Castle keeps replicas and credentials separate by endpoint.
 
 ### Check the handoff on real devices
 

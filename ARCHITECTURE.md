@@ -96,7 +96,12 @@ the median of the next 50 redraws for each view.
 rules. On opt-in, the project owner journals edits and outgoing operations in
 the same database transaction. A device advances its cursor when it applies a
 server page. `crates/castle_server` authorizes operations, orders revisions,
-stores chunks and provides authenticated exports. It runs as a headless service.
+stores chunks and provides authenticated exports in the standalone service.
+The desktop app also links the server library. On opt-in, a dedicated worker
+owns a private database and Iroh endpoint across window and project changes.
+Local requests to that endpoint use an in-process stream with the same device
+authorization as remote requests. Only a private control channel can enroll the
+host. iOS builds include the client only.
 See [hosting and recovery](docs/cloud-sync.md) for upgrade instructions.
 
 The project owner reconciles all ready changes, including deferred revisions,

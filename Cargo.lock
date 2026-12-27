@@ -1475,6 +1475,7 @@ dependencies = [
  "async-channel",
  "castle-3d",
  "castle-runtime",
+ "castle-server",
  "cc",
  "chrono",
  "futures-channel",
