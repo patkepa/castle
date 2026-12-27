@@ -12,7 +12,6 @@ use std::{
 use tokio::sync::{Semaphore, broadcast};
 
 const TTL: Duration = Duration::from_secs(10);
-const MAX_PEERS: usize = 32;
 
 struct Device {
     account_device: String,
@@ -88,7 +87,7 @@ impl Default for Presence {
     fn default() -> Self {
         Self {
             state: RefCell::default(),
-            streams: Arc::new(Semaphore::new(2 * MAX_PEERS)),
+            streams: Arc::new(Semaphore::new(2 * PresencePage::MAX_PEERS)),
             access_version: Cell::new(0),
             connected: RefCell::default(),
             changed: broadcast::channel(128).0,
@@ -198,7 +197,10 @@ impl Presence {
                     return Ok(());
                 }
             } else {
-                ensure!(room.entries.len() < MAX_PEERS, "Presence busy");
+                ensure!(
+                    room.entries.len() < PresencePage::MAX_PEERS,
+                    "Presence busy"
+                );
             }
             room.entries.insert(
                 device.id.clone(),
@@ -299,7 +301,7 @@ pub(super) async fn upgrade(
     hub: Rc<Presence>,
     credential: String,
     request: castle_sync::Request,
-    upgrade: hyper::upgrade::OnUpgrade,
+    (protocol, upgrade): (presence_stream::Protocol, hyper::upgrade::OnUpgrade),
 ) -> Result<Response<HttpBody>> {
     use castle_sync::Request as Rpc;
     let (project, session) = match request {
@@ -333,34 +335,36 @@ pub(super) async fn upgrade(
             Ok(())
         };
         if let Some(session) = session {
-            let _ = presence_stream::receive(stream, presence_stream::VIEW_LIMIT, async |view| {
-                refresh(&mut device).await?;
-                hub.update(&device, &project, &session, view)?;
-                hub.seen(device.account_device.clone());
-                Ok(true)
-            })
-            .await;
+            let _ = protocol
+                .receive_views(stream, async |view| {
+                    refresh(&mut device).await?;
+                    hub.update(&device, &project, &session, view)?;
+                    hub.seen(device.account_device.clone());
+                    Ok(true)
+                })
+                .await;
             // Withdraw on close without removing a replacement connection.
             let _ = hub.update(&device, &project, &session, None);
         } else {
             let mut events = None;
-            let _ = presence_stream::send(stream, async || {
-                if let Some(events) = &mut events {
-                    wait_for_peer(events, &project, &device.id).await;
-                }
-                refresh(&mut device).await?;
-                hub.expire(Instant::now());
-                // Every change while waiting for credit is in this snapshot.
-                events = Some(hub.changed.subscribe());
-                Ok(Some(hub.page(&project, &device)))
-            })
-            .await;
+            let _ = protocol
+                .send_pages(stream, async || {
+                    if let Some(events) = &mut events {
+                        wait_for_peer(events, &project, &device.id).await;
+                    }
+                    refresh(&mut device).await?;
+                    hub.expire(Instant::now());
+                    // Every change while waiting for credit is in this snapshot.
+                    events = Some(hub.changed.subscribe());
+                    Ok(Some(hub.page(&project, &device)))
+                })
+                .await;
         }
     });
     Ok(Response::builder()
         .status(StatusCode::SWITCHING_PROTOCOLS)
         .header("connection", "upgrade")
-        .header("upgrade", presence_stream::PROTOCOL)
+        .header("upgrade", protocol.name())
         .body(full(Bytes::new()))?)
 }
 
@@ -457,13 +461,19 @@ mod tests {
             cursor: Some((4., 7.)),
             ink,
         };
-        show(2, "c", Some(canvas(vec![json!({"id":"preview"})]))).await?;
+        let preview = |id: &str| {
+            serde_json::from_value(json!({
+                "version":1,"id":id,"kind":"pen","width":2,"color":"#55bbff","points":"4,7"
+            }))
+            .unwrap()
+        };
+        show(2, "c", Some(canvas(vec![preview("preview")]))).await?;
         assert_eq!(
             peers(0, project.clone()).await?["peers"][0]["view"],
             serde_json::to_value(canvas(Vec::new()))?
         );
         assert!(
-            show(0, "b", Some(canvas(vec![json!({"id":"x".repeat(32768)})])))
+            show(0, "b", Some(canvas(vec![preview(&"x".repeat(32768))])))
                 .await
                 .is_err()
         );

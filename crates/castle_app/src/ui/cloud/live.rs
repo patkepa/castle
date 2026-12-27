@@ -96,15 +96,8 @@ fn listen(
         let peers = page
             .peers
             .into_iter()
-            .take(32)
-            .filter(|peer| {
-                peer.view.valid()
-                    && peer.label.len() <= 256
-                    && peer
-                        .device
-                        .as_ref()
-                        .is_none_or(|name| name.len() <= 64 && !name.contains(char::is_control))
-            })
+            .take(PresencePage::MAX_PEERS)
+            .filter(|peer| peer.valid_identity() && peer.view.valid())
             .collect();
         incoming.force_send(Some(peers)).is_ok()
     };

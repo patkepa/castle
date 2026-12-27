@@ -896,13 +896,13 @@ fn live_ink_previews_then_merges_an_incoming_board_without_moving_the_camera(
     };
     assert!(cursor.is_some());
     assert_eq!(ink.len(), 1);
-    assert_eq!(ink[0]["points"], "20,20 90,50");
+    assert_eq!(ink[0].points, [(20., 20.), (90., 50.)]);
     assert_eq!(data(&app, cx), file.data);
     let camera = app.read_with(cx, |view, _| view.canvas.active.as_ref().unwrap().viewport);
 
     // A second device draws while our pen is still down.
     let mut other = file.data;
-    let mut stroke = ink[0].clone();
+    let mut stroke = serde_json::to_value(&ink[0]).unwrap();
     stroke["id"] = json!("other");
     stroke["points"] = json!("0,0 30,30");
     other
@@ -919,7 +919,7 @@ fn live_ink_previews_then_merges_an_incoming_board_without_moving_the_camera(
             view: LiveView::Canvas {
                 path: path.clone(),
                 cursor: Some((30., 30.)),
-                ink: vec![stroke],
+                ink: vec![serde_json::from_value(stroke).unwrap()],
             },
         }];
         view.apply_runtime_event(
@@ -956,7 +956,7 @@ fn live_ink_previews_then_merges_an_incoming_board_without_moving_the_camera(
     let saved = client.open_canvas(path).unwrap().data;
     assert_eq!(saved, data(&app, cx));
     assert_eq!(saved.extensions["castleDrawings"][0]["id"], "other");
-    assert_eq!(saved.extensions["castleDrawings"][1]["id"], ink[0]["id"]);
+    assert_eq!(saved.extensions["castleDrawings"][1]["id"], ink[0].id);
     app.read_with(cx, |view, cx| {
         let board = view.canvas.active.as_ref().unwrap();
         assert_eq!(board.viewport, camera);

@@ -125,12 +125,25 @@ active cursors by project-specific IDs. Other members see a display name and
 device type without access to the account’s device IDs or pairing controls.
 
 Project presence uses two authenticated Iroh streams, one for publishing
-and one for receiving project snapshots. Clients request an HTTP upgrade
-on the existing presence calls so older hosts can still answer by RPC.
-Each stream allows six frames in flight and samples the latest pending
-state when space opens. Larger frames use the previous frame on that
-stream as an LZ4 dictionary to compress repeated stroke data. The host
-rechecks authorization after role, membership or device changes.
+and one for receiving project snapshots. The JSON presence RPC offers
+both HTTP upgrades. Hosts prefer `castle-presence/2` (Protobuf), accept
+`castle-presence/1` (JSON), or answer the original RPC. Each stream allows
+six frames in flight and samples the latest pending state when space opens.
+Larger frames use the last frame on that stream as an LZ4 dictionary.
+The host rechecks authorization after role, membership or device changes.
+
+The [v2 schema](crates/castle_sync/src/presence_stream/wire.rs) uses
+Protobuf field numbers declared directly in Rust with `prost`. Each
+stream starts with a full snapshot. Later frames can reference peers and
+strokes in the last transmitted snapshot, retaining a matching prefix of
+points and Pencil samples and replacing the rest. A skipped input sample
+therefore needs no replay. Receivers reconstruct complete views before
+publishing them to the host or the UI. Reconnecting resets both the
+snapshot and the compression dictionary.
+
+Run `cargo test --release -p castle-sync --lib benchmark_presence -- --ignored --nocapture`
+to compare framed sizes and local encoding and decoding times for the
+same cursor and Pencil traces.
 
 The server keeps an expiring view per device in memory. A view contains
 the current location and, where applicable, a logical text caret or a

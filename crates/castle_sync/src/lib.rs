@@ -13,7 +13,7 @@ pub use drawings::{drawing_identity, is_drawing};
 pub use frontmatter::merge_markdown;
 pub use pairing::{PAIRING_SECONDS, PairingDevice, PairingLink, PairingStatus};
 pub use peer::{ALPN as IROH_ALPN, relay_mode as iroh_relay_mode};
-pub use presence::{LivePeer, LiveView, NoteCaret, PresencePage};
+pub use presence::{InkKind, LivePeer, LiveStroke, LiveView, NoteCaret, PresencePage};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 

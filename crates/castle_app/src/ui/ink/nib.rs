@@ -7,8 +7,8 @@ use std::fmt::Write;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui) struct Nib {
     // Percentage of the selected width and orientation modulo half a turn.
-    size: u8,
-    degrees: u8,
+    pub(super) size: u8,
+    pub(super) degrees: u8,
     // Only meaningful while UIKit can still correct this sample.
     pub(super) index: Option<usize>,
 }

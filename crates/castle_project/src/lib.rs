@@ -8,10 +8,10 @@ mod sync;
 pub use castle_sync::agents;
 pub use castle_sync::{
     Client as CloudClient, ConflictReview as CloudConflict, Content as CloudContent,
-    DeviceInfo as CloudDevice, Entry as CloudEntry, HistoryPage as CloudHistory, LivePeer,
-    LiveView, MemberInfo as CloudMember, NoteCaret, PAIRING_SECONDS, PairingDevice, PairingLink,
-    PairingStatus, PresencePage, ProjectInfo as CloudProjectInfo, Request as CloudRequest,
-    Revision as CloudRevision, merge_canvas, merge_markdown,
+    DeviceInfo as CloudDevice, Entry as CloudEntry, HistoryPage as CloudHistory, InkKind, LivePeer,
+    LiveStroke, LiveView, MemberInfo as CloudMember, NoteCaret, PAIRING_SECONDS, PairingDevice,
+    PairingLink, PairingStatus, PresencePage, ProjectInfo as CloudProjectInfo,
+    Request as CloudRequest, Revision as CloudRevision, merge_canvas, merge_markdown,
     response_status as cloud_response_status,
 };
 pub use media::mime as media_mime;

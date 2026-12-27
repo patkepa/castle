@@ -12,24 +12,118 @@ use tokio::{
     time::timeout,
 };
 
-pub const PROTOCOL: &str = "castle-presence/1";
-pub const VIEW_LIMIT: usize = 64 * 1024;
+mod wire;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Protocol {
+    Json,
+    Protobuf,
+}
+
+impl Protocol {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Json => "castle-presence/1",
+            Self::Protobuf => "castle-presence/2",
+        }
+    }
+
+    pub fn negotiate(headers: &hyper::HeaderMap) -> Option<Self> {
+        [Self::Protobuf, Self::Json].into_iter().find(|protocol| {
+            headers
+                .get_all("upgrade")
+                .iter()
+                .any(|value| value == protocol.name())
+        })
+    }
+
+    pub async fn receive_views(
+        self,
+        stream: impl AsyncRead + AsyncWrite + Unpin,
+        accept: impl AsyncFnMut(Option<LiveView>) -> Result<bool>,
+    ) -> Result<()> {
+        receive(self, stream, accept).await
+    }
+
+    pub async fn send_pages(
+        self,
+        stream: impl AsyncRead + AsyncWrite + Unpin,
+        next: impl AsyncFnMut() -> Result<Option<PresencePage>>,
+    ) -> Result<()> {
+        send(self, stream, next).await
+    }
+}
+
+const VIEW_LIMIT: usize = 64 * 1024;
 const PAGE_LIMIT: usize = 2 * 1024 * 1024;
 const WINDOW: usize = 6;
 const DEADLINE: Duration = Duration::from_secs(12);
 
-/// The first two words are the JSON and payload sizes in network order.
-/// Equal sizes mean plain JSON. Reuse the last transmitted frame as the LZ4
+trait Snapshot: Serialize + DeserializeOwned + Clone {
+    const LIMIT: usize;
+    fn protobuf(&self, previous: Option<&Self>) -> Vec<u8>;
+    fn from_protobuf(bytes: &[u8], previous: Option<&Self>) -> Result<Self>;
+}
+
+/// Each end keeps the same two baselines. Only frames that actually travel
+/// over this stream advance them. Reconnects always start with a full view.
+struct Codec<T> {
+    protocol: Protocol,
+    dictionary: Vec<u8>,
+    previous: Option<T>,
+}
+
+impl<T: Snapshot> Codec<T> {
+    fn new(protocol: Protocol) -> Self {
+        Self {
+            protocol,
+            dictionary: Vec::new(),
+            previous: None,
+        }
+    }
+
+    fn pack(&mut self, frame: T) -> Result<Vec<u8>> {
+        let bytes = match self.protocol {
+            Protocol::Json => serde_json::to_vec(&frame)?,
+            Protocol::Protobuf => frame.protobuf(self.previous.as_ref()),
+        };
+        ensure!(
+            !bytes.is_empty() && bytes.len() <= T::LIMIT,
+            "Invalid presence frame size"
+        );
+        let data = encode(&bytes, &self.dictionary)?;
+        self.dictionary = bytes;
+        if self.protocol == Protocol::Protobuf {
+            self.previous = Some(frame);
+        }
+        Ok(data)
+    }
+
+    async fn read(&mut self, stream: &mut (impl AsyncRead + Unpin)) -> Result<T> {
+        self.dictionary = read_frame(stream, T::LIMIT, &self.dictionary).await?;
+        match self.protocol {
+            Protocol::Json => Ok(serde_json::from_slice(&self.dictionary)?),
+            Protocol::Protobuf => {
+                let frame = T::from_protobuf(&self.dictionary, self.previous.as_ref())?;
+                self.previous = Some(frame.clone());
+                Ok(frame)
+            }
+        }
+    }
+}
+
+/// The first two words are the uncompressed and payload sizes in network order.
+/// Equal sizes mean uncompressed bytes. Reuse the last transmitted frame as the LZ4
 /// dictionary so moving the pen doesn't resend the entire stroke history.
 /// A new stream always starts with an empty dictionary.
-fn encode(json: &[u8], previous: &[u8]) -> Result<Vec<u8>> {
-    let compressed = (json.len() >= 512).then(|| compress_with_dict(json, previous));
+fn encode(plain: &[u8], previous: &[u8]) -> Result<Vec<u8>> {
+    let compressed = (plain.len() >= 512).then(|| compress_with_dict(plain, previous));
     let payload = compressed
         .as_deref()
-        .filter(|data| data.len() < json.len())
-        .unwrap_or(json);
+        .filter(|data| data.len() < plain.len())
+        .unwrap_or(plain);
     let mut frame = Vec::with_capacity(8 + payload.len());
-    frame.extend_from_slice(&u32::try_from(json.len())?.to_be_bytes());
+    frame.extend_from_slice(&u32::try_from(plain.len())?.to_be_bytes());
     frame.extend_from_slice(&u32::try_from(payload.len())?.to_be_bytes());
     frame.extend_from_slice(payload);
     Ok(frame)
@@ -51,17 +145,18 @@ async fn read_frame(
     if length == size {
         return Ok(data);
     }
-    let mut json = vec![0; size];
+    let mut plain = vec![0; size];
     ensure!(
-        decompress_into_with_dict(&data, &mut json, previous)? == size,
+        decompress_into_with_dict(&data, &mut plain, previous)? == size,
         "Incomplete presence frame"
     );
-    Ok(json)
+    Ok(plain)
 }
 
 /// One byte in the reverse direction acknowledges one complete frame,
 /// independently of rendering or saving.
-pub async fn send<T: Serialize>(
+async fn send<T: Snapshot>(
+    protocol: Protocol,
     stream: impl AsyncRead + AsyncWrite + Unpin,
     mut next: impl AsyncFnMut() -> Result<Option<T>>,
 ) -> Result<()> {
@@ -78,15 +173,13 @@ pub async fn send<T: Serialize>(
         }
     };
     let frames = async {
-        let mut previous = Vec::new();
+        let mut codec = Codec::new(protocol);
         loop {
             let credit = credits.acquire().await?;
             let Some(frame) = next().await? else {
                 return Ok(());
             };
-            let json = serde_json::to_vec(&frame)?;
-            let data = encode(&json, &previous)?;
-            previous = json;
+            let data = codec.pack(frame)?;
             credit.forget();
             timeout(DEADLINE, writer.write_all(&data)).await??;
         }
@@ -97,15 +190,15 @@ pub async fn send<T: Serialize>(
     }
 }
 
-pub async fn receive<T: DeserializeOwned>(
+async fn receive<T: Snapshot>(
+    protocol: Protocol,
     mut stream: impl AsyncRead + AsyncWrite + Unpin,
-    limit: usize,
     mut accept: impl AsyncFnMut(T) -> Result<bool>,
 ) -> Result<()> {
-    let mut previous = Vec::new();
+    let mut codec = Codec::new(protocol);
     loop {
-        previous = timeout(DEADLINE, read_frame(&mut stream, limit, &previous)).await??;
-        if !accept(serde_json::from_slice(&previous)?).await? {
+        let frame = timeout(DEADLINE, codec.read(&mut stream)).await??;
+        if !accept(frame).await? {
             return Ok(());
         }
         timeout(DEADLINE, stream.write_u8(1)).await??;
@@ -126,10 +219,10 @@ impl Client {
                 session: uuid::Uuid::new_v4().simple().to_string(),
                 view: None,
             };
-            let Some(stream) = peer::upgrade(self, hello).await? else {
+            let Some((protocol, stream)) = peer::upgrade(self, hello).await? else {
                 return Ok(false);
             };
-            send(stream, async || Ok(next().await)).await?;
+            send(protocol, stream, async || Ok(next().await)).await?;
             Ok(true)
         })
     }
@@ -145,114 +238,14 @@ impl Client {
                 project: project.to_owned(),
                 after: None,
             };
-            let Some(stream) = peer::upgrade(self, hello).await? else {
+            let Some((protocol, stream)) = peer::upgrade(self, hello).await? else {
                 return Ok(false);
             };
-            receive(stream, PAGE_LIMIT, async |page| Ok(accept(page))).await?;
+            receive(protocol, stream, async |page| Ok(accept(page))).await?;
             Ok(true)
         })
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::cell::Cell;
-
-    #[test]
-    fn older_hosts_fall_back_without_consuming_the_first_sample() -> Result<()> {
-        let id = iroh::SecretKey::generate().public();
-        let (sender, mut connections) = tokio::sync::mpsc::channel(2);
-        Client::register_host(id, sender)?;
-        let client = Client::new(&format!("iroh://{id}"), "1".repeat(64))?;
-        peer::runtime()?.spawn(async move {
-            for body in ["true", r#"{"version":0,"peers":[]}"#] {
-                let mut stream = connections.recv().await.unwrap();
-                const REQUEST: &[u8] = b"POST /v1/sync HTTP/1.1";
-                let mut start = [0; REQUEST.len()];
-                stream.read_exact(&mut start).await.unwrap();
-                assert_eq!(&start, REQUEST);
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
-                    body.len()
-                );
-                stream.write_all(response.as_bytes()).await.unwrap();
-            }
-        });
-        let project = "a".repeat(32);
-        assert!(!client.publish_presence(&project, async || panic!("consumed sample"))?);
-        assert!(!client.subscribe_presence(&project, |_| panic!("unexpected frame"))?);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn a_delayed_ack_limits_sampling_and_resumes_with_the_latest_value() -> Result<()> {
-        let (sender, mut reader) = tokio::io::duplex(4096);
-        let latest = Cell::new(0);
-        let samples = Cell::new(0);
-        let write = send(sender, async || {
-            samples.set(samples.get() + 1);
-            Ok(Some(latest.get()))
-        });
-        let read = async {
-            for _ in 0..WINDOW {
-                assert_eq!(read_frame(&mut reader, 16, &[]).await?, b"0");
-            }
-            assert_eq!(samples.get(), WINDOW);
-            latest.set(99);
-            reader.write_u8(1).await?;
-            assert_eq!(read_frame(&mut reader, 16, &[]).await?, b"99");
-            assert_eq!(samples.get(), WINDOW + 1);
-            Ok(())
-        };
-        tokio::select! {
-            result = write => panic!("sender stopped: {result:?}"),
-            result = timeout(Duration::from_secs(2), read) => result?,
-        }
-    }
-
-    #[tokio::test]
-    async fn growing_ink_reuses_only_the_previous_transmitted_frame() -> Result<()> {
-        let drawing = |count| {
-            let points = (0..count)
-                .map(|i| format!("{i},{}", i * i))
-                .collect::<Vec<_>>()
-                .join(" ");
-            serde_json::to_vec(&LiveView::Canvas {
-                path: "test.canvas".into(),
-                cursor: Some((count as f64, 42.)),
-                ink: vec![serde_json::json!({"id":"pen", "points":points})],
-            })
-            .unwrap()
-        };
-        let first = drawing(500);
-        let last = drawing(512);
-        let frame = encode(&last, &first)?;
-        assert!(frame.len() < last.len() / 4);
-        assert_eq!(
-            read_frame(&mut frame.as_slice(), VIEW_LIMIT, &first).await?,
-            last
-        );
-        let fresh = encode(&last, &[])?;
-        assert_eq!(
-            read_frame(&mut fresh.as_slice(), VIEW_LIMIT, &[]).await?,
-            last
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn oversized_and_malformed_frames_are_rejected_before_delivery() {
-        for (size, length) in [(VIEW_LIMIT + 1, 1), (64, 65), (128, 0), (256, 2)] {
-            let mut frame = Vec::new();
-            frame.extend_from_slice(&(size as u32).to_be_bytes());
-            frame.extend_from_slice(&u32::to_be_bytes(length));
-            frame.extend_from_slice(&[0, 0]);
-            assert!(
-                read_frame(&mut frame.as_slice(), VIEW_LIMIT, &[])
-                    .await
-                    .is_err()
-            );
-        }
-    }
-}
+mod tests;
