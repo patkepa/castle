@@ -7,6 +7,8 @@ mod changes;
 mod commands;
 mod header;
 mod library;
+#[cfg(target_os = "macos")]
+mod open_in;
 mod panels;
 pub(super) mod patch;
 mod permissions;

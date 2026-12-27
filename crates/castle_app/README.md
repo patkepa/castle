@@ -146,6 +146,10 @@ and the header show that branch, marked **worktree**, and **Changes** shows
 everything done there since it branched off, committed or not. When the
 worktree is gone, the chat shows the project’s folder again.
 
+On Mac, choose **Open in** at the top of a chat to open its current folder
+or worktree in an installed editor, Terminal or Finder. Choose **Other
+application…** to pick another app.
+
 Hover over a row for its **…** menu, or right-click it:
 
 - **Archive thread** hides a thread and deletes nothing. Restore it from
