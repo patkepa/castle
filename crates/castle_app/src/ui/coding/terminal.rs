@@ -39,6 +39,7 @@ gpui::actions!(castle, [ToggleTerminal]);
 pub(in crate::ui) fn bind_keys(cx: &mut App) {
     let terminal = Some("CastleTerminal");
     cx.bind_keys([
+        KeyBinding::new("cmd-j", ToggleTerminal, Some("CastleAgents")),
         KeyBinding::new("ctrl-`", ToggleTerminal, Some("CastleAgents")),
         KeyBinding::new("cmd-c", Copy, terminal),
         KeyBinding::new("cmd-v", Paste, terminal),
@@ -132,7 +133,7 @@ impl CastleApp {
         toolbar_button("code-terminal-toggle")
             .debug_selector(|| "code-terminal-toggle".into())
             .accessibility_label("Toggle terminal")
-            .tooltip("Toggle terminal (Ctrl+`)")
+            .tooltip("Toggle terminal (⌘J or Ctrl+`)")
             .flex_1()
             .min_w_0()
             .h(self.metrics().sidebar_row)

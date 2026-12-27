@@ -231,8 +231,9 @@ editable task form.
 
 The [terminal](../crates/castle_app/src/ui/coding/terminal.rs) opens on demand
 in the selected chat’s working folder. Click **Terminal** beside **Usage**
-or press **Control + backtick**. Drag its top edge to resize it. Select text
-and use ⌘C or ⌘V to copy or paste. Control-C interrupts a foreground command.
+to open it. **⌘J** and **Control + backtick** both toggle the panel.
+Drag its top edge to resize it. Select text and use ⌘C or ⌘V to copy or paste.
+Control-C interrupts a foreground command.
 
 Each checkout has one shell per window. Hiding the panel or switching chats
 keeps its processes and scrollback. Return to that checkout to resume. After

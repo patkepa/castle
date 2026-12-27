@@ -129,9 +129,10 @@ reset times.
 When Codex reports available resets, the same panel shows how many you
 have and when they expire. All times use your local time zone.
 
-Select **Terminal** beside **Usage** or press **Control + backtick** to
-open a shell below the conversation. Drag the divider to resize it. Hide the
-panel to leave commands running. The trash button ends the session.
+Select **Terminal** beside **Usage** to open a shell below the conversation.
+Press **⌘J** or **Control + backtick** to show or hide the terminal.
+Drag the divider to resize it. Hiding the panel leaves commands running.
+The trash button ends the session.
 Chats in the same checkout share a shell within a window. Each worktree has
 its own. Castle keeps the input and output out of the chat.
 
