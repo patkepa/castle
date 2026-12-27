@@ -22,6 +22,8 @@ use crate::theme::{CANVAS, LINE, NAV, TEXT};
 
 impl Render for CastleApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(target_os = "macos")]
+        super::keyboard_focus::install(window, cx);
         #[cfg(target_os = "ios")]
         if self.on_tablet() {
             unsafe extern "C" {
