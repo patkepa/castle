@@ -240,6 +240,48 @@ fn a_single_eraser_sweep_has_one_undo_and_leaves_future_marks_intact(cx: &mut Te
 }
 
 #[gpui::test]
+fn touch_selects_a_drawing_tool_once_despite_motion_inside_the_button(cx: &mut TestAppContext) {
+    use crate::ui::ink::{Kind, Tool};
+
+    let (app, cx, _dir) = canvas_window(cx);
+    app.update(cx, |app, cx| {
+        app.form_factor = crate::ui::form_factor::FormFactor::Tablet;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let original = data(&app, cx);
+    let selected = |cx: &VisualTestContext| {
+        cx.read(|cx| app.read(cx).canvas.active.as_ref().unwrap().drawing.tool)
+    };
+    let tap = |cx: &mut VisualTestContext, id, dx, phase| {
+        let start = cx.debug_bounds(id).unwrap().center();
+        let end = start + point(px(dx), px(0.));
+        for (phase, position) in [
+            (TouchPhase::Started, start),
+            (TouchPhase::Moved, end),
+            (phase, end),
+        ] {
+            cx.simulate_event(TouchEvent {
+                id: TouchId(1),
+                position,
+                phase,
+                ..Default::default()
+            });
+        }
+    };
+    tap(cx, "canvas-pen", 0., TouchPhase::Ended);
+    assert!(selected(cx) == Some(Tool::Draw(Kind::Pen)));
+    tap(cx, "canvas-eraser", 10., TouchPhase::Ended);
+    assert!(selected(cx) == Some(Tool::Erase));
+    tap(cx, "canvas-pen", 0., TouchPhase::Cancelled);
+    tap(cx, "canvas-pen", -60., TouchPhase::Ended);
+    assert!(selected(cx) == Some(Tool::Erase));
+    tap(cx, "canvas-eraser", 0., TouchPhase::Ended);
+    assert!(selected(cx).is_none());
+    assert_eq!(data(&app, cx), original);
+}
+
+#[gpui::test]
 fn touch_taps_draw_dots_and_cancelled_drags_leave_no_edit(cx: &mut TestAppContext) {
     let (app, cx, _dir) = canvas_window(cx);
     let start = position(&app, cx, 100, 50);
