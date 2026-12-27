@@ -179,6 +179,7 @@ impl CastleApp {
                 PhoneTab::Documents => self
                     .render_phone_documents(library, heading, window, cx)
                     .into_any_element(),
+                PhoneTab::Agents => self.render_remote_agents(beneath, cx).into_any_element(),
                 PhoneTab::Chat => self
                     .render_chat_content("Castle chat", cx)
                     .into_any_element(),

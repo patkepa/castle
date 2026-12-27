@@ -615,6 +615,22 @@ impl CastleApp {
         .detach();
     }
 
+    pub(super) fn agent_endpoint(&self) -> Option<String> {
+        let status = &self.project_cloud.status;
+        status.endpoint.clone().or_else(|| {
+            if status.legacy {
+                return None;
+            }
+            std::fs::read_to_string(
+                self.launcher
+                    .cache_root()
+                    .join("desktop-state/cloud-server"),
+            )
+            .ok()
+            .filter(|address| CloudClient::valid_endpoint(address))
+        })
+    }
+
     pub(super) fn show_cloud(&mut self, cx: &mut Context<Self>) {
         let mut panel = CloudPanel::new(cx);
         panel.return_to_project =

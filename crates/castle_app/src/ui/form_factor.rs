@@ -147,6 +147,7 @@ const PHONE_METRICS: Metrics = Metrics {
 /// Behaviour that differs between layouts.
 #[derive(Debug)]
 pub(in crate::ui) struct Policy {
+    pub remote_agents: bool,
     /// Tasks open on Today and the calendar on the day, rather than all tasks
     /// and the week.
     pub starts_on_today: bool,
@@ -169,6 +170,7 @@ pub(in crate::ui) struct Policy {
 }
 
 const DESKTOP_POLICY: Policy = Policy {
+    remote_agents: false,
     starts_on_today: false,
     confirms_task_delete: true,
     task_toasts: false,
@@ -180,11 +182,13 @@ const DESKTOP_POLICY: Policy = Policy {
 };
 
 const TABLET_POLICY: Policy = Policy {
+    remote_agents: true,
     requests_virtual_keyboard: true,
     ..DESKTOP_POLICY
 };
 
 const PHONE_POLICY: Policy = Policy {
+    remote_agents: true,
     starts_on_today: true,
     confirms_task_delete: false,
     task_toasts: true,

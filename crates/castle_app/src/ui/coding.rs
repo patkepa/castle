@@ -7,10 +7,12 @@ mod commands;
 mod header;
 mod library;
 mod panels;
-mod patch;
+pub(super) mod patch;
 mod project_menu;
 mod projects;
 mod recovery;
+#[cfg(not(target_os = "ios"))]
+mod remote;
 mod repository;
 mod review;
 mod settings;
@@ -19,7 +21,7 @@ mod steps;
 mod suggestions;
 #[cfg(not(target_os = "ios"))]
 pub(super) mod terminal;
-mod transcript;
+pub(super) mod transcript;
 mod usage;
 mod view;
 
@@ -58,6 +60,8 @@ struct Backend {
 
 #[derive(Default)]
 pub(super) struct Coding {
+    #[cfg(not(target_os = "ios"))]
+    shares: HashMap<String, remote::Share>,
     codex: Backend,
     claude: Backend,
     /// For a new thread when no other thread is open.
@@ -118,6 +122,10 @@ struct Questions {
 }
 
 struct Thread {
+    #[cfg(not(target_os = "ios"))]
+    remote_id: String,
+    #[cfg(not(target_os = "ios"))]
+    remote_turn: String,
     agent: Agent,
     page_focus: gpui::FocusHandle,
     draft: Entity<TextareaState>,
@@ -232,6 +240,10 @@ impl Thread {
         .detach();
         Self {
             agent,
+            #[cfg(not(target_os = "ios"))]
+            remote_id: remote::id(),
+            #[cfg(not(target_os = "ios"))]
+            remote_turn: remote::id(),
             page_focus: cx.focus_handle(),
             draft,
             field,
@@ -830,6 +842,8 @@ impl Coding {
     fn leave_account(&mut self, agent: Agent, cx: &mut Context<CastleApp>) {
         let current = self.agent();
         let selected = self.threads.get(self.selected).map(Thread::key);
+        #[cfg(not(target_os = "ios"))]
+        self.shares.clear();
         self.reset_account(agent, cx);
         self.threads.retain(|t| t.agent != agent);
         let position = self.threads.iter().position(|t| Some(t.key()) == selected);
@@ -1154,6 +1168,10 @@ impl CastleApp {
             }
         }
         if !self.coding.threads.is_empty() {
+            #[cfg(not(target_os = "ios"))]
+            if self.coding.dirty && !self.coding.shares.is_empty() {
+                self.launcher.host.agents_changed();
+            }
             self.sync_code(window, cx);
             self.scan_code_projects(cx);
         }
@@ -1179,6 +1197,10 @@ impl CastleApp {
                     this.coding.receive(agent, event, cx);
                     while let Ok(event) = receive.try_recv() {
                         this.coding.receive(agent, event, cx);
+                    }
+                    #[cfg(not(target_os = "ios"))]
+                    if !this.coding.shares.is_empty() {
+                        this.launcher.host.agents_changed();
                     }
                     true
                 });
@@ -1477,4 +1499,4 @@ impl CastleApp {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

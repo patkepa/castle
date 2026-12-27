@@ -29,7 +29,10 @@ castle_app (GPUI) ──► castle_runtime ──► castle_core
   The desktop [Agents tab](docs/gpui-agent-panel.md#agents) uses a separate
   window-scoped runtime that talks to the local Codex app server and the
   Claude CLI over stdio. Each has its own adapter behind one interface.
-  Source edits and coding transcripts stay outside the library session.
+  [Remote Agents](docs/remote-agents.md) on iPad and iPhone uses a
+  per-device grant and a bounded channel from the embedded Iroh host
+  to this same window. Source edits and coding transcripts stay outside
+  the library session.
 - `crates/castle_core` parses Markdown, normalizes links, validates records,
   applies mutations and generates local snapshots. It owns the record schemas.
   When opening a library, the compiler parses batches of notes in parallel

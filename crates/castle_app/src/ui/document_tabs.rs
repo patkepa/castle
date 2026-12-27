@@ -354,7 +354,7 @@ impl CastleApp {
             close,
         }));
         if self.navigate_with_history(navigation, cx) {
-            if self.route == Route::Code {
+            if self.route == Route::Code && !self.policy().remote_agents {
                 self.focus_thread_draft(window, cx);
             } else {
                 self.focus_shell(window, cx);

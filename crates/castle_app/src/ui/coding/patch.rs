@@ -218,7 +218,7 @@ pub(super) fn source_line(
 }
 
 /// `named` shows a lone file's path. Several files are always named.
-pub(super) fn view(id: impl Into<ElementId>, patch: &str, named: bool) -> Div {
+pub(in crate::ui) fn view(id: impl Into<ElementId>, patch: &str, named: bool) -> Div {
     div()
         .text_size(CODE_SIZE)
         .line_height(LINE_HEIGHT)

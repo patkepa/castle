@@ -4,6 +4,22 @@ use castle_runtime::coding::git;
 use gpui::{ExternalPaths, KeyDownEvent};
 
 impl Thread {
+    pub(super) fn started_turn(&mut self, prompt: String, baseline: Option<git::Status>) {
+        #[cfg(not(target_os = "ios"))]
+        {
+            self.remote_turn = remote::id();
+        }
+        self.repo.baseline = baseline;
+        self.activity = Activity::Working;
+        self.last_result = None;
+        self.started = Some(std::time::Instant::now());
+        self.turns.push(Turn {
+            prompt,
+            ..Default::default()
+        });
+        self.transcript.follow();
+    }
+
     pub(super) fn set_draft(
         &mut self,
         text: String,
@@ -71,6 +87,13 @@ impl CastleApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.route == Route::Code && self.policy().remote_agents {
+            if self.remote_agents.in_thread() {
+                self.remote_back(cx);
+                return true;
+            }
+            return false;
+        }
         if self.route == Route::Code
             && (self.finish_code_rename(false, window, cx)
                 || self.dismiss_suggestions(cx)
@@ -383,15 +406,7 @@ impl CastleApp {
         let sent = self.coding.backend(agent).ready() && self.coding.send_to(agent, action);
         let thread = &mut self.coding.threads[i];
         if sent {
-            thread.repo.baseline = baseline;
-            thread.activity = Activity::Working;
-            thread.last_result = None;
-            thread.started = Some(std::time::Instant::now());
-            thread.turns.push(Turn {
-                prompt: msg.prompt,
-                ..Default::default()
-            });
-            thread.transcript.follow();
+            thread.started_turn(msg.prompt, baseline);
         } else {
             thread.activity = Activity::Idle;
             thread.restore_message(msg, window, cx);
@@ -447,33 +462,52 @@ impl CastleApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let t = self.coding.current_mut();
+        self.answer_thread(self.coding.selected, target, choice, window, cx);
+    }
+
+    pub(super) fn answer_thread(
+        &mut self,
+        index: usize,
+        target: (Key, u64, usize),
+        choice: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let t = &mut self.coding.threads[index];
         let key = t.key();
         let Some(q) = t.questions.front_mut() else {
-            return;
+            return false;
         };
         if (key, q.request, q.answers.len()) != target || t.activity != Activity::Working {
-            return;
+            return false;
         }
         let text = choice.unwrap_or_else(|| t.answer.read(cx).value().trim().into());
         if text.is_empty() {
-            return;
+            return false;
         }
         let Some(question) = q.questions.get(q.answers.len()) else {
-            return;
+            return false;
         };
         q.answers.push((question.id.clone(), text));
-        t.answer
-            .update(cx, |input, cx| input.set_value("", window, cx));
         if q.answers.len() == q.questions.len() {
             let action = Action::Answer {
                 key,
                 request: q.request,
                 answers: q.answers.clone(),
             };
-            self.coding.send(action);
+            if !self.coding.send(action) {
+                if let Some(q) = self.coding.threads[index].questions.front_mut() {
+                    q.answers.pop();
+                }
+                return false;
+            }
         }
+        self.coding.threads[index]
+            .answer
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.coding.dirty = true;
         cx.notify();
+        true
     }
 
     pub(super) fn fork_code(
@@ -697,20 +731,32 @@ impl CastleApp {
     }
 
     pub(super) fn decide_code(&mut self, key: Key, request: u64, allow: bool) {
-        let thread = self.coding.current();
-        if thread.key() == key
-            && thread.asking()
-            && thread
+        if self.coding.current().key() == key {
+            self.decide_thread(self.coding.selected, request, allow);
+        }
+    }
+
+    pub(super) fn decide_thread(&mut self, index: usize, request: u64, allow: bool) -> bool {
+        let thread = &self.coding.threads[index];
+        if !thread.asking()
+            || thread
                 .approvals
                 .front()
-                .is_some_and(|a| a.request == request)
+                .is_none_or(|a| a.request != request)
         {
-            self.coding.send(Action::Decide {
-                key,
-                request,
-                allow,
-            });
+            return false;
         }
+        let key = thread.key();
+        if !self.coding.send(Action::Decide {
+            key,
+            request,
+            allow,
+        }) {
+            return false;
+        }
+        self.coding.threads[index].approvals.pop_front();
+        self.coding.dirty = true;
+        true
     }
 
     pub(super) fn code_key(

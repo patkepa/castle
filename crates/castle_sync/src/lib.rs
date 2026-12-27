@@ -1,4 +1,5 @@
 //! Wire types shared by replicas and the sync service.
+pub mod agents;
 mod canvas;
 mod credentials;
 mod drawings;
@@ -350,6 +351,9 @@ mod tests {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    AgentsV1 {
+        request: agents::Request,
+    },
     StartPairing,
     StartProjectPairing {
         project: String,
@@ -572,7 +576,9 @@ impl Client {
             Request::Devices | Request::Projects | Request::RenameDevice { .. } => {
                 (12, 4 * 1024 * 1024)
             }
-            Request::Present { .. } | Request::WatchPresence { .. } => (12, 2 * 1024 * 1024),
+            Request::AgentsV1 { .. } | Request::Present { .. } | Request::WatchPresence { .. } => {
+                (12, 2 * 1024 * 1024)
+            }
             _ => (60, 256 * 1024 * 1024),
         };
         let data = serde_json::to_vec(request)?;

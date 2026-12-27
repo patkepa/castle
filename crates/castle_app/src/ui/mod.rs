@@ -40,6 +40,7 @@ mod playback;
 mod playlists;
 mod preferences;
 mod preview;
+mod remote_agents;
 mod route_history;
 mod search_palette;
 mod sheets;
@@ -143,6 +144,7 @@ pub struct CastleApp {
     view_settings: view_settings::ViewSettings,
     ai_chat: ai_chat::AiChat,
     coding: coding::Coding,
+    remote_agents: remote_agents::RemoteAgents,
     dictation: dictation::Dictation,
     knowledge_insights: knowledge_insights::InsightsState,
     search_index_update: Option<Task<()>>,
@@ -304,6 +306,7 @@ impl CastleApp {
             view_settings: view_settings::ViewSettings::new(cx),
             ai_chat: ai_chat::AiChat::new(policy, cx),
             coding: coding::Coding::default(),
+            remote_agents: Default::default(),
             knowledge_insights: knowledge_insights::InsightsState::default(),
             search_index_update: None,
             editor: None,
@@ -1397,6 +1400,9 @@ impl CastleApp {
                     .child(note)
                     .child(tools)
                     .into_any_element()
+            }
+            Route::Code if self.policy().remote_agents => {
+                self.render_remote_agents(false, cx).into_any_element()
             }
             Route::Code => self.render_code(window, cx).into_any_element(),
             Route::AgentsChat => self

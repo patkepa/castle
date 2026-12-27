@@ -117,7 +117,7 @@ impl Route {
                     })
                     .map_or(Self::NotFound, Self::Note)
             }
-            (Some("code" | "agents"), None) if castle_runtime::coding::SUPPORTED => Self::Code,
+            (Some("code" | "agents"), None) => Self::Code,
             (Some("agents-chat"), None) => Self::AgentsChat,
             (Some("tasks"), None) => Self::Tasks,
             (Some("calendar"), None) => Self::Calendar {

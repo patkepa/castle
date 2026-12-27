@@ -311,6 +311,16 @@ impl CastleApp {
                 } else if device.current {
                     view = view.child("Update Castle on the host to name this device.");
                 }
+                #[cfg(not(target_os = "ios"))]
+                if !device.current
+                    && !panel.busy
+                    && panel.connection == Connection::Online
+                    && let castle_server::HostStatus::Running(endpoint) =
+                        self.launcher.host.status()
+                    && panel.loaded_from.as_ref() == Some(&endpoint)
+                {
+                    view = view.child(self.agent_access(id, &endpoint, cx));
+                }
                 let (action, prompt) = if device.current {
                     ("Unpair this device", "Unpair this device?".to_owned())
                 } else {

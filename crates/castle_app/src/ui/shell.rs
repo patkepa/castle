@@ -57,7 +57,11 @@ impl Render for CastleApp {
         self.animate_canvas(window, cx);
         self.ensure_canvas_catalog(cx);
         self.ensure_sheets(cx);
-        self.ensure_code(window, cx);
+        if self.policy().remote_agents {
+            self.ensure_remote_agents(window, cx);
+        } else if castle_runtime::coding::SUPPORTED {
+            self.ensure_code(window, cx);
+        }
         self.ensure_knowledge_insights(cx);
         self.reconcile_playlist_note_panel();
         self.sync_view_settings(window);
@@ -96,7 +100,9 @@ impl Render for CastleApp {
             .key_context(self.playlist_key_context())
             .map(|shell| self.task_browse_keys(shell, cx))
             .when(
-                self.route == crate::route::Route::Code && self.can_navigate_from_shell(),
+                self.route == crate::route::Route::Code
+                    && !self.policy().remote_agents
+                    && self.can_navigate_from_shell(),
                 |shell| {
                     #[cfg(not(target_os = "ios"))]
                     let shell = shell.on_action(cx.listener(Self::toggle_code_terminal));
@@ -112,7 +118,11 @@ impl Render for CastleApp {
             .on_action(cx.listener(|this, _: &NewItem, window, cx| {
                 if this.route == crate::route::Route::Code {
                     if this.can_navigate_from_shell() {
-                        this.new_thread(window, cx);
+                        if this.policy().remote_agents {
+                            this.new_remote_thread(cx);
+                        } else {
+                            this.new_thread(window, cx);
+                        }
                     }
                 } else {
                     window.dispatch_action(Box::new(NewNote), cx);

@@ -72,8 +72,8 @@ message returns to the composer. A new thread’s model menu lists both agents�
 models, and the choice also picks the agent. An agent that isn’t ready
 shows its next setup step there instead. After the first message the agent
 stays with the thread. There is no Castle coding daemon or model proxy.
-iPhone and iPad cannot run a local CLI, so they retain Castle chat and
-omit Agents.
+On iPhone and iPad, [Remote Agents](remote-agents.md) controls these same
+Mac sessions through the embedded Iroh host. Castle chat remains separate.
 
 The sections below describe Codex. [Claude](#claude) lists what differs.
 
