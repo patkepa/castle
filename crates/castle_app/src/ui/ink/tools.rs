@@ -1,6 +1,9 @@
 use super::{Kind, Mark, Nib, Position};
 use crate::{theme::*, ui::controls::toolbar_button};
-use gpui::{App, Div, Pixels, SharedString, Size, Window, div, prelude::*, px, rgb, svg};
+use gpui::{
+    App, Div, HitboxBehavior, Pixels, SharedString, Size, TouchDragEvent, TouchPhase, Window,
+    canvas, div, prelude::*, px, rgb, svg,
+};
 use gpui_kit::{
     assets::IconName,
     component::{Selectable, button::Button},
@@ -206,6 +209,37 @@ fn button(
         .when(selected, |b| b.bg(rgb(0x182b40)))
 }
 
+/// Keep touches on the toolbar out of GPUI's pan recognizer. A finger can
+/// move past the scroll threshold while still firmly inside a single button.
+pub(super) fn activate(button: Button, run: impl Fn(&mut Window, &mut App) + 'static) -> Button {
+    let run = Rc::new(run);
+    let touch = run.clone();
+    button.on_click(move |_, window, cx| run(window, cx)).child(
+        canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |_, hitbox, window, _| {
+                window.on_mouse_event(move |event: &TouchDragEvent, phase, window, cx| {
+                    // GPUI keeps the hit test at the drag's starting point.
+                    if !phase.bubble() || !hitbox.is_hovered(window) {
+                        return;
+                    }
+                    cx.stop_propagation();
+                    match event.phase {
+                        // Claim the gesture so a tap won't also fire on_click.
+                        TouchPhase::Started => window.prevent_default(),
+                        TouchPhase::Ended if hitbox.is_hovered_at(event.position, window) => {
+                            touch(window, cx);
+                        }
+                        _ => {}
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0(),
+    )
+}
+
 fn panel() -> Div {
     div()
         .occlude()
@@ -366,9 +400,9 @@ pub(super) fn panels(
     }
     let act: Act = Rc::new(act);
     let size = action + px(8.);
-    let on_click = |action: Action| {
+    let bind = |button, action| {
         let act = act.clone();
-        move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| act(action, window, cx)
+        activate(button, move |window, cx| act(action, window, cx))
     };
     let divider = || {
         let line = div().bg(rgb(LINE));
@@ -382,31 +416,30 @@ pub(super) fn panels(
         .flex()
         .flex_col()
         .children(TOOLS.chunks(columns).map(|row| {
-            div().flex().children(row.iter().map(|spec| {
-                tool_button(tools, name, spec, size).on_click(on_click(Action::Tool(spec.0)))
-            }))
+            div().flex().children(
+                row.iter()
+                    .map(|spec| bind(tool_button(tools, name, spec, size), Action::Tool(spec.0))),
+            )
         }));
     let rail = rail
         .child(buttons)
         .child(divider())
-        .child(palette(tools, name, size).on_click(on_click(Action::Palette)))
+        .child(bind(palette(tools, name, size), Action::Palette))
         .when_some(toggle, |rail, toggle| rail.child(divider()).child(toggle));
     let styles = tools
         .styles_open
-        .then(|| styles(tools.style(), action, on_click));
+        .then(|| styles(tools.style(), action, bind));
     (rail, styles)
 }
 
-fn styles<F>(style: &Style, size: Pixels, on_click: impl Fn(Action) -> F) -> Div
-where
-    F: Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-{
+fn styles(style: &Style, size: Pixels, bind: impl Fn(Button, Action) -> Button) -> Div {
     panel()
         .children(COLORS.chunks(4).map(|row| {
             div().flex().children(row.iter().map(|&(label, color)| {
-                button(label, label, size, style.color == color)
-                    .child(swatch(color))
-                    .on_click(on_click(Action::Color(color)))
+                bind(
+                    button(label, label, size, style.color == color).child(swatch(color)),
+                    Action::Color(color),
+                )
             }))
         }))
         .child(div().mx(px(5.)).my(px(3.)).h(px(1.)).bg(rgb(LINE)))
@@ -416,16 +449,18 @@ where
                     .into_iter()
                     .enumerate()
                     .map(|(i, label)| {
-                        button(label, label, size, style.weight == i)
-                            .w(size * (4. / 3.))
-                            .child(
-                                div()
-                                    .w(px(23.))
-                                    .h(px([2., 4., 8.][i]))
-                                    .rounded_full()
-                                    .bg(rgb(TEXT_SECONDARY)),
-                            )
-                            .on_click(on_click(Action::Weight(i)))
+                        bind(
+                            button(label, label, size, style.weight == i)
+                                .w(size * (4. / 3.))
+                                .child(
+                                    div()
+                                        .w(px(23.))
+                                        .h(px([2., 4., 8.][i]))
+                                        .rounded_full()
+                                        .bg(rgb(TEXT_SECONDARY)),
+                                ),
+                            Action::Weight(i),
+                        )
                     }),
             ),
         )

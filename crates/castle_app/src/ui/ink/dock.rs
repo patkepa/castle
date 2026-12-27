@@ -81,7 +81,7 @@ impl CastleApp {
         tools: &Tools,
         window: &mut Window,
         cx: &mut Context<Self>,
-        toggle: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+        toggle: impl Fn(&(), &mut Window, &mut App) + 'static,
         act: impl Fn(Action, &mut Window, &mut App) + 'static,
     ) -> Option<Div> {
         let (visible, saved) = page.settings(self.library_state.preferences());
@@ -117,7 +117,10 @@ impl CastleApp {
         } else {
             4 / along_edge
         };
-        let button = tools::draw_button(id, tools.tool.is_some(), size).on_click(toggle);
+        let button = tools::activate(
+            tools::draw_button(id, tools.tool.is_some(), size),
+            move |window, cx| toggle(&(), window, cx),
+        );
         let (rail, palette) =
             tools::panels(tools, name, action, columns, horizontal, Some(button), act);
         let press = dock.clone();
