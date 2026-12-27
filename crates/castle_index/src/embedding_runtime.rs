@@ -62,13 +62,13 @@ impl EmbeddingRuntime {
         publisher: IndexPublisher,
         knowledge_root: &std::path::Path,
     ) -> Result<Self> {
-        use crate::{LocalEmbeddingOptions, LocalEmbeddingProvider, local_embedding_metadata};
+        use crate::{LocalEmbeddingOptions, LocalEmbeddingProvider};
 
         let options = LocalEmbeddingOptions::new(knowledge_root.join("models"));
         Self::start(
             publisher,
             EmbeddingCache::new(knowledge_root.join("embedding_cache/embeddings.db")),
-            local_embedding_metadata(options.maximum_batch_size),
+            options.metadata(),
             EmbeddingSyncOptions::default(),
             move || Ok(Arc::new(LocalEmbeddingProvider::open(options)?)),
         )
@@ -154,6 +154,10 @@ impl EmbeddingRuntime {
         provider
             .map(|provider| QueryEmbedding::from_provider(provider.as_ref(), query))
             .transpose()
+    }
+
+    pub fn input_version(&self) -> &str {
+        &self.shared.expected_provider.input_version
     }
 
     pub fn provider(&self) -> Result<Option<Arc<dyn EmbeddingProvider>>> {

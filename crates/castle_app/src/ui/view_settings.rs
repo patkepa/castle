@@ -96,9 +96,9 @@ impl CastleApp {
     pub(super) fn search_model_setting(&self, cx: &mut Context<Self>) -> Option<Div> {
         let enabled = self.launcher.semantic_search()?;
         let description = if self.client.is_some() {
-            "Chat can find notes by meaning on this device. Applies on next project open. Downloads about 465 MiB once."
+            "Chat can find notes by meaning on this device. Applies on next project open. Downloads about 129 MiB once."
         } else {
-            "Chat can find notes by meaning on this device. Optional download of about 465 MiB. Keyword search works without it."
+            "Chat can find notes by meaning on this device. Optional download of about 129 MiB. Keyword search works without it."
         };
         Some(
             div()

@@ -171,26 +171,12 @@ fn semantic_search_enabled(cache: &Path) -> bool {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return false,
     }
-    // Preserve existing installations, but don't treat a partial model download
-    // as a reason to start downloading hundreds of megabytes at first launch.
-    let snapshots =
-        cache.join("knowledge/models/models--intfloat--multilingual-e5-small/snapshots");
-    std::fs::read_dir(snapshots)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .any(|entry| {
-            let model = entry.path().join("onnx");
-            [
-                "model.onnx",
-                "config.json",
-                "special_tokens_map.json",
-                "tokenizer.json",
-                "tokenizer_config.json",
-            ]
-            .iter()
-            .all(|file| model.join(file).is_file())
-        })
+    #[cfg(not(target_os = "ios"))]
+    {
+        castle_runtime::local_embedding_cached(&cache.join("knowledge/models"))
+    }
+    #[cfg(target_os = "ios")]
+    false
 }
 
 #[cfg(target_os = "ios")]
@@ -265,9 +251,13 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let launch = || SessionLauncher::new(temp.path(), temp.path());
         assert_eq!(launch().semantic_search(), Some(false));
-        let model = temp.path().join(
-            "knowledge/models/models--intfloat--multilingual-e5-small/snapshots/revision/onnx",
-        );
+        let revision = castle_runtime::LOCAL_EMBEDDING_MODEL_REVISION;
+        let repo = temp
+            .path()
+            .join("knowledge/models/models--intfloat--multilingual-e5-small");
+        fs::create_dir_all(repo.join("refs")).unwrap();
+        fs::write(repo.join("refs").join(revision), revision).unwrap();
+        let model = repo.join("snapshots").join(revision).join("onnx");
         fs::create_dir_all(&model).unwrap();
         fs::write(model.join("config.json"), "{}").unwrap();
         assert_eq!(launch().semantic_search(), Some(false));
@@ -279,6 +269,12 @@ mod tests {
         ] {
             fs::write(model.join(file), "data").unwrap();
         }
+        assert_eq!(launch().semantic_search(), Some(true));
+        fs::rename(
+            model.join("model.onnx"),
+            model.join("model_qint8_avx512_vnni.onnx"),
+        )
+        .unwrap();
         assert_eq!(launch().semantic_search(), Some(true));
         let launcher = launch();
         let other_window = launcher.clone();

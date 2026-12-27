@@ -68,6 +68,8 @@ pub use castle_core::{
     read_person_fields,
 };
 pub use castle_index::{EmbeddingRuntimeState, SearchRequest, SearchResponse};
+#[cfg(not(target_os = "ios"))]
+pub use castle_index::{LOCAL_EMBEDDING_MODEL_REVISION, local_embedding_cached};
 pub use chat::{
     CHAT_AUDIT_RETENTION, ChatAnswer, ChatAudit, ChatAuditEntry, ChatCitation, ChatOutcome,
     ChatProviderKind, ChatRequest, ChatRun, ChatUpdate, ExternalConsent, MAX_CHAT_CONTEXT_BYTES,

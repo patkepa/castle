@@ -26,7 +26,8 @@ pub use embedding_scheduler::{
 pub use local_embedding::{
     LOCAL_EMBEDDING_DIMENSIONS, LOCAL_EMBEDDING_INPUT_VERSION, LOCAL_EMBEDDING_MAXIMUM_BATCH_SIZE,
     LOCAL_EMBEDDING_MODEL, LOCAL_EMBEDDING_MODEL_REVISION, LOCAL_EMBEDDING_PROVIDER,
-    LocalEmbeddingOptions, LocalEmbeddingProvider, local_embedding_metadata,
+    LocalEmbeddingOptions, LocalEmbeddingProvider, local_embedding_cached,
+    local_embedding_metadata,
 };
 pub use probe::{
     TURSO_PINNED_VERSION, TursoCapabilityReport, run_capability_probe, verify_database_integrity,

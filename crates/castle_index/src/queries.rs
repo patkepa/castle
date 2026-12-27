@@ -270,6 +270,15 @@ impl TursoKnowledgeIndex {
         })
     }
 
+    pub fn has_embedding_version(&self, version: &str) -> Result<bool> {
+        if !self.metadata().semantic_available {
+            return Ok(false);
+        }
+        self.run(async |connection| {
+            Ok(metadata_string(connection, "embedding_input_version").await? == version)
+        })
+    }
+
     pub fn database_path(&self) -> &Path {
         &self.resolved.database_path
     }
@@ -1872,6 +1881,16 @@ mod tests {
         let index = TursoKnowledgeIndex::open(&publisher).unwrap();
         let query_embedding =
             crate::QueryEmbedding::from_provider(&provider, "zażółć gęślą stolica").unwrap();
+        assert!(
+            index
+                .has_embedding_version(&query_embedding.input_version)
+                .unwrap()
+        );
+        assert!(
+            !index
+                .has_embedding_version("different_input_contract")
+                .unwrap()
+        );
         let mut incompatible_input = query_embedding.clone();
         incompatible_input.input_version = "different_input_contract".to_owned();
         assert!(

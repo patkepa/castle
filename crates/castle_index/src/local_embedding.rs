@@ -16,11 +16,18 @@ pub const LOCAL_EMBEDDING_PROVIDER: &str = "fastembed_local";
 pub const LOCAL_EMBEDDING_MODEL: &str = "intfloat/multilingual-e5-small";
 pub const LOCAL_EMBEDDING_MODEL_REVISION: &str = "0e60b8d9d2166d80387f86e3b48ec9ced55f4d15";
 pub const LOCAL_EMBEDDING_INPUT_VERSION: &str =
+    "e5_retrieval_v1_qint8_rev_0e60b8d_query_passage_prefix_mean_l2_max512_fastembed5";
+const LEGACY_INPUT_VERSION: &str =
     "e5_retrieval_v1_rev_0e60b8d_query_passage_prefix_mean_l2_max512_fastembed5";
 pub const LOCAL_EMBEDDING_DIMENSIONS: usize = 384;
 pub const LOCAL_EMBEDDING_MAXIMUM_BATCH_SIZE: usize = 16;
 const LOCAL_EMBEDDING_MAXIMUM_TOKENS: usize = 512;
 const MODEL_ASSET: ModelAsset = ModelAsset {
+    path: "onnx/model_qint8_avx512_vnni.onnx",
+    bytes: 118_346_824,
+    sha256: Some("dd476dd0c2514e9b9be83aeb3853fac0763e0bdf4a71645407587d77c48a2d88"),
+};
+const LEGACY_MODEL_ASSET: ModelAsset = ModelAsset {
     path: "onnx/model.onnx",
     bytes: 470_268_510,
     sha256: Some("ca456c06b3a9505ddfd9131408916dd79290368331e7d76bb621f1cba6bc8665"),
@@ -56,18 +63,61 @@ struct ModelAsset {
 #[derive(Debug, Clone)]
 pub struct LocalEmbeddingOptions {
     pub model_cache_dir: PathBuf,
+    weights: ModelAsset,
     pub maximum_batch_size: usize,
     pub intra_threads: usize,
 }
 
 impl LocalEmbeddingOptions {
     pub fn new(model_cache_dir: impl Into<PathBuf>) -> Self {
+        let model_cache_dir = model_cache_dir.into();
         Self {
-            model_cache_dir: model_cache_dir.into(),
+            weights: cached_model(&model_cache_dir).unwrap_or(MODEL_ASSET),
+            model_cache_dir,
             maximum_batch_size: LOCAL_EMBEDDING_MAXIMUM_BATCH_SIZE,
             intra_threads: default_intra_threads(),
         }
     }
+
+    pub(crate) fn metadata(&self) -> EmbeddingProviderMetadata {
+        let mut metadata = local_embedding_metadata(self.maximum_batch_size);
+        if self.weights.path == LEGACY_MODEL_ASSET.path {
+            metadata.input_version = LEGACY_INPUT_VERSION.to_owned();
+        }
+        metadata
+    }
+}
+
+fn model_repository() -> Repo {
+    Repo::with_revision(
+        LOCAL_EMBEDDING_MODEL.to_owned(),
+        RepoType::Model,
+        LOCAL_EMBEDDING_MODEL_REVISION.to_owned(),
+    )
+}
+
+fn cached_model(root: &std::path::Path) -> Option<ModelAsset> {
+    let cache = hf_hub::Cache::new(root.to_owned()).repo(model_repository());
+    let present = |asset: ModelAsset| cache.get(asset.path).is_some_and(|path| path.is_file());
+    if ![
+        TOKENIZER_ASSET,
+        CONFIG_ASSET,
+        SPECIAL_TOKENS_ASSET,
+        TOKENIZER_CONFIG_ASSET,
+    ]
+    .into_iter()
+    .all(present)
+    {
+        return None;
+    }
+    // Preserve offline use of complete full-precision installations.
+    [MODEL_ASSET, LEGACY_MODEL_ASSET]
+        .into_iter()
+        .find(|asset| present(*asset))
+}
+
+pub fn local_embedding_cached(root: &std::path::Path) -> bool {
+    cached_model(root).is_some()
 }
 
 pub struct LocalEmbeddingProvider {
@@ -97,19 +147,15 @@ impl LocalEmbeddingProvider {
         })?;
         harden_model_cache(&options.model_cache_dir)?;
         let api = ApiBuilder::new()
-            .with_cache_dir(options.model_cache_dir)
+            .with_cache_dir(options.model_cache_dir.clone())
             .with_progress(false)
             .with_retries(3)
             .with_token(None)
             .build()
             .context("Castle could not initialize its pinned model downloader")?;
-        let repository = api.repo(Repo::with_revision(
-            LOCAL_EMBEDDING_MODEL.to_owned(),
-            RepoType::Model,
-            LOCAL_EMBEDDING_MODEL_REVISION.to_owned(),
-        ));
+        let repository = api.repo(model_repository());
         let model_files = UserDefinedEmbeddingModel::new(
-            read_verified_asset(&repository, MODEL_ASSET)?,
+            read_verified_asset(&repository, options.weights)?,
             TokenizerFiles {
                 tokenizer_file: read_verified_asset(&repository, TOKENIZER_ASSET)?,
                 config_file: read_verified_asset(&repository, CONFIG_ASSET)?,
@@ -127,7 +173,7 @@ impl LocalEmbeddingProvider {
         .context("Castle could not prepare the on-device multilingual embedding model")?;
         Ok(Self {
             model: Mutex::new(model),
-            metadata: local_embedding_metadata(options.maximum_batch_size),
+            metadata: options.metadata(),
         })
     }
 
@@ -292,9 +338,44 @@ mod tests {
         assert_eq!(metadata.provider, "fastembed_local");
         assert_eq!(metadata.model, "intfloat/multilingual-e5-small");
         assert_eq!(metadata.dimensions, 384);
+        assert!(metadata.input_version.contains("qint8"));
         assert!(metadata.input_version.contains("query_passage_prefix"));
         assert!(metadata.input_version.contains("max512"));
         assert!(metadata.input_version.contains("rev_0e60b8d"));
+    }
+
+    #[test]
+    fn new_downloads_use_quantized_weights_and_preserve_legacy_cache_identity() {
+        let temp = tempfile::tempdir().unwrap();
+        let options = || LocalEmbeddingOptions::new(temp.path());
+        assert_eq!(options().weights.path, MODEL_ASSET.path);
+        let repo = temp.path().join(model_repository().folder_name());
+        fs::create_dir_all(repo.join("refs")).unwrap();
+        fs::write(
+            repo.join("refs").join(LOCAL_EMBEDDING_MODEL_REVISION),
+            LOCAL_EMBEDDING_MODEL_REVISION,
+        )
+        .unwrap();
+        let snapshot = repo.join("snapshots").join(LOCAL_EMBEDDING_MODEL_REVISION);
+        fs::create_dir_all(snapshot.join("onnx")).unwrap();
+        for asset in [
+            LEGACY_MODEL_ASSET,
+            TOKENIZER_ASSET,
+            CONFIG_ASSET,
+            SPECIAL_TOKENS_ASSET,
+            TOKENIZER_CONFIG_ASSET,
+        ] {
+            fs::write(snapshot.join(asset.path), []).unwrap();
+        }
+        let legacy = options();
+        assert_eq!(legacy.weights.path, LEGACY_MODEL_ASSET.path);
+        assert_eq!(legacy.metadata().input_version, LEGACY_INPUT_VERSION);
+        fs::write(snapshot.join(MODEL_ASSET.path), []).unwrap();
+        assert_eq!(options().weights.path, MODEL_ASSET.path);
+        assert_ne!(
+            options().metadata().input_version,
+            legacy.metadata().input_version
+        );
     }
 
     #[test]
@@ -319,7 +400,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "downloads and loads the pinned 487 MB production model"]
+    #[ignore = "downloads and loads the pinned 129 MiB production model"]
     fn pinned_production_model_embeds_polish_and_english_locally() {
         let cache = std::env::var_os("CASTLE_MODEL_TEST_CACHE")
             .map(PathBuf::from)
@@ -336,7 +417,7 @@ mod tests {
             .unwrap();
         let query = provider
             .embed_query(
-                "Jaka jest stolica Polski?",
+                "What is the capital of Poland?",
                 &EmbeddingCancellationToken::new(),
             )
             .unwrap();
