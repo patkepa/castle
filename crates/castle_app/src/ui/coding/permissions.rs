@@ -12,8 +12,8 @@ use crate::{
 use gpui::{Anchor, Div, PromptLevel, div, rgb};
 use gpui_kit::component::{Disableable, Side, menu::DropdownMenu};
 
-const DEFAULT: &str = "Default permissions";
-const FULL: &str = "Full access";
+pub(super) const DEFAULT: &str = "Default permissions";
+pub(super) const FULL: &str = "Full access";
 
 impl Coding {
     fn set_permissions(&mut self, permissions: Permissions, cx: &mut Context<CastleApp>) {
@@ -24,7 +24,7 @@ impl Coding {
 }
 
 impl CastleApp {
-    fn choose_permissions(
+    pub(super) fn choose_permissions(
         &mut self,
         permissions: Permissions,
         window: &mut Window,
