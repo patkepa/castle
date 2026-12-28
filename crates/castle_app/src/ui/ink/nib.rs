@@ -1,6 +1,9 @@
 //! A Pencil pen has a round pressure-sensitive tip. The highlighter has a
 //! chisel tip whose long axis follows the azimuth plus barrel roll.
-use super::{Kind, mark::InkPath};
+use super::{
+    Kind,
+    mark::{InkPath, rounded_line},
+};
 use gpui::{Pixels, Point, point, px};
 use std::fmt::Write;
 
@@ -68,16 +71,96 @@ impl Nib {
     }
 }
 
-// Fill all ellipses and the strips joining them with the same winding in
-// one path so overlapping parts of a highlighter stroke stay translucent.
+// Fill both edges and the tips with the same winding in one path so
+// overlapping parts of a highlighter stroke stay translucent.
 pub(super) fn outline(
     kind: Kind,
     width: f32,
     samples: impl Iterator<Item = (Point<Pixels>, Nib)>,
 ) -> InkPath {
     let mut path = lyon_path::Path::builder().with_svg();
-    let mut previous: Option<(Point<Pixels>, Tip)> = None;
-    for (center, nib) in samples {
+    let mut samples = samples
+        .map(|(center, nib)| (center, Tip::new(kind, width, nib)))
+        .peekable();
+    let mut incoming: Option<Segment> = None;
+    let mut edges = Vec::new();
+    while let Some((center, tip)) = samples.next() {
+        let outgoing = samples
+            .peek()
+            .and_then(|(next, other)| Segment::new(*next - center, &tip, other));
+        if let (Some(a), Some(b)) = (&incoming, &outgoing)
+            && a.smooth_join(b)
+        {
+            // Bisect the turn independently of the speed on either side.
+            let edge = tip.edge(a.normal + b.normal);
+            edges.push((center - edge, center + edge));
+        } else {
+            // End the strip at sharp turns instead of folding it over
+            // itself. One tip rounds the join and also handles single taps.
+            if let Some(a) = incoming {
+                edges.push((center - a.end, center + a.end));
+                path.move_to(edges[0].0.into());
+                rounded_line(&mut path, edges.iter().map(|e| e.0), width);
+                path.line_to((center + a.end).into());
+                rounded_line(&mut path, edges.iter().rev().map(|e| e.1), width);
+                path.close();
+                edges.clear();
+            }
+            tip.stamp(&mut path, center);
+            if let Some(b) = &outgoing {
+                edges.push((center - b.start, center + b.start));
+            }
+        }
+        incoming = outgoing;
+    }
+    path
+}
+
+fn dot(a: Point<Pixels>, b: Point<Pixels>) -> f32 {
+    f32::from(a.x) * f32::from(b.x) + f32::from(a.y) * f32::from(b.y)
+}
+
+struct Segment {
+    normal: Point<Pixels>,
+    max_shift: f64,
+    start: Point<Pixels>,
+    end: Point<Pixels>,
+}
+
+impl Segment {
+    fn new(delta: Point<Pixels>, from: &Tip, to: &Tip) -> Option<Self> {
+        let length = delta.magnitude();
+        if length == 0. {
+            return None;
+        }
+        let normal = point(-delta.y, delta.x) * (1. / length as f32);
+        let mut segment = Self {
+            normal,
+            max_shift: length,
+            start: from.edge(normal),
+            end: to.edge(normal),
+        };
+        // A sudden change in pressure or roll can cross the two edges.
+        // Stamp both tips and bridge only their inscribed circles.
+        if (segment.end - segment.start).magnitude() >= length {
+            segment.max_shift = 0.;
+            segment.start = normal * from.1.magnitude() as f32;
+            segment.end = normal * to.1.magnitude() as f32;
+        }
+        Some(segment)
+    }
+
+    fn smooth_join(&self, next: &Self) -> bool {
+        // A tight bend can make the inside edge double back on itself.
+        dot(self.normal, next.normal) > 0.5
+            && (next.start - self.end).magnitude() < self.max_shift.min(next.max_shift)
+    }
+}
+
+struct Tip(Point<Pixels>, Point<Pixels>);
+
+impl Tip {
+    fn new(kind: Kind, width: f32, nib: Nib) -> Self {
         let radius = width * nib.scale() as f32 * 0.5;
         let (sin, cos) = f32::from(nib.degrees).to_radians().sin_cos();
         let minor = if kind == Kind::Highlighter {
@@ -87,7 +170,11 @@ pub(super) fn outline(
         };
         let a = point(px(radius * cos), px(radius * sin));
         let b = point(px(-minor * sin), px(minor * cos));
-        let tip = Tip(a, b);
+        Self(a, b)
+    }
+
+    fn stamp(&self, path: &mut InkPath, center: Point<Pixels>) {
+        let Self(a, b) = *self;
         // Four quarter ellipses.
         path.move_to((center + a).into());
         let (opposite_a, opposite_b) = (a * -1., b * -1.);
@@ -104,34 +191,53 @@ pub(super) fn outline(
             );
         }
         path.close();
-        if let Some((start, old)) = previous {
-            let delta = center - start;
-            if delta != Point::default() {
-                let normal = point(-delta.y, delta.x);
-                let from = old.edge(normal);
-                let to = tip.edge(normal);
-                path.move_to((start - from).into());
-                path.line_to((center - to).into());
-                path.line_to((center + to).into());
-                path.line_to((start + from).into());
-                path.close();
-            }
-        }
-        previous = Some((center, tip));
     }
-    path
-}
 
-struct Tip(Point<Pixels>, Point<Pixels>);
-
-impl Tip {
     /// Point on the rotated ellipse furthest along the segment normal.
     fn edge(&self, normal: Point<Pixels>) -> Point<Pixels> {
-        let dot = |v: Point<Pixels>| {
-            f32::from(normal.x) * f32::from(v.x) + f32::from(normal.y) * f32::from(v.y)
-        };
-        let (x, y) = (dot(self.0), dot(self.1));
+        let (x, y) = (dot(normal, self.0), dot(normal, self.1));
         let length = x.hypot(y).max(f32::EPSILON);
         self.0 * (x / length) + self.1 * (y / length)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pencil_smooths_gentle_bends_but_caps_reversals_and_sudden_pressure_changes() {
+        let tip = |force| {
+            Tip::new(
+                Kind::Pen,
+                20.,
+                Nib::new(Kind::Pen, Some(force), 0., 0., None),
+            )
+        };
+        let light = tip(0.);
+        let segment = |x, y, end: &Tip| Segment::new(point(px(x), px(y)), &light, end).unwrap();
+        let incoming = segment(8., 0., &light);
+        assert!(incoming.smooth_join(&segment(10., 4., &light)));
+        assert!(!incoming.smooth_join(&segment(-8., 0., &light)));
+        assert!(!incoming.smooth_join(&segment(3., 0., &tip(1.))));
+        assert!(Segment::new(Point::default(), &light, &light).is_none());
+    }
+
+    #[test]
+    fn rolling_a_chisel_in_place_keeps_the_join_inside_both_tips() {
+        let chisel = |angle| {
+            Tip::new(
+                Kind::Highlighter,
+                40.,
+                Nib::new(Kind::Highlighter, None, angle, 0., None),
+            )
+        };
+        let a = chisel(0.);
+        let b = chisel(1.);
+        let join = Segment::new(point(px(2.), px(0.)), &a, &b).unwrap();
+        assert_eq!(join.start.x, px(0.));
+        assert_eq!(join.end.x, px(0.));
+        assert!(join.start.y > px(0.) && join.end.y > px(0.));
+        assert!(!join.smooth_join(&join));
     }
 }

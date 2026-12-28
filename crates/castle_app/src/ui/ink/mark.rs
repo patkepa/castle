@@ -312,8 +312,35 @@ impl Mark {
         ])
     }
 
+    /// Smooth small steps in the input before zoom magnifies them. Keep one
+    /// position per sample so pressure and rotation stay with the pen.
     fn centerline(&self) -> impl Iterator<Item = Position> + '_ {
-        self.points.iter().copied()
+        let points = &self.points;
+        points.iter().enumerate().map(|(i, &p)| {
+            if i == 0 || i + 1 == points.len() {
+                return p;
+            }
+            let (a, b) = (points[i - 1], points[i + 1]);
+            if (p.0 - a.0) * (b.0 - p.0) + (p.1 - a.1) * (b.1 - p.1) <= 0. {
+                return p;
+            }
+            // A seven-point binomial filter, applied only across the stroke.
+            // Uneven pointer speed shouldn't slide samples along a line.
+            let (mut dx, mut dy) = (0., 0.);
+            for (step, weight) in [(1, 15. / 32.), (2, 6. / 32.), (3, 1. / 32.)] {
+                if i < step || i + step >= points.len() {
+                    break;
+                }
+                let (x, y) = offset_from(p, points[i - step], points[i + step]);
+                dx += x * weight;
+                dy += y * weight;
+            }
+            // Fade out at larger bends. Bound the shift to a fifth of the
+            // local width, regardless of spacing or the current zoom.
+            let limit = (self.radius(i) * 0.4).powi(2);
+            let weight = limit / (dx * dx + dy * dy).max(limit);
+            (p.0 - dx * weight, p.1 - dy * weight)
+        })
     }
 
     /// A diagram needs only the validated stroke, without edit metadata.
@@ -339,7 +366,7 @@ impl Mark {
         let width = self.width;
         let (x, y) = self.points[0];
         write!(out, r##"<path stroke="#{color:06x}" stroke-width="{width}" opacity="{opacity}" stroke-linecap="round" stroke-linejoin="round" fill="none" d="M{x},{y} L{x},{y}"##).unwrap();
-        for &(x, y) in &self.points[1..] {
+        for (x, y) in self.centerline().skip(1) {
             write!(out, " {x},{y}").unwrap();
         }
         if let Some([(a, b), (c, d), (e, f)]) = self.arrowhead() {
@@ -360,7 +387,7 @@ impl Mark {
         }
         json!({
             "color": self.color, "alpha": alpha,
-            "width": self.width, "points": self.points, "head": self.arrowhead()
+            "width": self.width, "points": self.centerline().collect::<Vec<_>>(), "head": self.arrowhead()
         })
     }
 
@@ -396,14 +423,25 @@ impl Mark {
                 .reduce(Rect::union)
                 .unwrap();
         }
-        self.points
+        let bounds = self
+            .points
             .iter()
             .copied()
             .chain(self.arrowhead().into_iter().flatten())
             .enumerate()
             .map(|(i, point)| Rect::around(point, self.radius(i)))
             .reduce(Rect::union)
-            .unwrap()
+            .unwrap();
+        // A wide Pencil sample can move towards a narrower neighbor. Keep
+        // both the original samples and the full rendered tip in the bounds.
+        if self.nibs.is_empty() {
+            return bounds;
+        }
+        self.centerline()
+            .enumerate()
+            .fold(bounds, |bounds, (i, p)| {
+                bounds.union(Rect::around(p, self.radius(i)))
+            })
     }
 
     pub(in crate::ui) fn hit(&self, from: Position, to: Position, radius: f64) -> bool {
@@ -413,9 +451,12 @@ impl Mark {
         if self.points.len() == 1 {
             return distance_to(self.points[0], from, to) <= radius + self.radius(0);
         }
-        self.points.windows(2).enumerate().any(|(i, pair)| {
+        let mut previous = self.points[0];
+        self.centerline().skip(1).enumerate().any(|(i, point)| {
             let reach = radius + self.radius(i).max(self.radius(i + 1));
-            near_segment(from, to, pair[0], pair[1], reach)
+            let hit = near_segment(from, to, previous, point, reach);
+            previous = point;
+            hit
         }) || self.arrowhead().is_some_and(|head| {
             head.windows(2)
                 .any(|p| near_segment(from, to, p[0], p[1], radius + self.width / 2.))
@@ -540,11 +581,16 @@ pub(super) fn rounded_line(
     path.line_to(center.into());
 }
 
-fn distance_to(p: Position, a: Position, b: Position) -> f64 {
+fn offset_from(p: Position, a: Position, b: Position) -> Position {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let (x, y) = (p.0 - a.0, p.1 - a.1);
     let t = ((x * dx + y * dy) / (dx * dx + dy * dy).max(f64::EPSILON)).clamp(0., 1.);
-    (x - t * dx).hypot(y - t * dy)
+    (x - t * dx, y - t * dy)
+}
+
+fn distance_to(p: Position, a: Position, b: Position) -> f64 {
+    let (x, y) = offset_from(p, a, b);
+    x.hypot(y)
 }
 
 // Test the entire eraser sweep, including crossings between sparse events.
@@ -562,6 +608,44 @@ fn near_segment(a: Position, b: Position, c: Position, d: Position, reach: f64) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zooming_a_pixel_stepped_diagonal_smooths_the_line_without_changing_saved_samples() {
+        // A two-pixel pen at 25% zoom. At 200%, each input pixel spans eight pixels.
+        let mut pen = Mark::new(Kind::Pen, 0, 8., (0., 0.));
+        for i in 1..=16 {
+            pen.extend((8. * i as f64, 4. * f64::from((i + 1) / 2)), 0.25, false);
+        }
+        let saved = pen.write("line");
+        let restored = Mark::read(&saved).unwrap();
+        let line: Vec<_> = restored.centerline().collect();
+        assert_eq!(line.len(), pen.points.len());
+        assert_eq!((line[0], line[16]), pen.endpoints());
+        let steps = |points: &[Position]| {
+            points
+                .windows(3)
+                .map(|p| distance_to(p[1], p[0], p[2]))
+                .sum::<f64>()
+        };
+        assert!(steps(&line) < steps(&pen.points) * 0.15);
+        assert_eq!(restored.write("line"), saved);
+        assert_eq!(restored.preview("line").points, pen.points);
+    }
+
+    #[test]
+    fn smoothing_preserves_corners_reversals_and_unevenly_spaced_straight_lines() {
+        let mut pen = Mark::new(Kind::Pen, 0, 4., (0., 0.));
+        for p in [(2., 0.), (30., 0.), (34., 0.), (50., 0.)] {
+            pen.extend(p, 1., true);
+        }
+        assert!(pen.centerline().eq(pen.points.iter().copied()));
+        for p in [(50., 20.), (50., 10.)] {
+            pen.extend(p, 1., true);
+        }
+        assert_eq!(pen.centerline().nth(4), Some((50., 0.)));
+        assert_eq!(pen.centerline().nth(5), Some((50., 20.)));
+        assert!(pen.hit((50., 20.), (50., 20.), 0.));
+    }
 
     #[test]
     fn long_previews_keep_their_prefix_tip_and_pressure_without_changing_saved_ink() {
