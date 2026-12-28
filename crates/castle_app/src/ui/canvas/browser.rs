@@ -37,6 +37,7 @@ pub(super) struct Browser {
     pub(super) view: WebView,
     frame: Cell<Option<Placement>>,
     blocked: Cell<bool>,
+    clip: Cell<Bounds<Pixels>>,
     _events: gpui::Task<()>,
 }
 
@@ -101,7 +102,12 @@ impl CastleApp {
 
     // Child windows composite above GPUI. Yield to dialogs, gestures and cards
     // drawn later in the board's paint order, keeping the page alive.
-    pub(super) fn prepare_browsers(&self, active: &OpenCanvas, nodes: &[usize]) {
+    pub(super) fn prepare_browsers(
+        &self,
+        active: &OpenCanvas,
+        nodes: &[usize],
+        insets: &gpui::Edges<Pixels>,
+    ) {
         if active.browsers.is_empty() {
             return;
         }
@@ -110,7 +116,7 @@ impl CastleApp {
             || self.editor.is_some()
             || self.library_chooser_visible
             || self.library_context.is_some()
-            || self.canvas.creating
+            || self.canvas.creating.is_some()
             || active.document_menu
             || active.find.is_some()
             || active.card_dialog.is_some()
@@ -122,7 +128,14 @@ impl CastleApp {
             || active.connection.picking()
             || active.connection.drop_menu().is_some();
         let data = &active.document.data.nodes;
+        let clip = page_area(
+            active.scroll.bounds(),
+            active.details_open,
+            !active.selected.is_empty() || active.selected_edge.is_some(),
+            insets,
+        );
         for (id, page) in &active.browsers {
+            page.clip.set(clip);
             let visible = !blocked
                 && nodes
                     .iter()
@@ -148,28 +161,19 @@ impl CastleApp {
     }
 }
 
-// These insets correspond to the floating tools, inspector and selection bar.
-fn page_area(mut area: Bounds<Pixels>, details: bool, selected: bool) -> Bounds<Pixels> {
-    // Native child windows would otherwise cover the drawing tools, which
-    // wrap into several columns on a short board.
-    let action = crate::ui::form_factor::FormFactor::current()
-        .metrics()
-        .canvas_action;
-    let tools = crate::ui::ink::ToolbarLayout::new(area.size, action);
-    area.size.height -= if area.size.width < px(440.) {
-        px(112.)
-    } else {
-        px(64.)
-    };
-    if details {
-        area.size.width -= px(244.);
-    } else {
-        area.size.width -= tools.width + px(16.);
-    }
-    if selected {
-        area.origin.y += px(48.);
-        area.size.height -= px(48.);
-    }
+// Native child windows composite above GPUI, even during a toolbar move.
+fn page_area(
+    mut area: Bounds<Pixels>,
+    details: bool,
+    selected: bool,
+    insets: &gpui::Edges<Pixels>,
+) -> Bounds<Pixels> {
+    let right = insets.right.max(px(if details { 244. } else { 0. }));
+    let top = insets.top.max(px(if selected { 48. } else { 0. }));
+    area.origin.x += insets.left;
+    area.origin.y += top;
+    area.size.width -= insets.left + right;
+    area.size.height -= top + insets.bottom;
     area
 }
 
@@ -275,6 +279,7 @@ impl Browser {
             view,
             frame: Cell::new(None),
             blocked: Cell::new(false),
+            clip: Cell::default(),
             _events: events,
         })
     }
@@ -430,9 +435,6 @@ impl Browser {
             None
         };
         let page = Rc::downgrade(self);
-        let scroll = active.scroll.clone();
-        let details = active.details_open;
-        let selected = !active.selected.is_empty() || active.selected_edge.is_some();
         card.child(
             div()
                 .relative()
@@ -459,7 +461,7 @@ impl Browser {
                         |_, _, _| (),
                         move |bounds, (), window, _| {
                             let Some(page) = page.upgrade() else { return };
-                            let area = page_area(scroll.bounds(), details, selected);
+                            let area = page.clip.get();
                             page.place(
                                 bounds,
                                 area.intersect(&window.content_mask().bounds),
@@ -662,10 +664,16 @@ mod tests {
         }
     }
 
+    fn default_page_area(area: Bounds<Pixels>, details: bool, selected: bool) -> Bounds<Pixels> {
+        let edges = castle_runtime::ViewPreferences::default().canvas_tool_edges;
+        let layout = super::super::toolbars::Layout::new(area.size, px(32.), true, edges);
+        page_area(area, details, selected, &layout.insets)
+    }
+
     #[test]
     fn live_page_clip_reserves_canvas_controls_and_inspector() {
         let board = Bounds::new(point(px(120.), px(80.)), size(px(960.), px(690.)));
-        let clip = page_area(board, true, true);
+        let clip = default_page_area(board, true, true);
         assert_eq!(clip.origin, point(px(120.), px(128.)));
         assert_eq!(clip.size, size(px(716.), px(578.)));
         let page = Bounds::new(point(px(70.), px(140.)), size(px(900.), px(250.)));
@@ -673,7 +681,7 @@ mod tests {
         assert_eq!(visible.origin, point(px(120.), px(140.)));
         assert_eq!(visible.size, size(px(716.), px(250.)));
         assert_eq!(
-            page_area(board, false, false).size,
+            default_page_area(board, false, false).size,
             size(px(896.), px(626.))
         );
     }
@@ -681,10 +689,10 @@ mod tests {
     #[test]
     fn compact_board_keeps_both_tool_rows_accessible() {
         let board = Bounds::new(point(px(0.), px(0.)), size(px(400.), px(520.)));
-        assert_eq!(page_area(board, false, false).size.height, px(408.));
+        assert_eq!(default_page_area(board, false, false).size.height, px(408.));
         let short = Bounds::new(point(px(0.), px(0.)), size(px(600.), px(240.)));
-        assert_eq!(page_area(short, false, false).size.width, px(496.));
+        assert_eq!(default_page_area(short, false, false).size.width, px(496.));
         let tiny = Bounds::new(point(px(0.), px(0.)), size(px(200.), px(80.)));
-        assert!(page_area(tiny, true, true).is_empty());
+        assert!(default_page_area(tiny, true, true).is_empty());
     }
 }

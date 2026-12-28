@@ -22,10 +22,10 @@ Ask for a plan, a review or an implementation in the same conversation.
 
 ## Account and permissions
 
-The [launcher](../crates/castle_runtime/src/coding/process.rs) looks for
+The [shared launcher](../crates/castle_runtime/src/ai/cli/process.rs) looks for
 `codex` on PATH and in common standalone and Homebrew locations. Use a
 recent CLI supporting `app-server --forced-login-method chatgpt` and the v2
-protocol (developed against 0.180.0). The [adapter](../crates/castle_runtime/src/coding/codex.rs)
+protocol (developed against 0.180.0). The [shared Codex connection](../crates/castle_runtime/src/ai/cli/codex.rs)
 initializes the client and calls `account/read`. It accepts a ChatGPT
 account only. Browser sign-in uses `account/login/start` and a matching
 completion notification, then checks the account again. Codex stores and
@@ -105,6 +105,12 @@ forms are declined. Unsupported callbacks return an error.
   answer stays in view, and a failed step is counted on the folded line.
 - Point at an answer for its actions: copy, edit the prompt again, save a
   note or create a task. The latest answer always shows them.
+- When a local turn hits a usage limit, Castle shows the reset time and
+  sends a continuation in the same chat when usage returns. Keep Castle
+  open. You can switch chats, choose **Cancel auto-resume**, or send a
+  message yourself to replace the scheduled continuation. Drafts stay
+  untouched and the queue stays paused. If the agent supplies no reset
+  time, resume manually.
 - **Stop** interrupts the turn and leaves applied edits in place. After
   interruption or failure, review the paused queue before choosing
   **Send next**. Pending requests stay with the originating thread.
@@ -149,6 +155,16 @@ The composer’s project menu lets you change projects until the first message.
 It keeps the draft and removes files attached from the previous project.
 **Search** uses loaded messages and thread titles. Load earlier turns or
 older threads to extend the results.
+
+For a new local thread, Castle shows the first line while the agent works.
+When the first turn succeeds, Castle asks the same signed-in CLI for a
+short title in your language. This uses a little extra quota on that
+account. It sends excerpts of your message and the agent's reply to
+GPT-6 Luna for Codex or Haiku 5.5 for Claude. Castle adds no attachments,
+review comments or tool logs to the request. If the task fails or that
+model is unavailable, the first line stays. Castle saves the title locally
+for that account. A manual rename always wins. Existing threads keep their
+names.
 
 Select the thread’s title to rename it. Use the pin and archive icons
 on the right of the header or right-click the header to fork, compact
@@ -268,8 +284,10 @@ The default folder and hidden projects are saved on
 this device in `code/projects.json`, apart from any agent account.
 
 The [runtime interface](../crates/castle_runtime/src/coding.rs) separates
-GPUI actions and events from transport details. Keep provider-specific
-requests in the adapters.
+GPUI actions and events from transport details. Agents and
+[AI tasks](ai-tasks.md#shared-desktop-connections) use the same CLI
+launchers, account checks, model catalogs and usage reports. Keep
+workspaces, thread actions and approval handling in the coding adapters.
 
 ## Claude
 
@@ -285,8 +303,9 @@ checked against CLI 2.1.358. A later CLI can change them.
 > say how this applies to an app that drives the user’s own CLI. Ask
 > Anthropic before distributing Castle with this feature.
 
-**Account.** Castle has no Claude sign-in and never reads credentials. It
-asks a short-lived `claude` process for the account, models and usage. Only
+**Account.** Castle has no Claude sign-in and never reads credentials. The
+[shared probe](../crates/castle_runtime/src/ai/cli/claude.rs) asks a
+short-lived `claude` process for the account, models and usage. Only
 a Claude subscription is accepted. Castle removes API keys and provider
 settings from the environment it passes on, and refuses an account that
 reports either. The check repeats when a thread’s process starts, before

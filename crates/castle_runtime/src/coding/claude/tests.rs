@@ -2,7 +2,7 @@
 //! sign-in or contact a model.
 use super::*;
 use crate::coding::{Attachment, Options};
-use std::{fs, os::unix::fs::PermissionsExt};
+use std::{env, fs, os::unix::fs::PermissionsExt, path::Path};
 
 const STORED: &str = "61fa6b97-ca45-4adf-a68b-453a4b792c24";
 
@@ -483,4 +483,56 @@ fn message_with_image(folder: &Workspace) -> Action {
         options.attachments = vec![Attachment::Image("missing.png".into())];
     }
     action
+}
+
+#[tokio::test]
+async fn first_follow_up_after_a_limit_reopens_the_same_conversation_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = project(temp.path());
+    let cli = cli(
+        temp.path(),
+        r#"
+ready
+expect 'Edit the library'
+init
+if [ ! -f ../limited ]; then
+    touch ../limited
+    echo '{"type":"result","is_error":true,"result":"You’ve hit your 5-hour limit · resets 5am (Europe/Warsaw)"}'
+    # The stale process would fail confirmation on another prompt.
+    expect 'Edit the library'
+    mode=wrong
+    init
+else
+    say b Continued
+    finish
+fi
+cat >/dev/null
+"#,
+    );
+    let mut id = None;
+    let mut limited = false;
+    host(cli, |event, send| {
+        match event {
+            Event::Ready { .. } => send.send(message(7, &folder, None, None)).unwrap(),
+            Event::Thread(7, Update::Opened { id: opened, .. }) => {
+                if let Some(original) = &id {
+                    assert_eq!(original, &opened);
+                }
+                id = Some(opened);
+            }
+            Event::Thread(7, Update::Finished(Some(error))) => {
+                assert!(!limited && error.contains("5-hour limit"), "{error}");
+                limited = true;
+                send.send(message(7, &folder, id.clone(), None)).unwrap();
+            }
+            Event::Thread(7, Update::Finished(None)) => return true,
+            _ => {}
+        }
+        false
+    })
+    .await;
+    assert!(limited);
+    let starts = starts(temp.path());
+    assert_eq!(starts.len(), 2);
+    assert!(starts[1].contains(&format!("--resume {}", id.unwrap())));
 }

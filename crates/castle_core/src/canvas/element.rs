@@ -90,7 +90,7 @@ impl CanvasNode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CanvasDocument, CanvasLibrary, JsonCanvas};
+    use crate::{CanvasLibrary, JsonCanvas};
 
     fn sample() -> JsonCanvas {
         JsonCanvas::parse(r#"{"nodes":[{"id":"a","type":"text","x":0,"y":0,"width":200,"height":120,"text":"Visits","castleElement":{"kind":"castle.map","version":1,"extra":42,"data":{"pins":[{"id":"p","extra":3}]}}}]}"#).unwrap()
@@ -124,7 +124,7 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_elements_survive_managed_saves_and_standalone_exports() {
+    fn unsupported_elements_survive_saving_and_reopening_a_canvas() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         let library = CanvasLibrary::new(&root);
@@ -141,9 +141,7 @@ mod tests {
                 .save(&file.file.relative_path, &file.revision, board.clone())
                 .unwrap();
             let saved = library.read(&file.file.relative_path).unwrap();
-            let path = root.join("copy.canvas");
-            CanvasDocument::export_local(&path, None, saved.data).unwrap();
-            assert_eq!(CanvasDocument::open_local(&path).unwrap().data, board);
+            assert_eq!(saved.data, board);
         }
     }
 }

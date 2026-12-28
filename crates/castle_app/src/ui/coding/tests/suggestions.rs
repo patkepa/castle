@@ -581,7 +581,6 @@ fn picker_stays_with_its_thread_and_distinguishes_notes_with_the_same_title(
 
 #[gpui::test]
 fn task_action_and_queued_context_keep_the_selected_versions(cx: &mut gpui::TestAppContext) {
-    use crate::ui::canvas::Board;
     let temp = tempfile::tempdir().unwrap();
     crate::ui::copy_example_library(&temp.path().join("Example"));
     let mut cx = native_text(cx);
@@ -635,7 +634,8 @@ fn task_action_and_queued_context_keep_the_selected_versions(cx: &mut gpui::Test
         };
         app.coding.event(Event::Thread(key, opened), cx);
     });
-    let file = temp.path().join("local.canvas");
+    let client = session.client();
+    let board = client.create_canvas("Diagram".into()).unwrap();
     let diagram = r##"{
         "nodes":[
             {"id":"a","type":"text","text":"Gateway","x":0,"y":0,"width":150,"height":100},
@@ -644,16 +644,25 @@ fn task_action_and_queued_context_keep_the_selected_versions(cx: &mut gpui::Test
         "edges":[{"id":"ba","fromNode":"a","toNode":"b","fromEnd":"arrow","toEnd":"none","label":"reads"}],
         "castleDrawings":[{"id":"ink","version":1,"kind":"arrow","color":"#ff0000","width":4,"points":"30,60 70,80"}]
     }"##;
-    fs::write(&file, diagram).unwrap();
+    let path = board.file.relative_path;
+    let board = client
+        .save_canvas(
+            path.clone(),
+            board.revision,
+            castle_runtime::JsonCanvas::parse(diagram).unwrap(),
+        )
+        .unwrap();
     cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             app.drop_code_document(&Document::Note(id.clone()), window, cx);
-            app.drop_code_document(&Document::Canvas(Board::Local(file.clone())), window, cx);
+            app.drop_code_document(&Document::Canvas(path.clone()), window, cx);
         })
     });
     cx.run_until_parked();
     assert_eq!(attached(&app, cx).len(), 2);
-    fs::remove_file(file).unwrap();
+    client
+        .save_canvas(path, board.revision, Default::default())
+        .unwrap();
     cx.simulate_input("Review the plan");
     click(cx, "code-queue");
     let original = session.client().read_source(id).unwrap();

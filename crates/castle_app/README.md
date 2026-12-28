@@ -72,6 +72,11 @@ and release to finish. **Escape** or the × button discards the recording.
 On Mac, **Edit → Toggle Dictation** also works. The Agents composer and the
 note toolbar above the software keyboard both have microphone buttons.
 
+On iPadOS 26 or later with Apple Pencil Pro, focus a text field outside drawing
+mode. Squeeze once, then squeeze again within half a second and hold. Wait for
+**Listening**, speak, and release to insert the text. The shortcut respects
+**Off** and **Run Shortcut** in the system Pencil squeeze settings.
+
 Castle shows a live preview and replaces the selection once when you finish.
 Undo restores the original text. Review dictated prompts in Agents before sending.
 Changing fields, switching documents or leaving the window cancels dictation.
@@ -146,6 +151,10 @@ and the header show that branch, marked **worktree**, and **Changes** shows
 everything done there since it branched off, committed or not. When the
 worktree is gone, the chat shows the project’s folder again.
 
+On Mac, choose **Open in** at the top of a chat to open its current folder
+or worktree in an installed editor, Terminal or Finder. Choose **Other
+application…** to pick another app.
+
 Hover over a row for its **…** menu, or right-click it:
 
 - **Archive thread** hides a thread and deletes nothing. Restore it from
@@ -211,8 +220,12 @@ storage and undo limits.
 
 ## Canvas
 
+Choose **New canvas** in the sidebar, enter a title, then press **Return**
+or choose **Create canvas**. Castle saves the board in the current project.
+Select its title in the sidebar to return to it.
+
 Double-click empty space and start typing, or right-click to place a card.
-Press **F** to place a note or file, then search by title or path. Use the
+Press **F** to place a note, then search by title. Use the
 arrow keys to highlight a result and **Return** to add it. **Esc** clears
 the selection and returns focus to the board. It also cancels placement
 or reverts an unapplied inspector edit.
@@ -221,12 +234,11 @@ Double-click a text card to edit it in place. Markdown turns into formatting as
 you type, just as it does in Notes. In **Card properties**, choose **Apply** to
 commit a draft or **Revert field** to restore the card.
 
-Double-click the board's name in the toolbar to rename it. **Return** or a
-click elsewhere saves the name, and **Esc** keeps the old one. Castle renames
-the `.canvas` file and updates the links Castle made to it in notes and other
-boards. A standalone `.canvas` file keeps its name.
+Double-click the title in the toolbar to rename the board. **Return** or a
+click elsewhere saves the new title, and **Esc** keeps the old one. Castle
+updates links to this board in notes and other boards.
 
-On a library board, press **⌘V** to add a copied image at the center of the
+Press **⌘V** to add a copied image at the center of the
 view, or right-click empty space and choose **Paste image** to place it there.
 You can also choose **Paste image** from the board menu. While you edit a
 text card, pasting inserts the image at the cursor.
@@ -238,12 +250,35 @@ text card, pasting inserts the image at the cursor.
   ten units. Dragging a group moves cards fully inside its frame when the
   drag begins. Resizing the frame leaves its contents in place.
 
-Use the tools on the right edge to draw over the board. Choose **Pen (P)**,
+The canvas tools start at the bottom center and the drawing tools on the
+right. On iPad, touch and hold either toolbar until its border lights up,
+then drag it to an edge. Pinch to zoom on iPad. On desktop, hold **Alt**
+(**Option** on Mac) while dragging a toolbar. Dropping one toolbar on the
+other swaps their positions. Each project remembers both positions.
+
+To draw over the board, choose **Pen (P)**,
 **Highlighter (H)** or **Arrow**, then drag across empty space, cards or
 connections. While drawing, press **A** to switch to arrows.
-The color dot opens the ink and thickness controls. Use
-**Eraser (E)** to remove whole strokes. Each stroke or eraser swipe undoes
-in one step. Press **V** or **Esc** to return to selection.
+Press **V** or **Esc** to return to selection.
+
+Click **Eraser** to choose a mode. **Object** (the default) removes a whole
+stroke. **Partial** erases only the ink under the tip. Choose a diameter of
+4, 8, 16, 32 or 64 px in the eraser menu or with the size button. The eraser
+keeps its own size. Press **E** to return to the last eraser mode.
+
+Each stroke or eraser swipe undoes in one step. If you cut a stroke into
+pieces, **Object** still removes those pieces together. Older Castle versions
+preserve partially erased strokes in the project but cannot display them.
+
+The line beside the color dot shows the current stroke size. Click it to
+choose one of five widths. Pen and Arrow share their size and color.
+Highlighter has its own settings.
+
+Click the color dot to choose a swatch or open **Color wheel**. Drag around
+the wheel to change hue, toward the center to soften the color, and along
+the bar below to change brightness. **Save** adds the current color to the
+project's swatches on Canvas, in notes and on the calendar. To remove one,
+select it in the wheel and click **Remove**. Existing strokes keep their color.
 
 Start and finish a stroke on the same card to attach it. The drawing moves,
 copies and deletes with that card. Where cards overlap, the front card
@@ -261,8 +296,7 @@ different cards, the stroke stays on the board above the cards.
 Hold **Space** and drag to pan the board while drawing. By default, draw
 with one finger and use two fingers to pan or zoom. With **Only Draw with
 Apple Pencil** on iPad, one finger pans instead. **Shift+1** fits
-the board. Castle saves ink in the `castleDrawings` extension on the
-document or its cards. Other readers may ignore or discard this extension.
+the board. Castle saves ink with the board or the card it belongs to.
 
 Select a card to resize it. Drag one of its corners, or any point along a
 side. Hold **Shift** on a corner to keep the card's proportions. **Esc**
@@ -288,7 +322,7 @@ The arrow takes the colour of the status of the task it leaves. Click it to
 change what it means, swap its direction, or remove it. Relations are saved
 in the tasks, so every canvas that shows both tasks draws the same arrow.
 
-Press **M** or drop a PDF onto a library board to read it in Canvas. On Mac
+Press **M** or drop a PDF onto a board to read it in Canvas. On Mac
 and iPad, pages fit the card's width. Select the card and scroll over the
 pages, drag the scrollbar, or use the arrows beside the page number.
 **Page Up** and **Page Down** move by one screen with a little overlap.
@@ -296,9 +330,6 @@ pages, drag the scrollbar, or use the arrows beside the page number.
 **Option-scroll** works without selecting the card. On iPad, swipe inside
 the selected PDF to scroll and drag its header to move it. Ink follows the
 document as you scroll. Double-click the card to open the original file.
-
-Try the standalone [Field visits board](../../examples/canvas/field_visits.canvas)
-with **Open .canvas**. It contains three sample locations and a tally.
 
 Use **+** or press **A** in selection mode to search for an element and add
 it at the center of the view. To connect it to another card, drag a connector into empty
@@ -310,7 +341,7 @@ you place an element there.
   Drag a marker to move it. **Pins** lets you focus, edit or remove a
   location. **⌘F** searches pin labels. The active map requests background
   tiles as needed. Pins and coordinates remain available offline.
-  **Exporting the board includes exact coordinates.**
+  **Anyone with access to the project can see the exact coordinates.**
 - **Field tally** uses the bundled declarative widget example. **Add**
   and **Subtract** change its count. A duplicate keeps an independent count.
 
@@ -344,9 +375,25 @@ The browser uses Wry with the system WebView. The desktop backends target
 macOS WebKit, Windows WebView2, and Linux X11 with GTK 3 and WebKitGTK 4.1.
 The iOS app keeps opening web links externally.
 
-Switching boards saves changes to a library canvas and remembers the view
-for this library session. Export or discard changes to a standalone
-`.canvas` file before leaving it.
+Castle saves changes automatically. When you switch boards, Castle remembers
+your position and zoom for the rest of the session.
+
+## Moving calendar events by touch
+
+On iPhone and iPad, tap an event to edit it or hold it until the blue handles
+appear. Drag the middle to move it. You can lift your finger and drag again
+while the event stays selected. Tap empty space to clear the selection.
+
+In [Day](../../docs/screenshots/calendar-phone.png) and
+[Week](../../docs/screenshots/calendar-tablet.png), drag the top handle to
+change the start or the bottom handle to change the end. You can also hold
+either edge and drag in one gesture. Times move in 15-minute steps. Pause
+near the top or bottom while dragging to scroll through more hours.
+
+On iPad, drag between Week columns to change days. In Month, drag between
+dates or use the left and right handles to adjust the start and end dates.
+Release inside the grid to save or outside it to cancel. Moving or resizing
+a repeating event changes the series.
 
 ## Drawing on the calendar and notes
 
@@ -356,8 +403,9 @@ Canvas. While drawing, dragging selects no text and creates no events, and
 scrolling still moves the page. **⌘Z** and **⇧⌘Z** step through strokes. Press
 **Esc** or click **×** to stop.
 
-Hold **Alt** (**Option** on Mac) and drag the pencil or the open toolbar to
-any edge. Alt-click to cycle through right, bottom, left and top. The **…**
+On iPad, touch and hold the pencil or the open toolbar, then drag it to
+any edge. On desktop, hold **Alt** (**Option** on Mac) while dragging.
+Alt-click to cycle through right, bottom, left and top. The **…**
 menu also lets you move the tools, hide them or show them again. Hiding them
 stops drawing and leaves existing ink visible. Each project remembers these
 choices separately for Notes and Calendar.
@@ -390,13 +438,13 @@ Castle follows **Settings → Apple Pencil** while drawing.
   tip. Outside hover range, they open in the middle of the page. Squeeze
   again to dismiss them.
 - Set double-tap or squeeze to switch to the eraser and back, return to
-  the last tool, or show the color and thickness controls. Disabled gestures
+  the last tool, or open the color palette or stroke sizes. Disabled gestures
   and system shortcuts stay with iPadOS.
 - Turn on **Only Draw with Apple Pencil** to scroll a note or Calendar
   with one finger while drawing. You can still tap the toolbar with a finger.
 
-Undo removes a whole stroke. Reopening the project on another device keeps
-the stroke's shape. Older versions of Castle show it at a uniform width.
+Reopening the project on another device keeps the stroke's shape. Versions of
+Castle without pressure support show uncut Pencil strokes at a uniform width.
 
 ## Develop on macOS
 

@@ -1,6 +1,6 @@
 //! Strokes that are pinned to places on a page. The page says where each
 //! place is on the screen, so ink follows it when the layout changes.
-use super::{ERASER_RADIUS, Mark, Nib, Position, Tool, Tools};
+use super::{Eraser, Erasure, Mark, Nib, Position, Tool, Tools};
 use crate::ui::canvas::{geometry::Rect, viewport::CanvasViewport};
 use castle_runtime::{DrawingChange, DrawingFile, DrawingPage};
 use gpui::{Bounds, ContentMask, Pixels, Point, Window, point, px};
@@ -8,7 +8,7 @@ use serde::Serialize;
 use serde_json::Value;
 use std::{
     cell::RefCell,
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     hash::{BuildHasher, Hasher, RandomState},
     rc::Rc,
 };
@@ -139,13 +139,14 @@ enum Draft<P> {
     },
     Erase {
         previous: Point<Pixels>,
-        removed: HashSet<String>,
+        eraser: Eraser,
+        edits: HashMap<String, Option<Rc<Stroke<P>>>>,
     },
 }
 
-enum Step<P> {
-    Drew(Rc<Stroke<P>>),
-    Erased(Vec<Rc<Stroke<P>>>),
+struct Step<P> {
+    before: Vec<Rc<Stroke<P>>>,
+    after: Vec<Rc<Stroke<P>>>,
 }
 
 /// Strokes that a step added to the page and took from it.
@@ -279,7 +280,8 @@ impl<P: Clone> Layer<P> {
             }),
             Some(Tool::Erase) => Some(Draft::Erase {
                 previous: at,
-                removed: HashSet::new(),
+                eraser: tools.eraser(1.),
+                edits: HashMap::new(),
             }),
             None => None,
         };
@@ -305,20 +307,48 @@ impl<P: Clone> Layer<P> {
                 *frame = frame_of(pin).unwrap_or(*frame);
                 mark.extend_scaled(frame.local(at), frame.scale, last, nib);
             }
-            Some(Draft::Erase { previous, removed }) => {
-                for stroke in &self.strokes {
-                    if removed.contains(&stroke.id) {
+            Some(Draft::Erase {
+                previous,
+                eraser,
+                edits,
+            }) => {
+                for original in &self.strokes {
+                    let Some(stroke) = edits
+                        .get(&original.id)
+                        .map_or(Some(original), Option::as_ref)
+                    else {
                         continue;
-                    }
+                    };
                     let Some(frame) = frame_of(&stroke.pin) else {
                         continue;
                     };
-                    let (from, to) = (frame.offset(*previous), frame.offset(at));
-                    if (frame.clip.contains(previous) || frame.clip.contains(&at))
-                        && stroke.on_screen(frame.scale).0.hit(from, to, ERASER_RADIUS)
-                    {
-                        removed.insert(stroke.id.clone());
+                    if !frame.clip.contains(previous) && !frame.clip.contains(&at) {
+                        continue;
                     }
+                    let (from, to) = (frame.offset(*previous), frame.offset(at));
+                    let screen = stroke.on_screen(frame.scale);
+                    let sweep =
+                        Rect::around(from, eraser.radius).union(Rect::around(to, eraser.radius));
+                    if !screen.1.intersects(sweep) {
+                        continue;
+                    }
+                    let edit = match screen.0.erase(from, to, *eraser) {
+                        Erasure::Miss => continue,
+                        Erasure::All => None,
+                        Erasure::Cut(mark) => {
+                            let mark = scaled(&mark, (1. / frame.scale.0, 1. / frame.scale.1));
+                            let mut value = original.value.clone();
+                            mark.write_cut(&mut value);
+                            Some(Rc::new(Stroke {
+                                id: original.id.clone(),
+                                pin: original.pin.clone(),
+                                mark,
+                                value,
+                                on_screen: RefCell::default(),
+                            }))
+                        }
+                    };
+                    edits.insert(original.id.clone(), edit);
                 }
                 *previous = at;
             }
@@ -345,15 +375,26 @@ impl<P: Clone> Layer<P> {
                     Some((pin, to)) => (pin, mark.moved(|at| frame.within(at, &to))),
                     None => (pin, mark),
                 };
-                Step::Drew(Rc::new(Stroke::new(pin, mark)))
+                Step {
+                    before: Vec::new(),
+                    after: vec![Rc::new(Stroke::new(pin, mark))],
+                }
             }
-            Draft::Erase { removed, .. } => {
-                let erased = self.strokes.iter().filter(|s| removed.contains(&s.id));
-                let erased: Vec<_> = erased.cloned().collect();
-                if erased.is_empty() {
+            Draft::Erase { mut edits, .. } => {
+                if edits.is_empty() {
                     return None;
                 }
-                Step::Erased(erased)
+                let mut step = Step {
+                    before: Vec::new(),
+                    after: Vec::new(),
+                };
+                for stroke in &self.strokes {
+                    if let Some(edit) = edits.remove(&stroke.id) {
+                        step.before.push(stroke.clone());
+                        step.after.extend(edit);
+                    }
+                }
+                step
             }
         };
         let change = self.apply(&step, true);
@@ -368,21 +409,36 @@ impl<P: Clone> Layer<P> {
     }
 
     fn apply(&mut self, step: &Step<P>, forward: bool) -> Change<P> {
-        let (strokes, put) = match step {
-            Step::Drew(stroke) => (vec![stroke.clone()], forward),
-            Step::Erased(strokes) => (strokes.clone(), !forward),
-        };
-        self.strokes
-            .retain(|old| !strokes.iter().any(|stroke| stroke.id == old.id));
-        if put {
-            self.strokes.extend(strokes.iter().cloned());
-        }
-        let (put, remove) = if put {
-            (strokes, Vec::new())
+        let (before, after) = if forward {
+            (&step.before, &step.after)
         } else {
-            (Vec::new(), strokes)
+            (&step.after, &step.before)
         };
-        Change { put, remove }
+        let mut replacements: HashMap<_, _> = after.iter().map(|s| (&s.id, s)).collect();
+        let remove: Vec<_> = before
+            .iter()
+            .filter(|s| !replacements.contains_key(&s.id))
+            .cloned()
+            .collect();
+        // A cut replaces its original stroke in place, keeping the paint order.
+        self.strokes.retain_mut(|old| {
+            if let Some(new) = replacements.remove(&old.id) {
+                *old = new.clone();
+                true
+            } else {
+                !remove.iter().any(|s| s.id == old.id)
+            }
+        });
+        self.strokes.extend(
+            after
+                .iter()
+                .filter(|s| replacements.contains_key(&s.id))
+                .cloned(),
+        );
+        Change {
+            put: after.clone(),
+            remove,
+        }
     }
 
     pub(in crate::ui) fn step(&mut self, forward: bool) -> Option<Change<P>> {
@@ -410,13 +466,19 @@ impl<P: Clone> Layer<P> {
 
     /// What to paint of the strokes whose pins are shown.
     pub(in crate::ui) fn picture(&self, shown: impl Fn(&P) -> bool) -> Picture<P> {
-        let removed = match &self.draft {
-            Some(Draft::Erase { removed, .. }) => Some(removed),
+        let edits = match &self.draft {
+            Some(Draft::Erase { edits, .. }) => Some(edits),
             _ => None,
         };
-        let strokes = self.strokes.iter().filter(|stroke| {
-            shown(&stroke.pin) && !removed.is_some_and(|removed| removed.contains(&stroke.id))
-        });
+        let strokes = self
+            .strokes
+            .iter()
+            .filter(|stroke| shown(&stroke.pin))
+            .filter_map(|stroke| {
+                edits
+                    .and_then(|items| items.get(&stroke.id))
+                    .map_or(Some(stroke), Option::as_ref)
+            });
         Picture {
             strokes: strokes.cloned().collect(),
             draft: match &self.draft {

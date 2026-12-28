@@ -37,12 +37,56 @@ fn header_keeps_the_branch_with_the_title_and_actions_on_the_right(cx: &mut gpui
         let changes = cx.debug_bounds("code-changes").unwrap();
         let pin = cx.debug_bounds("code-pin").unwrap();
         let archive = cx.debug_bounds("code-archive").unwrap();
+        #[cfg(target_os = "macos")]
+        {
+            let open = cx.debug_bounds("code-open-in").unwrap();
+            assert!(branch.right() <= open.left() && open.right() <= changes.left());
+            assert_eq!(open.center().y, changes.center().y);
+        }
         assert!(title.size.width > px(80.) && branch.size.width > px(30.));
         assert!(title.right() <= branch.left() && branch.left() - title.right() < px(16.));
         assert!(branch.right() <= changes.left() && changes.right() <= pin.left());
         assert!(pin.right() <= archive.left() && archive.right() <= header.right());
         assert!(header.right() - archive.right() < px(20.));
     }
+    session.shutdown();
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn open_in_needs_a_folder_and_keeps_the_draft(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let cx = &mut native_text(cx);
+    let (app, cx, session) = code_window(cx, temp.path());
+    assert!(cx.debug_bounds("code-open-in").is_none());
+    let folder = temp.path().join("Example");
+    click(cx, "code-folder");
+    cx.simulate_path_prompt_response(|_| Some(vec![folder.clone()]));
+    cx.run_until_parked();
+    cx.simulate_input("Keep this draft");
+    // The last row is reachable even when many editors are installed.
+    click(cx, "code-open-in");
+    cx.simulate_keystrokes("up enter");
+    cx.run_until_parked();
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.files && !options.directories && !options.multiple);
+        None
+    });
+    cx.run_until_parked();
+    assert!(projects::notice(&app, cx).is_empty());
+
+    click(cx, "code-open-in");
+    cx.simulate_keystrokes("up enter");
+    cx.run_until_parked();
+    cx.simulate_path_prompt_response(|_| Some(vec![folder.join("notes/plan.md")]));
+    cx.run_until_parked();
+    assert!(projects::notice(&app, cx).contains("Choose a Mac application"));
+    app.read_with(cx, |app, cx| {
+        assert_eq!(
+            app.coding.current().draft.read(cx).value(),
+            "Keep this draft"
+        );
+    });
     session.shutdown();
 }
 

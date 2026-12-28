@@ -432,17 +432,25 @@ fn context_menu_targets_the_clicked_card_and_empty_space(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn standalone_edits_still_require_export_or_discard(cx: &mut TestAppContext) {
+fn leaving_a_canvas_saves_edits_in_the_project_without_a_prompt(cx: &mut TestAppContext) {
     let (app, cx, _fixture) = canvas_window(cx);
     cx.simulate_click(position(&app, cx, 100, 50), Modifiers::default());
     cx.simulate_keystrokes("right");
     app.update(cx, |view, cx| {
-        assert!(!view.navigate_workspace(Navigation::push(Route::Tasks, None), cx));
-        assert!(view.canvas.error.is_some());
-        assert_eq!(view.route, Route::Canvas);
-        let active = view.canvas.active.as_ref().unwrap();
-        assert_eq!(active.document.data.nodes[0].x, 1);
-        assert!(active.after_save.is_none());
+        view.navigate_workspace(Navigation::push(Route::Tasks, None), cx);
+    });
+    cx.run_until_parked();
+    assert!(!cx.did_prompt_for_new_path());
+    app.read_with(cx, |view, _| {
+        assert_eq!(view.route, Route::Tasks);
+        assert!(view.canvas.error.is_none());
+        let saved = view
+            .client
+            .as_ref()
+            .unwrap()
+            .open_canvas("test.canvas".into())
+            .unwrap();
+        assert_eq!(saved.data.nodes[0].x, 1);
     });
 }
 
@@ -466,7 +474,7 @@ fn board_switch_waits_for_the_latest_save_and_restores_the_view(cx: &mut TestApp
         .file
         .relative_path;
     app.update(cx, |view, cx| {
-        view.canvas.active = Some(OpenCanvas::new(source, None, cx.focus_handle()));
+        view.canvas.active = Some(OpenCanvas::new(source, cx.focus_handle()));
         cx.notify();
     });
     settle_board(cx);
@@ -503,7 +511,7 @@ fn board_switch_waits_for_the_latest_save_and_restores_the_view(cx: &mut TestApp
             .selected_node()
             .unwrap()
             .x;
-        view.open_managed_canvas(second.clone(), cx);
+        view.open_canvas(second.clone(), cx);
         (center, x)
     });
     cx.run_until_parked();
@@ -518,7 +526,7 @@ fn board_switch_waits_for_the_latest_save_and_restores_the_view(cx: &mut TestApp
     let persisted = client.open_canvas(first.clone()).unwrap();
     assert_eq!(persisted.data.nodes[0].text("text"), Some("saved"));
     assert_eq!(persisted.data.nodes[0].x, original.1);
-    app.update(cx, |view, cx| view.open_managed_canvas(first.clone(), cx));
+    app.update(cx, |view, cx| view.open_canvas(first.clone(), cx));
     settle_board(cx);
     cx.read(|cx| {
         let active = app.read(cx).canvas.active.as_ref().unwrap();
@@ -533,7 +541,7 @@ fn board_switch_waits_for_the_latest_save_and_restores_the_view(cx: &mut TestApp
         active.document.revision = "stale".into();
         view.select_all_canvas_nodes(cx);
         view.nudge_canvas_selection(10, 0, cx);
-        view.open_managed_canvas(second, cx);
+        view.open_canvas(second, cx);
     });
     cx.run_until_parked();
     cx.read(|cx| {

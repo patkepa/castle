@@ -221,7 +221,13 @@ pub struct Turn {
     pub error: Option<String>,
 }
 
+pub(super) const STOPPED: &str = "Stopped";
+
 impl Turn {
+    pub fn stopped(&self) -> bool {
+        self.error.as_deref() == Some(STOPPED)
+    }
+
     pub fn rebuild_diff(&mut self) {
         if self.diff.is_empty() {
             self.diff = self
@@ -311,7 +317,7 @@ impl Turn {
 pub(super) fn outcome(turn: &Value) -> Option<String> {
     match turn["status"].as_str() {
         Some("completed") => None,
-        Some("interrupted") => Some("Stopped. Applied changes remain in the folder.".into()),
+        Some("interrupted") => Some(STOPPED.into()),
         _ => Some(
             turn["error"]["message"]
                 .as_str()
@@ -325,6 +331,19 @@ pub(super) fn outcome(turn: &Value) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn interrupted_history_keeps_commentary_and_a_short_status() {
+        let turn = Turn::read(&json!({
+            "status": "interrupted",
+            "items": [{"type":"agentMessage", "id":"a", "phase":"commentary", "text":"Checking files"}]
+        }));
+        assert!(turn.stopped());
+        assert_eq!(turn.error.as_deref(), Some("Stopped"));
+        assert!(
+            matches!(&turn.items[0].content, Content::Progress(text) if text == "Checking files")
+        );
+    }
 
     fn step(item: Value) -> (StepKind, StepStatus, String, Option<String>) {
         let item = Item::read(&item).unwrap();

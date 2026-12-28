@@ -1,32 +1,89 @@
 //! Who the CLI is signed in as, what it can run and how much of the plan is
 //! left. Castle reads what the CLI reports and never sees its credentials.
-use std::{process::Stdio, time::Duration};
+use std::{
+    env,
+    ffi::OsString,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
 
 use anyhow::{Context, Result, bail};
 use chrono::DateTime;
 use serde_json::{Value, json};
-use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    process::Command,
-    time::timeout,
+use tokio::{process::Command, time::timeout};
+
+use super::{
+    Account, AccountUsage, Agent, Model, Process, Snapshot, UsageLimit, UsageWindow, mark_default,
 };
 
-use crate::coding::{Model, UsageLimit, UsageWindow, mark_default};
+pub(crate) struct Cli {
+    pub(crate) executable: PathBuf,
+    pub(crate) path: OsString,
+    pub(crate) home: PathBuf,
+    pub(crate) projects: PathBuf,
+}
 
-#[derive(Debug, PartialEq)]
-pub(super) struct Account {
-    pub plan: String,
-    pub owner: String,
+impl Cli {
+    pub(crate) fn find() -> Result<Option<Self>> {
+        let Some((executable, path)) = super::process::find("claude")? else {
+            return Ok(None);
+        };
+        let home = env::home_dir().context("Could not locate your home folder.")?;
+        let config =
+            env::var_os("CLAUDE_CONFIG_DIR").map_or_else(|| home.join(".claude"), Into::into);
+        Ok(Some(Self {
+            executable,
+            path,
+            projects: config.join("projects"),
+            home,
+        }))
+    }
+
+    pub(crate) fn command(&self, folder: &Path) -> Command {
+        let mut command = Command::new(&self.executable);
+        command
+            .args(["--print", "--verbose"])
+            .args(["--input-format", "stream-json"])
+            .args(["--output-format", "stream-json"])
+            .current_dir(folder);
+        // A key or another provider in Castle's own environment must not pay
+        // for a turn. Keep only where the CLI looks for its sign-in.
+        for (name, _) in env::vars_os() {
+            let text = name.to_string_lossy();
+            if (text.starts_with("ANTHROPIC_") || text.starts_with("CLAUDE"))
+                && !matches!(&*text, "CLAUDE_CONFIG_DIR" | "CLAUDE_CODE_OAUTH_TOKEN")
+            {
+                command.env_remove(&name);
+            }
+        }
+        command
+            .env("PATH", &self.path)
+            // Either could start a turn after Castle shows the last one ended.
+            .env("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1")
+            .env("CLAUDE_CODE_DISABLE_CRON", "1");
+        command
+    }
+
+    pub(crate) fn probe(&self) -> Command {
+        let mut command = self.command(&self.home);
+        command.args(["--safe-mode", "--no-session-persistence"]);
+        command
+    }
+}
+
+pub(crate) fn control(id: &str, request: Value) -> Value {
+    json!({"type":"control_request","request_id":id,"request":request})
 }
 
 #[derive(Debug, PartialEq)]
-pub(super) enum Refused {
+pub(crate) enum Refused {
     SignedOut,
     /// An API key or a cloud provider would pay for the turn.
     NotSubscription,
 }
 
-pub(super) fn read(account: &Value) -> Result<Account, Refused> {
+pub(crate) fn read(account: &Value) -> Result<Account, Refused> {
     let text = |key: &str| account[key].as_str().filter(|s| !s.is_empty());
     if account["apiProvider"] != "firstParty" || text("apiKeySource").is_some_and(|s| s != "none") {
         return Err(Refused::NotSubscription);
@@ -131,7 +188,7 @@ fn window(label: &str, used: f64, resets_at: Option<i64>) -> UsageWindow {
 }
 
 /// Plan limits from the `get_usage` reply. Empty when the CLI has none.
-pub(super) fn limits(usage: &Value) -> Vec<UsageLimit> {
+fn limits(usage: &Value) -> Vec<UsageLimit> {
     let limits = &usage["rate_limits"];
     let read = |label: &str, value: &Value| {
         let resets = value["resets_at"]
@@ -158,14 +215,22 @@ pub(super) fn limits(usage: &Value) -> Vec<UsageLimit> {
 }
 
 /// Applies the limits that come with each turn. Returns whether any changed.
-pub(super) fn update_limits(groups: &mut Vec<UsageLimit>, info: &Value) -> bool {
+pub(crate) fn update_limits(groups: &mut Vec<UsageLimit>, info: &Value) -> bool {
     let windows = &info["unifiedWindows"];
-    let read = |label: &str, value: &Value| {
+    let read = |label: &str, kind: &str| {
+        let value = &windows[kind];
+        // A rejection can identify just the blocked window, without utilization.
+        if info["status"] == "rejected" && info["rateLimitType"] == kind {
+            let reset = info["resetsAt"]
+                .as_i64()
+                .or_else(|| value["resetsAt"].as_i64());
+            return Some(window(label, 100., reset));
+        }
         let used = value["utilization"].as_f64()? * 100.;
         Some(window(label, used, value["resetsAt"].as_i64()))
     };
-    let primary = read("5h", &windows["five_hour"]);
-    let secondary = read("7d", &windows["seven_day"]);
+    let primary = read("5h", "five_hour");
+    let secondary = read("7d", "seven_day");
     if primary.is_none() && secondary.is_none() {
         return false;
     }
@@ -184,25 +249,12 @@ pub(super) fn update_limits(groups: &mut Vec<UsageLimit>, info: &Value) -> bool 
     true
 }
 
-/// What a short-lived process says about the account. Each field is a reply.
-#[derive(Default)]
-pub(super) struct Reply {
-    pub initialized: Value,
-    pub settings: Value,
-    pub usage: Value,
-}
+/// Transport failures are distinct from a CLI that reported no subscription.
+pub(crate) type Status = Result<Snapshot, Refused>;
 
-/// Asks for the account, models, settings and usage.
-pub(super) async fn probe(mut command: Command) -> Result<Reply> {
-    let mut child = command
-        .kill_on_drop(true)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .context("Could not launch the Claude CLI.")?;
-    let mut input = child.stdin.take().unwrap();
-    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+pub(crate) async fn probe(command: Command) -> Result<Status> {
+    let mut process =
+        Process::spawn(command, Stdio::null()).context("Could not launch the Claude CLI.")?;
     for (id, request) in [
         ("account", json!({"subtype":"initialize"})),
         ("settings", json!({"subtype":"get_settings"})),
@@ -212,8 +264,7 @@ pub(super) async fn probe(mut command: Command) -> Result<Reply> {
             json!({"subtype":"get_usage","skip_behaviors":true}),
         ),
     ] {
-        let request = json!({"type":"control_request","request_id":id,"request":request});
-        input.write_all(format!("{request}\n").as_bytes()).await?;
+        process.send(&control(id, request)).await?;
     }
     let (mut account, mut usage) = (None, None);
     let mut settings = Value::Null;
@@ -226,7 +277,7 @@ pub(super) async fn probe(mut command: Command) -> Result<Reply> {
         } else {
             Duration::from_secs(10)
         };
-        let Ok(line) = timeout(wait, lines.next_line()).await else {
+        let Ok(line) = timeout(wait, process.next_line()).await else {
             break;
         };
         let Some(line) = line? else { break };
@@ -250,15 +301,19 @@ pub(super) async fn probe(mut command: Command) -> Result<Reply> {
             _ => {}
         }
     }
-    drop(input);
-    let _ = timeout(Duration::from_secs(2), child.wait()).await;
-    let account = account
+    process.close_input();
+    let _ = timeout(Duration::from_secs(2), process.child.wait()).await;
+    let initialized = account
         .context("Claude did not answer. Check that `claude` works in Terminal, then try again.")?;
-    Ok(Reply {
-        initialized: account,
-        settings,
-        usage: usage.unwrap_or_default(),
-    })
+    Ok(read(&initialized["account"]).map(|account| Snapshot {
+        agent: Agent::Claude,
+        account,
+        models: models(&initialized, &settings),
+        usage: AccountUsage {
+            groups: limits(&usage.unwrap_or_default()),
+            resets: None,
+        },
+    }))
 }
 
 #[cfg(test)]
@@ -383,5 +438,16 @@ mod tests {
         assert_eq!(groups[0].primary.as_ref().unwrap().remaining_percent, 50);
         assert_eq!(groups[0].secondary.as_ref().unwrap().remaining_percent, 73);
         assert!(!update_limits(&mut groups, &json!({"status":"allowed"})));
+        assert!(update_limits(
+            &mut groups,
+            &json!({
+                "status":"rejected", "rateLimitType":"seven_day", "resetsAt":1798179010
+            })
+        ));
+        let blocked = groups[0].secondary.as_ref().unwrap();
+        assert_eq!(
+            (blocked.remaining_percent, blocked.resets_at),
+            (0, Some(1798179010))
+        );
     }
 }

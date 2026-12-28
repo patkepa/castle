@@ -167,7 +167,7 @@ impl MapView {
         }
     }
 
-    #[cfg(all(target_os = "ios", not(test)))]
+    #[cfg(any(target_os = "ios", test))]
     pub fn pan_by(&mut self, delta: UiPoint<Pixels>, cx: &mut Context<Self>) {
         if let Some(camera) = self.camera.or(self.fitted) {
             self.camera =
@@ -418,6 +418,12 @@ impl Render for MapView {
                 }),
             )
             .on_scroll(cx.listener(move |this, event: &ScrollEvent, _, cx| {
+                // UIKit supplies free-axis panning. A GPUI touch scroll
+                // from the same fingers must never also zoom the map.
+                if event.source == gpui::ScrollSource::Touch {
+                    cx.stop_propagation();
+                    return;
+                }
                 let state = this;
                 let delta = f32::from(event.delta.pixel_delta(px(24.)).y);
 

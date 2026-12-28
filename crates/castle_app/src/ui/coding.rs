@@ -7,6 +7,8 @@ mod changes;
 mod commands;
 mod header;
 mod library;
+#[cfg(target_os = "macos")]
+mod open_in;
 mod panels;
 pub(super) mod patch;
 mod permissions;
@@ -16,6 +18,7 @@ mod recovery;
 #[cfg(not(target_os = "ios"))]
 mod remote;
 mod repository;
+mod resume;
 mod review;
 mod settings;
 mod sidebar;
@@ -24,6 +27,7 @@ mod suggestions;
 #[cfg(not(target_os = "ios"))]
 pub(super) mod terminal;
 mod thread_menu;
+mod titles;
 pub(super) mod transcript;
 mod usage;
 mod view;
@@ -73,6 +77,10 @@ pub(super) struct Coding {
     close_confirmed: bool,
     journal: Option<gpui::Task<()>>,
     ticker: Option<gpui::Task<()>>,
+    resume_timer: Option<(i64, gpui::Task<()>)>,
+    ai: Option<castle_runtime::ai::Ai>,
+    #[cfg(test)]
+    title_requests: Vec<titles::Request>,
     dirty: bool,
     visible: bool,
     pending_task: Option<CastleContext>,
@@ -136,6 +144,9 @@ struct Thread {
     answer: Entity<TextareaState>,
     panel: Panel,
     title: Option<String>,
+    /// Only the first local submission, without review comments or attachments.
+    title_prompt: Option<String>,
+    title_task: Option<gpui::Task<()>>,
     /// The title being typed.
     renaming: Option<Entity<InputState>>,
     options: Options,
@@ -145,6 +156,8 @@ struct Thread {
     queue: VecDeque<Message>,
     steering: Option<Message>,
     dispatch: bool,
+    local_turn: Option<Options>,
+    resume: Option<resume::Pending>,
     queue_paused: bool,
     last_question: Option<u64>,
     started: Option<std::time::Instant>,
@@ -257,6 +270,8 @@ impl Thread {
             answer,
             panel: Panel::None,
             title: None,
+            title_prompt: None,
+            title_task: None,
             renaming: None,
             options,
             permissions: Permissions::Workspace,
@@ -265,6 +280,8 @@ impl Thread {
             queue: VecDeque::new(),
             steering: None,
             dispatch: false,
+            local_turn: None,
+            resume: None,
             queue_paused: false,
             last_question: None,
             started: None,
@@ -319,6 +336,7 @@ impl Thread {
     /// Changes the project and keeps the message, except what belongs to the
     /// project before.
     fn move_to(&mut self, folder: Workspace) {
+        self.resume = None;
         let old = self.folder.replace(folder);
         self.worktree = None;
         let old = old.as_ref().map(Workspace::path);
@@ -544,12 +562,18 @@ impl Thread {
                     self.files = files;
                 }
             }
-            Update::Renamed(name) => self.title = Some(name),
+            Update::Renamed(name) => {
+                self.title_task = None;
+                self.title = Some(name);
+            }
             Update::Archived => {
+                self.title_task = None;
                 self.archived = true;
                 self.activity = Activity::Idle;
             }
             Update::Missing(message) => {
+                self.resume = None;
+                self.title_task = None;
                 self.id = None;
                 self.permissions = Permissions::Workspace;
                 self.title = None;
@@ -698,24 +722,6 @@ impl Coding {
         self.threads
             .get(self.selected)
             .is_some_and(|thread| thread.draft.focus_handle(cx) == *focus)
-    }
-
-    /// Use only names already known to this thread. Don't scan or read files.
-    pub(super) fn dictation_hints(&self) -> String {
-        let t = self.current();
-        ["Codex", "Claude", "GPUI", "Castle"]
-            .into_iter()
-            .chain(
-                t.folder
-                    .iter()
-                    .filter_map(|f| f.path().file_name()?.to_str()),
-            )
-            .chain(t.skills.iter().map(|(name, _)| name.as_str()))
-            .chain(t.files.iter().filter_map(|p| p.file_name()?.to_str()))
-            .filter(|s| !s.contains(['\n', '\0']) && s.len() <= 80)
-            .take(64)
-            .collect::<Vec<_>>()
-            .join("\n")
     }
 
     fn current(&self) -> &Thread {
@@ -913,7 +919,12 @@ impl Coding {
                 backend.connection = Connection::Failed;
                 let threads = self.threads.iter_mut().filter(|t| t.agent == agent);
                 // A held message was never sent. `sync_code` gives it back.
-                for thread in threads.filter(|t| t.busy() && !t.held) {
+                for thread in threads {
+                    thread.title_task = None;
+                    thread.title_prompt = None;
+                    if !thread.busy() || thread.held {
+                        continue;
+                    }
                     thread.update(Update::Finished(Some(
                         "Connection lost. Check the folder before retrying.".into(),
                     )));
@@ -954,9 +965,10 @@ impl Coding {
                 backend.model_error = Some(error);
             }
             Event::Limits(usage) => self.backend_mut(agent).account_usage = Some(usage),
-            Event::More(path, threads) => {
-                let recent = &mut self.backend_mut(agent).recent;
-                recent.entry(path).or_default().extend(threads);
+            Event::More(path, mut threads) => {
+                let backend = self.backend_mut(agent);
+                backend.apply_titles(&mut threads);
+                backend.recent.entry(path).or_default().extend(threads);
             }
             Event::Cursor(path, cursor) => {
                 let cursors = &mut self.backend_mut(agent).cursors;
@@ -965,8 +977,9 @@ impl Coding {
                     cursors.insert(path, c);
                 }
             }
-            Event::Recent(path, threads) => {
+            Event::Recent(path, mut threads) => {
                 let backend = self.backend_mut(agent);
+                backend.apply_titles(&mut threads);
                 // The CLI can bring a thread back without Castle.
                 let archived = &mut backend.preferences.archived;
                 archived.retain(|saved| !threads.iter().any(|t| t.id == saved.id));
@@ -980,6 +993,7 @@ impl Coding {
                     if agent == Agent::Claude {
                         backend.remember_thread(&id, &saved.path, saved.title.clone());
                     }
+                    backend.remember_title(&id, &saved.title);
                     self.reopen = Some((agent, saved));
                     self.dirty = true;
                 }
@@ -997,7 +1011,7 @@ impl Coding {
                             | Update::Diff(_)
                             | Update::Usage(_)
                     );
-                self.receive_update(agent, key, update);
+                self.receive_update(agent, key, update, cx);
                 if background {
                     return;
                 }
@@ -1006,7 +1020,13 @@ impl Coding {
         cx.notify();
     }
 
-    fn receive_update(&mut self, agent: Agent, key: Key, mut update: Update) {
+    fn receive_update(
+        &mut self,
+        agent: Agent,
+        key: Key,
+        mut update: Update,
+        cx: &mut Context<CastleApp>,
+    ) {
         // A thread can change agents before its first message.
         let mut threads = self.threads.iter();
         let Some(index) = threads.position(|t| t.key() == key && t.agent == agent) else {
@@ -1030,11 +1050,24 @@ impl Coding {
                 " Full access was reset. Reopen this thread to try again with default permissions.",
             );
         }
+        let title_prompt = match &update {
+            Update::Finished(None) if thread.activity == Activity::Working => {
+                thread.title_prompt.take()
+            }
+            Update::Finished(_)
+            | Update::Restored(_)
+            | Update::Missing(_)
+            | Update::Archived
+            | Update::Renamed(_) => {
+                thread.title_prompt = None;
+                None
+            }
+            _ => None,
+        };
         match &update {
             Update::Renamed(name) => {
                 if let Some(id) = &thread.id {
-                    backend.preferences.names.insert(id.clone(), name.clone());
-                    backend.rename_recent(id, name);
+                    backend.remember_title(id, name);
                 }
             }
             Update::Opened { id, history, .. } => {
@@ -1095,12 +1128,19 @@ impl Coding {
             update,
             Update::Opened { .. } | Update::Model(_) | Update::Archived
         );
+        let refresh_limits = thread.check_limit(&update, backend.account_usage.as_ref());
         thread.update(update);
         if placed {
             backend.remember_worktree(thread);
         }
+        if refresh_limits {
+            self.send_to(agent, Action::Limits);
+        }
         if settings_changed {
             self.remember_settings(index);
+        }
+        if let Some(prompt) = title_prompt {
+            self.request_title(index, prompt, cx);
         }
     }
 }
@@ -1116,7 +1156,17 @@ impl Backend {
         self.ready() || matches!(self.connection, Connection::Checking)
     }
 
-    fn rename_recent(&mut self, id: &str, name: &str) {
+    // A fresh CLI listing knows nothing about locally generated titles.
+    fn apply_titles(&self, threads: &mut [Recent]) {
+        for thread in threads {
+            if let Some(title) = self.preferences.names.get(&thread.id) {
+                thread.title.clone_from(title);
+            }
+        }
+    }
+
+    fn remember_title(&mut self, id: &str, name: &str) {
+        self.preferences.names.insert(id.into(), name.into());
         for saved in &mut self.preferences.threads {
             if saved.id == id {
                 saved.title = name.into();

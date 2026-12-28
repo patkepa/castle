@@ -30,6 +30,14 @@ const WINDOW_BUTTONS_WIDTH: f32 = 82.;
 
 impl CastleApp {
     pub(super) fn project_name(&self) -> Option<&str> {
+        let name = self.library_state.preferences().project_name.trim();
+        if !name.is_empty() && self.library_state.snapshot().is_some() {
+            return Some(name);
+        }
+        self.default_project_name()
+    }
+
+    pub(super) fn default_project_name(&self) -> Option<&str> {
         let path = &self.library_state.snapshot()?.project_path;
         self.project_cloud
             .replica_title
@@ -886,9 +894,7 @@ pub(super) mod tests {
             .file
             .relative_path;
         click(cx, "app-canvas");
-        app.update(cx, |app, cx| {
-            app.open_canvas_file(Default::default(), Some(path.clone()), cx)
-        });
+        app.update(cx, |app, cx| app.open_canvas(path.clone(), cx));
         cx.run_until_parked();
         let to = cx.debug_bounds("canvas-scroll").unwrap().center();
         drag_first_tab_to(cx, to);
@@ -930,13 +936,9 @@ pub(super) mod tests {
                 .relative_path
         });
         click(cx, "app-canvas");
-        app.update(cx, |app, cx| {
-            app.open_canvas_file(Default::default(), Some(one.clone()), cx)
-        });
+        app.update(cx, |app, cx| app.open_canvas(one.clone(), cx));
         drag_into_tabs(cx, "board-toolbar");
-        app.update(cx, |app, cx| {
-            app.open_canvas_file(Default::default(), Some(two.clone()), cx)
-        });
+        app.update(cx, |app, cx| app.open_canvas(two.clone(), cx));
         cx.run_until_parked();
         let to = cx.debug_bounds("canvas-scroll").unwrap().center();
         drag_first_tab_to(cx, to);
@@ -955,10 +957,7 @@ pub(super) mod tests {
             click_count: 2,
         });
         cx.run_until_parked();
-        assert_eq!(
-            app.read_with(cx, |app, _| app.current_board()),
-            Some(crate::ui::canvas::Board::Managed(one))
-        );
+        assert_eq!(app.read_with(cx, |app, _| app.current_board()), Some(one));
         let board = client.open_canvas(two).unwrap();
         assert!(
             board.data.nodes[0]
@@ -980,9 +979,7 @@ pub(super) mod tests {
             .file
             .relative_path;
         click(cx, "app-canvas");
-        app.update(cx, |app, cx| {
-            app.open_canvas_file(Default::default(), Some(path.clone()), cx)
-        });
+        app.update(cx, |app, cx| app.open_canvas(path.clone(), cx));
         drag_into_tabs(cx, "board-toolbar");
 
         for via_tasks in [false, true] {
@@ -998,26 +995,22 @@ pub(super) mod tests {
             assert!(cx.debug_bounds("canvas-new").is_some());
             click(cx, "document-tab-0");
             app.read_with(cx, |app, _| {
-                assert_eq!(
-                    app.current_board(),
-                    Some(crate::ui::canvas::Board::Managed(path.clone()))
-                );
+                assert_eq!(app.current_board(), Some(path.clone()));
                 assert_eq!(app.selected_document_tab(), Some(0));
             });
         }
         click(cx, "app-canvas");
-        click(cx, "canvas-new");
+        click(cx, "welcome-create");
+        cx.simulate_input("Discarded");
+        click(cx, "cancel-create-canvas");
+        click(cx, "welcome-create");
         cx.simulate_input("Second board");
-        app.update(cx, |app, cx| app.save_canvas_action(cx));
-        cx.run_until_parked();
+        click(cx, "confirm-create-canvas");
         let other = app.read_with(cx, |app, _| app.current_board().unwrap());
-        assert_ne!(other, crate::ui::canvas::Board::Managed(path.clone()));
+        assert_eq!(crate::ui::canvas::board_title(&other), "Second board");
         assert!(cx.debug_bounds("document-tab-1").is_none());
         click(cx, "document-tab-0");
-        assert_eq!(
-            app.read_with(cx, |app, _| app.current_board()),
-            Some(crate::ui::canvas::Board::Managed(path))
-        );
+        assert_eq!(app.read_with(cx, |app, _| app.current_board()), Some(path));
         fixture.session.shutdown();
     }
 
@@ -1089,25 +1082,17 @@ pub(super) mod tests {
                 .relative_path
         });
         for board in &boards {
-            app.update(cx, |app, cx| {
-                app.open_canvas_file(Default::default(), Some(board.clone()), cx)
-            });
+            app.update(cx, |app, cx| app.open_canvas(board.clone(), cx));
             cx.run_until_parked();
             drag_into_tabs(cx, "board-toolbar");
         }
         click(cx, "document-tab-2");
         app.read_with(cx, |app, _| {
-            assert_eq!(
-                app.current_board(),
-                Some(crate::ui::canvas::Board::Managed(boards[0].clone()))
-            )
+            assert_eq!(app.current_board(), Some(boards[0].clone()))
         });
         click(cx, "close-document-2");
         app.read_with(cx, |app, _| {
-            assert_eq!(
-                app.current_board(),
-                Some(crate::ui::canvas::Board::Managed(boards[1].clone()))
-            )
+            assert_eq!(app.current_board(), Some(boards[1].clone()))
         });
         click(cx, "document-tab-1");
         app.read_with(cx, |app, _| {
@@ -1183,6 +1168,7 @@ pub(super) mod tests {
         cx.simulate_keystrokes("cmd-,");
         cx.run_until_parked();
         assert!(app.read_with(cx, |app, _| app.view_settings.open));
+        assert!(cx.debug_bounds("settings-modal").is_some());
         cx.simulate_keystrokes("escape cmd-n");
         cx.run_until_parked();
         assert!(app.read_with(cx, |app, _| app.library_creation.is_some()));
@@ -1344,6 +1330,7 @@ pub(super) mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("castle-icon").is_some());
         click(cx, "castle-settings");
+        click(cx, "view-project");
         click(cx, "view-project-icon");
         cx.update(|window, cx| {
             window.render_frame(cx);
@@ -1363,6 +1350,7 @@ pub(super) mod tests {
         assert!(cx.debug_bounds("castle-icon").is_none());
         cx.simulate_resize(size(px(500.), px(800.)));
         click(cx, "castle-settings");
+        click(cx, "view-project");
         assert!(cx.debug_bounds("project-icon-castle").is_none());
         cx.update(|window, cx| {
             window.render_frame(cx);
@@ -1384,28 +1372,65 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
-    fn settings_switch_saves_and_escape_returns_focus_to_the_trigger(cx: &mut TestAppContext) {
+    fn editing_the_project_display_name_in_settings_keeps_the_file_path(cx: &mut TestAppContext) {
         let (app, cx, fixture) = open(cx);
-        let before = app.read_with(cx, |app, _| {
-            app.library_state.preferences().reading_progress
+        let path = app.read_with(cx, |app, _| {
+            app.library_state.snapshot().unwrap().project_path.clone()
         });
         click(cx, "castle-settings");
-        cx.update(|window, cx| {
-            window.render_frame(cx);
-            let toggle = window.find("view-reading-progress");
-            assert_eq!(toggle.role(), Some(gpui::Role::Switch));
-            assert_eq!(toggle.label(), Some("Reading progress"));
-            assert_eq!(toggle.checked(), Some(before));
-            window.click("view-reading-progress", cx);
-        });
+        assert!(cx.debug_bounds("view-project-icon").is_none());
+        click(cx, "view-open-settings");
+        click(cx, "view-project-name");
+        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_input("Field notes");
+        click(cx, "save-project-name");
         fixture.receive_settings(&app, cx);
-        cx.update(|window, cx| {
-            window.render_frame(cx);
-            assert_eq!(
-                window.find("view-reading-progress").checked(),
-                Some(!before)
-            );
+        app.read_with(cx, |app, _| {
+            assert_eq!(app.project_name(), Some("Field notes"));
+            assert_eq!(app.library_state.snapshot().unwrap().project_path, path);
         });
+        click(cx, "app-calendar");
+        app.read_with(cx, |app, _| {
+            assert!(!app.view_settings.open);
+            assert_eq!(app.route, Route::library_root());
+        });
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
+    fn settings_only_show_project_and_dictation_controls_and_escape_restores_focus(
+        cx: &mut TestAppContext,
+    ) {
+        let (app, cx, fixture) = open(cx);
+        click(cx, "castle-settings");
+        click(cx, "view-project");
+        for id in [
+            "view-project-icon",
+            "view-switch-library",
+            "view-cloud",
+            "open-trash",
+            "view-project-name",
+        ] {
+            assert!(cx.debug_bounds(id).is_some(), "{id}");
+        }
+        for id in [
+            "view-sidebar",
+            "view-auto-hide",
+            "view-reading-progress",
+            "view-note-outline",
+            "view-knowledge-insights",
+            "dictation-terms",
+            "dictation-clean",
+            "view-markdown-help",
+        ] {
+            assert!(cx.debug_bounds(id).is_none(), "{id}");
+        }
+        click(cx, "view-back");
+        click(cx, "view-open-settings");
+        assert!(cx.debug_bounds("settings-modal").is_some());
+        click(cx, "settings-dictation");
+        assert!(cx.debug_bounds("dictation-language").is_some());
+        assert!(cx.debug_bounds("dictation-shortcut").is_some());
         cx.simulate_keystrokes("escape");
         cx.update(|window, cx| {
             let settings = &app.read(cx).view_settings;

@@ -21,28 +21,26 @@ use tokio::sync::{mpsc, oneshot};
 pub use context::{CastleContext, ContextKind};
 pub use transcript::{Content, Item, Step, StepKind, StepStatus, Turn};
 
-pub const SUPPORTED: bool = cfg!(any(target_os = "macos", target_os = "linux"));
+pub use crate::ai::cli::{
+    AccountUsage, Agent, Model, ResetCredits, SUPPORTED, UsageLimit, UsageWindow,
+};
+
 pub type Key = u64;
 
-/// The local CLI that runs a thread and owns its conversation.
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
-)]
-pub enum Agent {
-    #[default]
-    Codex,
-    Claude,
-}
-
-impl Agent {
-    pub const ALL: [Self; 2] = [Self::Codex, Self::Claude];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Codex => "Codex",
-            Self::Claude => "Claude",
-        }
-    }
+/// Only apply to a failed turn's provider error, never to assistant text.
+pub fn is_usage_limit(error: &str) -> bool {
+    let error = error.to_ascii_lowercase();
+    [
+        "usage limit",
+        "hit your limit",
+        "hit your 5-hour limit",
+        "hit your weekly limit",
+        "rate limit",
+        "rate_limit",
+        "usage_limit",
+    ]
+    .iter()
+    .any(|phrase| error.contains(phrase))
 }
 
 #[derive(Clone, Debug)]
@@ -136,88 +134,6 @@ pub struct Options {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub attachments: Vec<Attachment>,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct Model {
-    pub id: String,
-    pub efforts: Vec<String>,
-    pub default_effort: String,
-    /// The CLI uses this one unless it is told otherwise.
-    pub is_default: bool,
-    pub is_obsolete: bool,
-}
-
-impl Model {
-    // The CLIs can describe older generations without naming a replacement.
-    fn described_as_obsolete(description: Option<&str>) -> bool {
-        description.is_some_and(|text| {
-            let text = text.trim_start().to_ascii_lowercase();
-            [
-                "legacy",
-                "previous generation",
-                "previous-generation",
-                "deprecated",
-                "obsolete",
-            ]
-            .iter()
-            .any(|prefix| text.starts_with(prefix))
-        })
-    }
-}
-
-/// Marks the model from the CLI's own configuration as the default. The CLI's
-/// list can leave out a model that is configured by name.
-fn mark_default(models: &mut Vec<Model>, id: &str) {
-    for model in models.iter_mut() {
-        model.is_default = model.id == id;
-    }
-    if !models.iter().any(|model| model.is_default) {
-        models.insert(
-            0,
-            Model {
-                id: id.into(),
-                is_default: true,
-                ..Default::default()
-            },
-        );
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct UsageWindow {
-    pub label: String,
-    pub remaining_percent: u8,
-    /// Unix time in seconds, when supplied by the provider.
-    pub resets_at: Option<i64>,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct UsageLimit {
-    pub name: String,
-    pub primary: Option<UsageWindow>,
-    pub secondary: Option<UsageWindow>,
-}
-
-impl UsageLimit {
-    pub fn windows(&self) -> impl Iterator<Item = &UsageWindow> {
-        self.primary.iter().chain(&self.secondary)
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct ResetCredits {
-    pub available: usize,
-    /// One Unix timestamp per reported credit. None means it does not expire.
-    /// The provider may return fewer details than the available count.
-    pub expirations: Vec<Option<i64>>,
-}
-
-#[derive(Debug, Default)]
-pub struct AccountUsage {
-    /// The default allowance comes first.
-    pub groups: Vec<UsageLimit>,
-    pub resets: Option<ResetCredits>,
 }
 
 #[derive(Debug)]

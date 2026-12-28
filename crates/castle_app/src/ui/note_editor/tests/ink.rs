@@ -168,6 +168,44 @@ fn alt_drag_docks_the_pencil_and_open_tools_without_drawing(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn tablet_hold_moves_the_note_pencil_without_opening_it(cx: &mut TestAppContext) {
+    use gpui::{TouchEvent, TouchId, TouchPhase};
+
+    let (library, cx) = open_in_layout(
+        "notes/walk.md",
+        "notes/walk",
+        &walk(),
+        FormFactor::Tablet,
+        cx,
+    );
+    let page = cx.debug_bounds("note-ink-area").unwrap();
+    let from = cx.debug_bounds("note-draw").unwrap().center();
+    let to = point(page.left(), page.center().y);
+    for (phase, position) in [
+        (TouchPhase::Started, from),
+        (TouchPhase::Moved, to),
+        (TouchPhase::Ended, to),
+    ] {
+        cx.simulate_event(TouchEvent {
+            id: TouchId(1),
+            position,
+            phase,
+            ..Default::default()
+        });
+        if phase == TouchPhase::Started {
+            cx.executor().advance_clock(Duration::from_millis(550));
+        }
+        library.settle(cx);
+    }
+    assert_eq!(
+        cx.debug_bounds("note-ink").unwrap().left(),
+        page.left() + px(14.)
+    );
+    assert!(cx.debug_bounds("note-ink-pen").is_none());
+    assert!(library.strokes(cx).is_empty());
+}
+
+#[gpui::test]
 fn note_tools_fit_a_short_window_without_resizing_the_page(cx: &mut TestAppContext) {
     let (library, cx) = open_in_app(&walk(), cx);
     for height in [350., 278.] {
@@ -182,10 +220,12 @@ fn note_tools_fit_a_short_window_without_resizing_the_page(cx: &mut TestAppConte
             "{tools:?} {before:?}"
         );
         library.press("note-ink-ink", cx);
-        for id in ["Red", "Thick", "note-ink-eraser", "note-draw"] {
+        for id in ["Red", "ink-wheel", "note-ink-eraser", "note-draw"] {
             let button = cx.debug_bounds(id).unwrap();
             assert!(before.contains(&button.center()), "{id} {button:?}");
         }
+        library.press("note-ink-size", cx);
+        assert!(before.contains(&cx.debug_bounds("Thick").unwrap().center()));
         library.press("note-draw", cx);
     }
 }
@@ -213,6 +253,33 @@ fn hiding_the_note_pencil_stops_drawing_and_keeps_strokes(cx: &mut TestAppContex
     }
     library.press("note-draw", cx);
     assert!(library.erases_beneath("garden", cx));
+}
+
+#[gpui::test]
+fn partial_eraser_preserves_the_word_pin_and_can_undo_the_cut(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app(&walk(), cx);
+    library.press("note-draw", cx);
+    library.underline("garden", cx);
+    let original = library.strokes(cx);
+    let [from, to] = library.beneath("garden", cx);
+    let middle = from + (to - from) / 2.;
+    library.press("note-ink-eraser", cx);
+    library.press("ink-erase-partial", cx);
+    library.press("Thin", cx);
+    cx.simulate_click(middle, Modifiers::default());
+    let cut = library.strokes(cx);
+    assert_eq!(cut.len(), 1);
+    assert_eq!(cut[0]["id"], original[0]["id"]);
+    assert_eq!(cut[0]["pin"], original[0]["pin"]);
+    assert_eq!(cut[0]["contours"].as_array().unwrap().len(), 2);
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(library.strokes(cx), original);
+    cx.simulate_keystrokes("shift-cmd-z");
+    assert_eq!(library.strokes(cx), cut);
+    library.press("note-ink-eraser", cx);
+    library.press("ink-erase-object", cx);
+    cx.simulate_click(from, Modifiers::default());
+    assert!(library.strokes(cx).is_empty());
 }
 
 #[gpui::test]
@@ -433,6 +500,7 @@ fn the_phone_note_has_the_drawing_tools_on_the_screen(cx: &mut TestAppContext) {
         "note-ink-pen",
         "note-ink-eraser",
         "note-ink-ink",
+        "note-ink-size",
     ] {
         let button = cx.debug_bounds(id).unwrap_or_else(|| panic!("{id}"));
         assert!(
@@ -440,8 +508,20 @@ fn the_phone_note_has_the_drawing_tools_on_the_screen(cx: &mut TestAppContext) {
             "{id} {button:?}"
         );
     }
+    library.press("note-ink-ink", cx);
+    library.press("ink-wheel", cx);
+    for id in ["ink-wheel-disk", "ink-brightness", "ink-save-color"] {
+        let bounds = cx.debug_bounds(id).unwrap();
+        assert!(
+            bounds.left() >= px(0.) && bounds.right() < px(390.),
+            "{id} {bounds:?}"
+        );
+    }
+    library.press("note-ink-size", cx);
+    library.press("Thin", cx);
     library.underline("Last", cx);
     assert_eq!(library.strokes(cx).len(), 1);
+    assert_eq!(library.strokes(cx)[0]["width"].as_f64(), Some(2.));
 }
 
 /// Adds a paragraph after the first one, by typing.

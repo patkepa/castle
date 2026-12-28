@@ -165,6 +165,11 @@ pub(in crate::ui) struct Policy {
     pub library_creation_buttons: bool,
     /// Focusing a text field raises the on-screen keyboard.
     pub requests_virtual_keyboard: bool,
+    /// A hold on a toolbar starts the same move as Alt-drag.
+    pub hold_to_move_tools: bool,
+    /// Holding a calendar event selects it for touch moves and resizes.
+    pub hold_to_move_events: bool,
+    pub show_canvas_zoom_controls: bool,
 }
 
 const DESKTOP_POLICY: Policy = Policy {
@@ -176,11 +181,17 @@ const DESKTOP_POLICY: Policy = Policy {
     fixed_list_view: false,
     library_creation_buttons: true,
     requests_virtual_keyboard: false,
+    hold_to_move_tools: false,
+    hold_to_move_events: false,
+    show_canvas_zoom_controls: true,
 };
 
 const TABLET_POLICY: Policy = Policy {
     remote_agents: true,
     requests_virtual_keyboard: true,
+    hold_to_move_tools: true,
+    hold_to_move_events: true,
+    show_canvas_zoom_controls: false,
     ..DESKTOP_POLICY
 };
 
@@ -193,6 +204,9 @@ const PHONE_POLICY: Policy = Policy {
     fixed_list_view: true,
     library_creation_buttons: false,
     requests_virtual_keyboard: true,
+    hold_to_move_tools: false,
+    hold_to_move_events: true,
+    show_canvas_zoom_controls: true,
 };
 
 impl CastleApp {

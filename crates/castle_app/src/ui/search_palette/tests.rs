@@ -365,7 +365,7 @@ fn every_row_has_its_own_artwork(cx: &mut TestAppContext) {
     };
     check(cx);
     // Page suggestions only appear in a search.
-    for query in ["browse", "schedule", "relationships", "json", "task"] {
+    for query in ["browse", "schedule", "relationships", "whiteboard", "task"] {
         cx.simulate_input(query);
         finish_search(cx);
         check(cx);

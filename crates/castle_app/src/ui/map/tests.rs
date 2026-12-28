@@ -42,6 +42,23 @@ fn continuous_zoom_and_marker_selection_work_without_people(cx: &mut gpui::TestA
     }
     let zoom = cx.read(|cx| map.read(cx).camera.unwrap().zoom);
     assert!((zoom - 13.25).abs() < 1e-8);
+
+    // UIKit delivers both axes even when GPUI also reports a vertical scroll.
+    let delta = point(px(31.), px(-18.));
+    let before = cx.read(|cx| map.read(cx).camera.unwrap());
+    map.update(cx, |map, cx| map.pan_by(delta, cx));
+    cx.simulate_event(ScrollEvent {
+        position: center,
+        delta: gpui::ScrollDelta::Pixels(delta),
+        source: gpui::ScrollSource::Touch,
+        touch_phase: gpui::TouchPhase::Moved,
+        ..Default::default()
+    });
+    let panned = before.pan(31., -18.);
+    assert!(cx.read(|cx| map.read(cx).camera == Some(panned)));
+    map.update(cx, |map, cx| map.magnify(center + delta, 1., cx));
+    let expected = panned.zoom_at(1., Point { x: 31., y: -18. });
+    assert!(cx.read(|cx| map.read(cx).camera == Some(expected)));
 }
 
 #[test]

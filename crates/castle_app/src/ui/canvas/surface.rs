@@ -17,6 +17,7 @@ impl CastleApp {
         &self,
         library: &AppSnapshot,
         active: &OpenCanvas,
+        _tool_insets: &gpui::Edges<gpui::Pixels>,
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -30,7 +31,7 @@ impl CastleApp {
         let mut spatial = active.spatial.borrow_mut();
         let (nodes, edge_indices) = spatial.candidates(active);
         #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-        self.prepare_browsers(active, &nodes);
+        self.prepare_browsers(active, &nodes, _tool_insets);
         let room = active.scroll.bounds().size;
         // The tasks the arrows on screen join, by card.
         let mut tasks = HashMap::new();
@@ -79,6 +80,7 @@ impl CastleApp {
             lines.push(Arrow::wire(curve));
         }
         let initial_fit = active.initial_fit;
+        let drawing = active.drawing.tool.is_some();
         let board = active.focus.clone();
         let previews_changed = active.previews_changed(&nodes);
         let start_previews = active.web_previews.available_slots() > 0;
@@ -159,7 +161,13 @@ impl CastleApp {
                             if phase != gpui::DispatchPhase::Capture {
                                 return;
                             }
-                            let on_board = hitbox.should_handle_scroll(window);
+                            // The drawing overlay blocks hover but lets scroll
+                            // through. GPUI hit-tests drags at their start.
+                            let on_board = if drawing {
+                                hitbox.should_handle_scroll(window)
+                            } else {
+                                hitbox.is_hovered_at(event.start_position, window)
+                            };
                             let _ = touch_owner.update(cx, |this, cx| {
                                 this.track_canvas_pointer(on_board.then_some(event.position), cx);
                                 this.touch_canvas(event, on_board, window, cx);
@@ -322,11 +330,7 @@ impl CastleApp {
                                         .child("Start with a card or drawing"),
                                 )
                                 .text_size(px(10.))
-                                .child(if active.local_path.is_none() {
-                                    "Double-click, choose a tool, or drop an image, PDF, or 3D model."
-                                } else {
-                                    "Double-click the canvas or choose a tool."
-                                }),
+                                .child("Double-click, choose a tool, or drop an image, PDF, or 3D model."),
                         ),
                 )
             })
@@ -357,7 +361,7 @@ impl CastleApp {
             )
             .child(active.render_drawings())
             .children(self.canvas_peers(active, cx))
-            .when(active.drawing.tool.is_some(), |stage| stage.child(self.drawing_input(active, window, cx)))
+            .when(drawing, |stage| stage.child(self.drawing_input(active, window, cx)))
             .children(active.drag_guides(&nodes))
             .children(self.render_resize_handles(active, cx))
             .children(self.render_port(active, cx))
@@ -385,42 +389,32 @@ impl CastleApp {
                     .y
                     .min((room.height - px(224.)).max(px(0.)))
                     .max(px(0.));
-                let source_task = (active.local_path.is_none())
-                    .then(|| {
-                        let node = data.nodes.iter().find(|node| node.id == source.id)?;
-                        task_for_node(library, node)
-                    })
-                    .flatten()
+                let source_task = data.nodes.iter()
+                    .find(|node| node.id == source.id)
+                    .and_then(|node| task_for_node(library, node))
                     .map(|task| task.id.clone());
                 let point = (x as f64, y as f64);
                 let task_bounds = PlacementTool::Task.bounds(point, point);
-                let task_choices = active
-                    .local_path
-                    .is_none()
-                    .then(|| {
-                        [("New task", None)]
-                            .into_iter()
-                            .chain(source_task.into_iter().flat_map(|task_id| {
-                                [
-                                    (
-                                        "Sub-task",
-                                        Some(super::task_cards::TaskLink {
-                                            kind: castle_runtime::TaskRelationKind::Parent,
-                                            task_id: task_id.clone(),
-                                        }),
-                                    ),
-                                    (
-                                        "Next step",
-                                        Some(super::task_cards::TaskLink {
-                                            kind: castle_runtime::TaskRelationKind::BlockedBy,
-                                            task_id,
-                                        }),
-                                    ),
-                                ]
-                            }))
-                    })
+                let task_choices = [("New task", None)]
                     .into_iter()
-                    .flatten()
+                    .chain(source_task.into_iter().flat_map(|task_id| {
+                        [
+                            (
+                                "Sub-task",
+                                Some(super::task_cards::TaskLink {
+                                    kind: castle_runtime::TaskRelationKind::Parent,
+                                    task_id: task_id.clone(),
+                                }),
+                            ),
+                            (
+                                "Next step",
+                                Some(super::task_cards::TaskLink {
+                                    kind: castle_runtime::TaskRelationKind::BlockedBy,
+                                    task_id,
+                                }),
+                            ),
+                        ]
+                    }))
                     .map(|(label, link)| {
                         let source = source.clone();
                         canvas_button(label, label, false)
@@ -452,7 +446,7 @@ impl CastleApp {
                         .flex_col()
                         .gap_1()
                         .children(
-                            super::elements::tools(active.local_path.is_none())
+                            super::elements::tools()
                             .filter(|s| matches!(s.tool, PlacementTool::Card(CanvasNodeKind::Text | CanvasNodeKind::File)))
                             .filter_map(|s| Some((s.wire?, s.tool)))
                             .map(|(label, tool)| {
@@ -566,15 +560,10 @@ impl CastleApp {
                 },
             )
             .on_drop(cx.listener(Self::drop_canvas_tab))
-            .when(active.local_path.is_none(), |surface| {
-                surface
-                    .drag_over(|style, _: &ExternalPaths, _, _| {
-                        style.border_2().border_color(rgb(ACCENT))
-                    })
-                    .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                        this.drop_canvas_media(paths.paths().to_vec(), window, cx);
-                    }))
-            })
+            .drag_over(|style, _: &ExternalPaths, _, _| style.border_2().border_color(rgb(ACCENT)))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.drop_canvas_media(paths.paths().to_vec(), window, cx);
+            }))
             .when(placing, |surface| surface.cursor_crosshair())
             .when(!placing, |surface| {
                 surface.on_mouse_down(MouseButton::Middle, cx.listener(Self::begin_canvas_surface))

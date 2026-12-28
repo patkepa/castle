@@ -51,11 +51,26 @@ pub enum Event {
 }
 
 #[derive(Default)]
-pub(super) struct Target(RefCell<Weak<Handler>>);
+pub(super) struct Target(RefCell<Weak<Interaction>>);
+
+type Squeeze = dyn Fn(TouchPhase, f64);
+
+#[derive(Default)]
+struct Listeners {
+    drawing: RefCell<Weak<Handler>>,
+    squeeze: RefCell<Option<Weak<Squeeze>>>,
+}
 
 impl Target {
     pub(super) fn get(&self) -> Option<Rc<Handler>> {
-        self.0.borrow().upgrade()
+        self.0
+            .borrow()
+            .upgrade()?
+            .delegate
+            .ivars()
+            .drawing
+            .borrow()
+            .upgrade()
     }
 }
 
@@ -164,7 +179,7 @@ define_class!(
     #[unsafe(super = NSObject)]
     #[thread_kind = MainThreadOnly]
     #[name = "GPUIPencilDelegate"]
-    #[ivars = Rc<Handler>]
+    #[ivars = Listeners]
     struct Delegate;
 
     // SAFETY: UIKit delivers these delegate methods on the main thread.
@@ -172,17 +187,44 @@ define_class!(
     unsafe impl UIPencilInteractionDelegate for Delegate {
         #[unsafe(method(pencilInteraction:didReceiveSqueeze:))]
         fn squeeze(&self, interaction: &UIPencilInteraction, squeeze: &UIPencilInteractionSqueeze) {
-            if squeeze.phase() == UIPencilInteractionPhase::Ended {
-                self.act(interaction, UIPencilInteraction::preferredSqueezeAction(self.mtm()), squeeze.hoverPose());
+            let action = UIPencilInteraction::preferredSqueezeAction(self.mtm());
+            let drawing = self.ivars().drawing.borrow().upgrade().is_some();
+            if drawing && squeeze.phase() == UIPencilInteractionPhase::Ended {
+                self.act(interaction, action, squeeze.hoverPose());
+            }
+            let send = self
+                .ivars()
+                .squeeze
+                .borrow()
+                .as_ref()
+                .and_then(Weak::upgrade);
+            if let Some(send) = send {
+                let phase = match squeeze.phase() {
+                    UIPencilInteractionPhase::Changed => return,
+                    // Drawing may have started while a squeeze was held.
+                    _ if drawing
+                        || matches!(action, Action::Ignore | Action::RunSystemShortcut) =>
+                    {
+                        TouchPhase::Cancelled
+                    }
+                    UIPencilInteractionPhase::Began => TouchPhase::Started,
+                    UIPencilInteractionPhase::Ended => TouchPhase::Ended,
+                    UIPencilInteractionPhase::Cancelled => TouchPhase::Cancelled,
+                    _ => return,
+                };
+                send(phase, squeeze.timestamp());
             }
         }
 
         #[unsafe(method(pencilInteraction:didReceiveTap:))]
         fn tap(&self, interaction: &UIPencilInteraction, tap: &UIPencilInteractionTap) {
-            self.act(interaction, UIPencilInteraction::preferredTapAction(self.mtm()), tap.hoverPose());
+            self.act(
+                interaction,
+                UIPencilInteraction::preferredTapAction(self.mtm()),
+                tap.hoverPose(),
+            );
         }
     }
-
 );
 
 impl Delegate {
@@ -193,14 +235,17 @@ impl Delegate {
         pose: Option<Retained<UIPencilHoverPose>>,
     ) {
         use objc2_ui_kit::UIInteraction;
-        if self.ivars().claimed.get().is_some()
+        let Some(handler) = self.ivars().drawing.borrow().upgrade() else {
+            return;
+        };
+        if handler.claimed.get().is_some()
             || matches!(action, Action::Ignore | Action::RunSystemShortcut)
         {
             return;
         }
         let location = pose.map(|pose| pose.location());
         let at = location.map(|p| point(px(p.x as f32), px(p.y as f32)));
-        if (self.ivars().send)(Event::Action(action, at))
+        if (handler.send)(Event::Action(action, at))
             && let Some(view) = interaction.view()
         {
             let feedback = UISelectionFeedbackGenerator::feedbackGeneratorForView(&view);
@@ -222,15 +267,25 @@ pub fn prefers_pencil_only() -> bool {
     ipad().is_some_and(UIPencilInteraction::prefersPencilOnlyDrawing)
 }
 
-/// Keep this alive only while drawing tools are in use. Outside drawing
-/// mode UIKit retains its normal squeeze behavior.
+// Share one UIKit interaction per view. Only the drawing subscription
+// participates in touch, hover and correction delivery.
 pub struct Subscription {
+    _interaction: Rc<Interaction>,
+    _handler: Rc<Handler>,
+}
+
+pub struct SqueezeSubscription {
+    _interaction: Rc<Interaction>,
+    _send: Rc<Squeeze>,
+}
+
+struct Interaction {
     view: Retained<MetalView>,
-    _delegate: Retained<Delegate>,
+    delegate: Retained<Delegate>,
     interaction: Retained<UIPencilInteraction>,
 }
 
-impl Drop for Subscription {
+impl Drop for Interaction {
     fn drop(&mut self) {
         self.view
             .removeInteraction(ProtocolObject::from_ref(&*self.interaction));
@@ -238,27 +293,65 @@ impl Drop for Subscription {
 }
 
 pub fn listen(window: &Window, send: impl Fn(Event) -> bool + 'static) -> Option<Subscription> {
-    let mtm = ipad()?;
-    let RawWindowHandle::UiKit(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw()
-    else {
-        return None;
-    };
+    let interaction = interaction(window)?;
     let handler = Rc::new(Handler {
         claimed: Cell::new(None),
         finger: Cell::new(None),
         send: Box::new(send),
     });
-    let mut view = None;
+    interaction
+        .delegate
+        .ivars()
+        .drawing
+        .replace(Rc::downgrade(&handler));
+    Some(Subscription {
+        _interaction: interaction,
+        _handler: handler,
+    })
+}
+
+/// Delivers squeeze boundaries with UIKit timestamps in seconds outside drawing mode.
+pub fn listen_squeeze(
+    window: &Window,
+    send: impl Fn(TouchPhase, f64) + 'static,
+) -> Option<SqueezeSubscription> {
+    let interaction = interaction(window)?;
+    let send: Rc<Squeeze> = Rc::new(send);
+    interaction
+        .delegate
+        .ivars()
+        .squeeze
+        .replace(Some(Rc::downgrade(&send)));
+    Some(SqueezeSubscription {
+        _interaction: interaction,
+        _send: send,
+    })
+}
+
+fn interaction(window: &Window) -> Option<Rc<Interaction>> {
+    let mtm = ipad()?;
+    let RawWindowHandle::UiKit(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw()
+    else {
+        return None;
+    };
+    let mut result = None;
     super::super::application::current_platform()?
         .application
         .with_windows(|window| {
             if Retained::as_ptr(&window.view).cast_mut().cast() == handle.ui_view.as_ptr() {
-                window.pencil.0.replace(Rc::downgrade(&handler));
-                view = Some(window.view.clone());
+                let existing = window.pencil.0.borrow().upgrade();
+                result = Some(existing.unwrap_or_else(|| {
+                    let interaction = Rc::new(attach(window.view.clone(), mtm));
+                    window.pencil.0.replace(Rc::downgrade(&interaction));
+                    interaction
+                }));
             }
         });
-    let view = view?;
-    let delegate = Delegate::alloc(mtm).set_ivars(handler);
+    result
+}
+
+fn attach(view: Retained<MetalView>, mtm: objc2::MainThreadMarker) -> Interaction {
+    let delegate = Delegate::alloc(mtm).set_ivars(Listeners::default());
     // SAFETY: The subclass inherits NSObject's initializer, with ivars already set.
     let delegate: Retained<Delegate> = unsafe { msg_send![super(delegate), init] };
     let interaction = UIPencilInteraction::initWithDelegate(
@@ -266,9 +359,9 @@ pub fn listen(window: &Window, send: impl Fn(Event) -> bool + 'static) -> Option
         ProtocolObject::from_ref(&*delegate),
     );
     view.addInteraction(ProtocolObject::from_ref(&*interaction));
-    Some(Subscription {
+    Interaction {
         view,
-        _delegate: delegate,
+        delegate,
         interaction,
-    })
+    }
 }

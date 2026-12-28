@@ -6,11 +6,7 @@ pub(super) use snapshot::company;
 
 use super::view::{caption, column, row};
 use super::*;
-use crate::ui::{
-    canvas::{Board, board_title},
-    controls::button,
-    document_tabs::Document,
-};
+use crate::ui::{canvas::board_title, controls::button, document_tabs::Document};
 use anyhow::{Context as _, Result, ensure};
 use castle_runtime::{AppSnapshot, CatalogNote, Task};
 use gpui::{Div, PromptLevel};
@@ -19,7 +15,7 @@ use gpui_kit::component::Disableable;
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Source {
     Record(String),
-    Board { board: Board, selection: bool },
+    Board { board: String, selection: bool },
 }
 
 impl Thread {
@@ -120,12 +116,7 @@ impl CastleApp {
                     let data = match current {
                         Some(data) => data,
                         None if selection => anyhow::bail!("Select the cards again."),
-                        None => match &board {
-                            Board::Managed(path) => client.open_canvas(path.clone())?.data,
-                            Board::Local(path) => {
-                                castle_runtime::CanvasDocument::open_local(path)?.data
-                            }
-                        },
+                        None => client.open_canvas(board.clone())?.data,
                     };
                     diagram::snapshot(&library, &board, data, selection)
                 })

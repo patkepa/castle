@@ -839,3 +839,48 @@ fn dictation_in_notes_is_literal_cancelable_and_one_undo_step(cx: &mut TestAppCo
     assert_eq!(shown(&editor, cx), "One ^two| three.");
     library.session.shutdown();
 }
+
+#[gpui::test]
+fn pencil_dictation_commits_on_second_release_and_discards_cancellation(cx: &mut TestAppContext) {
+    use crate::ui::dictation::TestEvent;
+    use gpui::TouchPhase::{Cancelled, Ended, Started};
+
+    let (library, cx) = open_in_app("# Walk\n\nOne two three.\n", cx);
+    let editor = library.editor(cx);
+    cx.update(|window, cx| {
+        window.activate_window();
+        window.focus(&editor.focus_handle(cx), cx);
+    });
+    place(&editor, "One |two| three.", cx);
+    let squeeze = |phase, time, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            library
+                .app
+                .update(cx, |app, cx| app.pencil_squeeze(phase, time, window, cx));
+        });
+        cx.run_until_parked();
+    };
+    squeeze(Started, 0., cx);
+    squeeze(Ended, 0.1, cx);
+    assert!(cx.debug_bounds("dictation-preview").is_none());
+    squeeze(Started, 1., cx);
+    assert!(cx.debug_bounds("dictation-preview").is_none());
+    squeeze(Ended, 1.1, cx);
+    squeeze(Started, 1.3, cx);
+    let speech = library.app.read_with(cx, |app, _| app.speech_events());
+    squeeze(Cancelled, 2., cx);
+    assert!(cx.debug_bounds("dictation-preview").is_none());
+    let _ = speech.try_send(TestEvent::Final("wrong".into()));
+    squeeze(Started, 3., cx);
+    squeeze(Ended, 3.1, cx);
+    squeeze(Started, 3.3, cx);
+    let speech = library.app.read_with(cx, |app, _| app.speech_events());
+    speech.try_send(TestEvent::Preview("new".into())).unwrap();
+    cx.run_until_parked();
+    assert_eq!(shown(&editor, cx), "One ^two| three.");
+    squeeze(Ended, 5., cx);
+    speech.try_send(TestEvent::Final("new".into())).unwrap();
+    cx.run_until_parked();
+    assert_eq!(shown(&editor, cx), "One new| three.");
+    library.session.shutdown();
+}

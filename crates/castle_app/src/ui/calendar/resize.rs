@@ -1,5 +1,7 @@
 //! Move a timed event or drag either endpoint between calendar columns.
 
+mod touch;
+
 use super::{
     model::{SLOT_MINUTES, event_end, minute},
     *,
@@ -14,6 +16,10 @@ enum Part {
     Body,
 }
 
+fn minutes(time: NaiveDateTime) -> u32 {
+    time.hour() * 60 + time.minute()
+}
+
 pub(super) struct EventDrag {
     pub(super) original: CalendarEvent,
     pub(super) preview: CalendarEvent,
@@ -25,6 +31,8 @@ pub(super) struct EventDrag {
     end: NaiveDateTime,
     shift: TimeDelta,
     moved: bool,
+    /// Latest finger position while a frame is pending for edge scrolling.
+    scroll_at: Option<gpui::Point<Pixels>>,
 }
 
 impl EventDrag {
@@ -49,6 +57,7 @@ impl EventDrag {
             end: last.and_hms_opt(0, 0, 0)? + TimeDelta::minutes(end.into()),
             shift: TimeDelta::zero(),
             moved: false,
+            scroll_at: None,
         })
     }
 
@@ -61,7 +70,6 @@ impl EventDrag {
         let slot = SLOT_MINUTES as f32;
         // A horizontal drag preserves off-grid times. Midnight at the bottom
         // of a column is 24:00 for positioning, 00:00 on the next date on disk.
-        let minutes = |time: NaiveDateTime| time.hour() * 60 + time.minute();
         let initial = match self.part {
             Part::Start => minutes(self.start),
             Part::End if minutes(self.end) == 0 => DAY_END,
@@ -78,9 +86,21 @@ impl EventDrag {
                 Part::End => snapped.clamp(0., DAY_END as f32) - initial,
             }
         };
-        let shift = (day - self.day) + TimeDelta::minutes(vertical as i64);
+        self.apply_shift(
+            (day - self.day) + TimeDelta::minutes(vertical as i64),
+            false,
+        )
+    }
+
+    fn apply_shift(&mut self, shift: TimeDelta, whole_days: bool) -> bool {
         let duration = self.end - self.start;
         let shrink = (duration - TimeDelta::minutes(SLOT_MINUTES.into())).max(TimeDelta::zero());
+        // Dragging a Month handle past the other end must not change the hour.
+        let shrink = if whole_days {
+            TimeDelta::days(shrink.num_days())
+        } else {
+            shrink
+        };
         let shift = match self.part {
             Part::Start => shift.min(shrink),
             Part::End => shift.max(-shrink),
@@ -136,8 +156,10 @@ impl CastleApp {
         let id = item.note_id.to_owned();
         entry = entry.relative().group("timed-event").on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, mouse: &MouseDownEvent, _, cx| {
-                this.begin_event_drag(&id, Part::Body, day, mouse, cx);
+            cx.listener(move |this, mouse: &MouseDownEvent, window, cx| {
+                if !window.last_input_was_touch() {
+                    this.begin_event_drag(&id, Part::Body, day, mouse.position.y, cx);
+                }
             }),
         );
         for (edge, visible) in [(Part::Start, item.starts_here), (Part::End, item.ends_here)] {
@@ -177,9 +199,12 @@ impl CastleApp {
                 )
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |this, mouse: &MouseDownEvent, _, cx| {
+                    cx.listener(move |this, mouse: &MouseDownEvent, window, cx| {
+                        if window.last_input_was_touch() {
+                            return;
+                        }
                         cx.stop_propagation();
-                        this.begin_event_drag(&id, edge, day, mouse, cx);
+                        this.begin_event_drag(&id, edge, day, mouse.position.y, cx);
                     }),
                 );
             entry = entry.child(handle);
@@ -192,11 +217,11 @@ impl CastleApp {
         id: &str,
         part: Part,
         day: NaiveDate,
-        mouse: &MouseDownEvent,
+        y: Pixels,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if self.calendar.busy() || !self.can_leave_calendar_form(cx) {
-            return;
+            return false;
         }
         let Some(event) = self.library_state.snapshot().and_then(|library| {
             library
@@ -204,11 +229,39 @@ impl CastleApp {
                 .iter()
                 .find(|event| event.note_id == id)
         }) else {
-            return;
+            return false;
         };
-        let origin = mouse.position.y - self.calendar.time_scroll.offset().y;
+        let origin = y - self.calendar.time_scroll.offset().y;
+        self.calendar.touch_event = None;
         self.calendar.event_drag = EventDrag::new(event, part, day, origin).map(Box::new);
         self.calendar.hovered_slot = None;
+        cx.notify();
+        self.calendar.event_drag.is_some()
+    }
+
+    fn update_event_drag(&mut self, day: NaiveDate, y: Pixels, cx: &mut Context<Self>) {
+        let Some(drag) = &mut self.calendar.event_drag else {
+            return;
+        };
+        let changed = if self.calendar.view == View::Month {
+            drag.apply_shift(day - drag.day, true)
+        } else {
+            drag.update(day, y - self.calendar.time_scroll.offset().y)
+        };
+        if changed {
+            cx.notify();
+        }
+    }
+
+    fn finish_event_drag(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        if let Some(drag) = &self.calendar.event_drag
+            && drag.preview != drag.original
+            && self.can_leave_calendar_form(cx)
+        {
+            self.save_calendar_drag(window, cx);
+        } else {
+            self.calendar.event_drag = None;
+        }
         cx.notify();
     }
 
@@ -225,30 +278,24 @@ impl CastleApp {
                 })
             })
             .on_mouse_move(cx.listener(move |this, mouse: &MouseMoveEvent, _, cx| {
-                let Some(drag) = &mut this.calendar.event_drag else {
+                if this.calendar.event_drag.is_none() || this.calendar.touch_event.is_some() {
                     return;
-                };
+                }
                 if mouse.pressed_button != Some(MouseButton::Left) {
                     this.cancel_calendar_selection(cx);
-                } else if drag.update(day, mouse.position.y - this.calendar.time_scroll.offset().y)
-                {
-                    cx.notify();
+                } else {
+                    this.update_event_drag(day, mouse.position.y, cx);
                 }
             }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(move |this, mouse: &MouseUpEvent, window, cx| {
-                    let Some(drag) = &mut this.calendar.event_drag else {
+                    if this.calendar.event_drag.is_none() || this.calendar.touch_event.is_some() {
                         return;
-                    };
-                    cx.stop_propagation();
-                    drag.update(day, mouse.position.y - this.calendar.time_scroll.offset().y);
-                    if drag.preview != drag.original && this.can_leave_calendar_form(cx) {
-                        this.save_calendar_drag(window, cx);
-                    } else {
-                        this.calendar.event_drag = None;
                     }
-                    cx.notify();
+                    cx.stop_propagation();
+                    this.update_event_drag(day, mouse.position.y, cx);
+                    this.finish_event_drag(window, cx);
                 }),
             )
     }

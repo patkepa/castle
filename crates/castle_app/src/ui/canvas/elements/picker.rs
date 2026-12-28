@@ -14,9 +14,9 @@ pub(in crate::ui::canvas) struct Picker {
 }
 
 impl Picker {
-    fn filter(&mut self, managed: bool, cx: &App) {
+    fn filter(&mut self, cx: &App) {
         let query = self.input.read(cx).text().trim().to_lowercase();
-        self.items = tools(managed)
+        self.items = tools()
             .filter(|s| self.from.is_none() || s.wire.is_some())
             .filter(|s| s.label.to_lowercase().contains(&query))
             .collect();
@@ -62,7 +62,7 @@ impl CastleApp {
                 && let Some(p) = &mut active.picker
                 && p.input == input
             {
-                p.filter(active.local_path.is_none(), cx);
+                p.filter(cx);
                 cx.notify();
             }
         })
@@ -75,7 +75,7 @@ impl CastleApp {
             items: vec![],
             scroll: ScrollHandle::new(),
         };
-        picker.filter(active.local_path.is_none(), cx);
+        picker.filter(cx);
         active.picker = Some(picker);
         cx.notify();
     }

@@ -1,5 +1,5 @@
 //! Native pinch gestures on Apple's GPUI backends, for the Canvas and the
-//! People graph. On iPhone and iPad, fingers also pan both surfaces through
+//! People graph and map. On iPhone and iPad, fingers also pan both surfaces through
 //! UIKit, freely in any direction and along with a pinch.
 use super::CastleApp;
 use crate::route::Route;
@@ -107,6 +107,17 @@ pub(in crate::ui) fn listen(view: WeakEntity<CastleApp>, window: &mut Window, cx
                     let handled = match this.route {
                         Route::Canvas => this.pinch_canvas(point, delta, began, ended, cx),
                         Route::RelationshipGraph => {
+                            if let Some(map) = this.people_map_surface() {
+                                if (began || !pinching) && !map.read(cx).contains(point) {
+                                    pinching = false;
+                                    return false;
+                                }
+                                if delta != 0. {
+                                    map.update(cx, |map, cx| map.magnify(point, delta, cx));
+                                }
+                                pinching = !ended;
+                                return true;
+                            }
                             let Some(bounds) = this.people_graph_bounds() else {
                                 pinching = false;
                                 return false;
@@ -144,7 +155,11 @@ pub(in crate::ui) fn listen(view: WeakEntity<CastleApp>, window: &mut Window, cx
                         let kind = match this.route {
                             Route::Canvas => this.begin_canvas_pan(position, multiple_fingers, cx),
                             Route::RelationshipGraph => {
-                                this.begin_people_graph_pan(position, multiple_fingers)
+                                if let Some(map) = this.people_map_surface() {
+                                    map.read(cx).contains(position).then_some(PanKind::Map)
+                                } else {
+                                    this.begin_people_graph_pan(position, multiple_fingers)
+                                }
                             }
                             _ => None,
                         };
@@ -157,6 +172,13 @@ pub(in crate::ui) fn listen(view: WeakEntity<CastleApp>, window: &mut Window, cx
                     };
                     let same_route = route == this.route;
                     let moving = phase == PAN_MOVE && same_route;
+                    if kind == PanKind::Map {
+                        if moving && let Some(map) = this.people_map_surface() {
+                            map.update(cx, |map, cx| map.pan_by(delta, cx));
+                            gesture = Some((route, kind));
+                        }
+                        return true;
+                    }
                     if kind == PanKind::Widget {
                         if moving && let Some(active) = &this.canvas.active {
                             active.widget_pan(delta, cx);

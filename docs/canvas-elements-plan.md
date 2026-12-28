@@ -5,9 +5,11 @@ The board owns geometry, selection, grouping, connectors, color, focus,
 history and persistence. A widget supplies content and may own an interactive
 view. The [app guide](../crates/castle_app/README.md#canvas) covers controls.
 
-Open the [Field visits board](../examples/canvas/field_visits.canvas) to try
-the map and field tally together. Select **Interact** on the tally to count
-conversations while the map shows a preview of the three stops.
+To try the map and field tally together, include the
+[Field visits board](../examples/canvas/field_visits.canvas) in the `canvas/`
+directory of a [project import](../README.md#portable-project-files). In Canvas, choose
+**Field visits** and select **Interact** on the tally to count conversations
+while the map shows a preview of the three stops.
 
 ![Field visits with an active tally and a map preview](images/canvas-field-visits.png)
 
@@ -42,9 +44,9 @@ or a note. Find uses the same lookup, including for offscreen nodes.
    from the map surface.
 2. Register the immutable definition in
    [`registry::widgets`](../crates/castle_app/src/ui/canvas/elements/registry.rs).
-   The picker reads its title, icon and size from the spec. The managed flag
-   restricts creation to library boards. A wire label opts into insertion
-   from a connector. Check the registry test for duplicate IDs and shortcuts.
+   The picker reads its title, icon and size from the spec. A wire label opts
+   into insertion from a connector. Check the registry test for duplicate IDs
+   and shortcuts.
 3. Draw the body inside the common [frame](../crates/castle_app/src/ui/canvas/frame.rs).
    Keep previews local and cheap. Mount entities and subscriptions only on
    activation. Keep them with the instance so switching widgets, undoing or
@@ -121,8 +123,8 @@ keeps its camera local even when it contains just one pin.
   creating a card together with a connector, takes one undo step.
   [Model orbit](../crates/castle_app/src/ui/canvas/model.rs) uses the
   `BodyDrag` interface and the same validated card commit.
-- Managed boards use revision-checked saves. Standalone boards require
-  export or discard. Task commands still write to the library separately.
+- Boards use revision-checked saves in the open project. Task commands
+  still write to the library separately.
 
 ## Sync rollout
 

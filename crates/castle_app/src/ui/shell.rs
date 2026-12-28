@@ -28,6 +28,7 @@ impl Render for CastleApp {
             unsafe extern "C" {
                 fn castle_reduce_motion() -> bool;
             }
+            self.install_pencil_dictation(window, cx);
             // UIKit settings can change while the scene is backgrounded.
             cx.set_reduce_motion(unsafe { castle_reduce_motion() });
         }
@@ -100,6 +101,9 @@ impl Render for CastleApp {
             self.animate_app_swipe(fullscreen.is_some(), window, cx);
         }
         let shell = div()
+            .when(self.on_tablet(), |shell| {
+                shell.child(super::tablet::hold::continuation(cx))
+            })
             .key_context(self.playlist_key_context())
             .map(|shell| self.task_browse_keys(shell, cx))
             .when(
@@ -155,9 +159,7 @@ impl Render for CastleApp {
                     && !this.library_chooser_visible
                     && this.search_palette.is_none()
                 {
-                    this.view_settings.trigger().focus(window, cx);
-                    this.view_settings.open = true;
-                    cx.notify();
+                    this.open_settings_modal(window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &NewProject, _, cx| {
@@ -339,7 +341,7 @@ impl Render for CastleApp {
         .children(search.map(deferred))
         .when(self.view_settings.open, |shell| {
             // Keep the outside click that dismisses the popover off the page underneath.
-            shell.child(div().absolute().inset_0().occlude())
+            shell.child(self.settings_overlay(window, cx))
         })
         .when_some(toast, |shell, (message, shown)| {
             shell.child(deferred(

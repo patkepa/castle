@@ -85,6 +85,8 @@ impl CastleApp {
             })
             .child(title)
             .when(open && thread.folder.is_some(), |bar| {
+                #[cfg(target_os = "macos")]
+                let bar = bar.child(self.code_open_in(thread, cx));
                 bar.child(self.code_changes_button(thread, cx))
             })
             .when(open && thread.id.is_some(), |bar| {
@@ -256,6 +258,7 @@ impl CastleApp {
         }
         let name = input.read(cx).value().trim().to_owned();
         if save && thread.can_change() && !name.is_empty() && name != thread.title() {
+            thread.title_task = None;
             let key = thread.key();
             self.coding.send(Action::Rename { key, name });
         }

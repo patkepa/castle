@@ -23,7 +23,10 @@ typedef bool (*CanvasPan)(void *, double, double, double, double, NSUInteger, in
     if (!surface) return NO;
     CGPoint point = [recognizer locationInView:surface];
     if (recognizer == self.pan) {
-        return self.panned(self.context, point.x, point.y, 0, 0, recognizer.numberOfTouches, 0);
+        // Recognition starts after the fingers have already moved.
+        CGPoint moved = [self.pan translationInView:surface];
+        return self.panned(self.context, point.x - moved.x, point.y - moved.y,
+            0, 0, recognizer.numberOfTouches, 0);
     }
     return self.magnify(self.context, point.x, point.y, 0, true, false);
 }

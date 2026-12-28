@@ -5,8 +5,8 @@ use std::{path::PathBuf, time::Duration};
 use castle_runtime::{AppSnapshot, CatalogNote, NoteContent, github_slug};
 use gpui::{
     Anchor, AnyElement, App, Context, Div, FocusHandle, FontWeight, Pixels, ScrollAnchor,
-    ScrollHandle, SharedString, Stateful, Task, Window, anchored, canvas, deferred, div, fill,
-    point, prelude::*, px, rgb,
+    ScrollHandle, SharedString, Stateful, Task, Window, anchored, canvas, deferred, div, point,
+    prelude::*, px, rgb,
 };
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 
@@ -102,8 +102,7 @@ impl CastleApp {
                 .child("Note content is unavailable")
                 .into_any_element();
         };
-        let outline =
-            self.library_state.preferences().table_of_contents && !content.headings.is_empty();
+        let outline = !content.headings.is_empty();
         let has_aside = outline || !content.backlinks.is_empty();
         let beside =
             !self.on_phone() && window.viewport_size().width >= px(760. + self.sidebar_width());
@@ -285,7 +284,6 @@ impl CastleApp {
                         ))
                     }),
             );
-        let scroll = self.note_scroll.clone();
         div()
             .relative()
             .flex()
@@ -294,30 +292,6 @@ impl CastleApp {
             .min_h_0()
             .min_w_0()
             .child(reader)
-            .when(
-                self.library_state.preferences().reading_progress,
-                |layout| {
-                    layout.child(
-                        canvas(
-                            |_, _, _| {},
-                            move |mut bounds, (), window, _| {
-                                if let Some(progress) = reading_progress(
-                                    (-scroll.offset().y).into(),
-                                    scroll.max_offset().y.into(),
-                                ) {
-                                    bounds.size.width *= progress;
-                                    window.paint_quad(fill(bounds, rgb(ACCENT)));
-                                }
-                            },
-                        )
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .w_full()
-                        .h(px(2.)),
-                    )
-                },
-            )
             .into_any_element()
     }
 
@@ -1108,9 +1082,7 @@ impl CastleApp {
                 }
             });
 
-        let show_outline = beside
-            && self.library_state.preferences().table_of_contents
-            && !content.headings.is_empty();
+        let show_outline = beside && !content.headings.is_empty();
         self.outline_items(aside, library, note_id, content, show_outline, cx)
     }
 
@@ -1326,10 +1298,6 @@ fn resolve_reader_link<'a>(
         }
     }
     ReaderLink::Unresolved
-}
-
-pub(super) fn reading_progress(offset: f32, scrollable_distance: f32) -> Option<f32> {
-    (scrollable_distance > 1.).then(|| (offset / scrollable_distance).clamp(0., 1.))
 }
 
 fn asset_kind(path: &str) -> Option<NoteAssetKind> {
@@ -1844,15 +1812,6 @@ mod asset_tests {
             Some(animation.canonicalize().unwrap()),
         );
         assert!(inline_image_path(&snapshot, &source.id, "../City%20map.png").is_none());
-    }
-
-    #[test]
-    fn reading_progress_matches_electrons_scroll_limits() {
-        assert_eq!(reading_progress(0., 1.), None);
-        assert_eq!(reading_progress(-5., 200.), Some(0.));
-        assert_eq!(reading_progress(50., 200.), Some(0.25));
-        assert_eq!(reading_progress(200., 200.), Some(1.));
-        assert_eq!(reading_progress(220., 200.), Some(1.));
     }
 
     #[test]

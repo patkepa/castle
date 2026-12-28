@@ -485,22 +485,20 @@ impl CastleApp {
                             )
                     }),
             )
-            .when(active.local_path.is_none(), |header| {
-                header.child(
-                    tool("add", "plus", "Add a sub-task").when(live && shown, |tool| {
-                        tool.on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.request_task_card(
-                                below,
-                                Some(source.clone()),
-                                Some(link.clone()),
-                                window,
-                                cx,
-                            );
-                        }))
-                    }),
-                )
-            })
+            .child(
+                tool("add", "plus", "Add a sub-task").when(live && shown, |tool| {
+                    tool.on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.request_task_card(
+                            below,
+                            Some(source.clone()),
+                            Some(link.clone()),
+                            window,
+                            cx,
+                        );
+                    }))
+                }),
+            )
             .child(
                 tool("details", "more", "Task details").when(live && shown, |tool| {
                     tool.on_click(cx.listener(move |this, _, window, cx| {

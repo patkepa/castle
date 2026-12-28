@@ -29,6 +29,8 @@ show_note_drawing_tools = true
 show_calendar_drawing_tools = true
 note_drawing_edge = "right"
 calendar_drawing_edge = "right"
+canvas_tool_edges = ["bottom", "right"]
+saved_drawing_colors = []
 
 [task_groups]
 "#;
@@ -67,8 +69,15 @@ pub enum DrawingEdge {
     Top,
 }
 
+fn default_canvas_tool_edges() -> [DrawingEdge; 2] {
+    [DrawingEdge::Bottom, DrawingEdge::Right]
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct ViewPreferences {
+    /// Optional display name. The file path and sync identity stay unchanged.
+    #[serde(default)]
+    pub project_name: String,
     /// The project's top bar icon. Older projects use the app's default mark.
     #[serde(default)]
     pub project_icon: String,
@@ -102,6 +111,12 @@ pub struct ViewPreferences {
     pub note_drawing_edge: DrawingEdge,
     #[serde(default)]
     pub calendar_drawing_edge: DrawingEdge,
+    /// Placement and drawing tools, saved together so a swap is atomic.
+    #[serde(default = "default_canvas_tool_edges")]
+    pub canvas_tool_edges: [DrawingEdge; 2],
+    /// Custom RGB swatches shared by all drawing surfaces in this project.
+    #[serde(default)]
+    pub saved_drawing_colors: Vec<u32>,
 }
 
 fn enabled_by_default() -> bool {
@@ -111,6 +126,7 @@ fn enabled_by_default() -> bool {
 impl Default for ViewPreferences {
     fn default() -> Self {
         Self {
+            project_name: String::new(),
             project_icon: String::new(),
             sidebar_hidden_apps: Vec::new(),
             auto_hide_sidebar: false,
@@ -128,12 +144,15 @@ impl Default for ViewPreferences {
             show_calendar_drawing_tools: enabled_by_default(),
             note_drawing_edge: DrawingEdge::default(),
             calendar_drawing_edge: DrawingEdge::default(),
+            canvas_tool_edges: default_canvas_tool_edges(),
+            saved_drawing_colors: Vec::new(),
         }
     }
 }
 
 #[derive(Debug)]
 pub enum UpdateViewPreference {
+    ProjectName(String),
     ProjectIcon(String),
     LastOpenedCanvas(String),
     ToggleAppSidebar(String),
@@ -144,6 +163,8 @@ pub enum UpdateViewPreference {
     ToggleCalendarDrawingTools,
     NoteDrawingEdge(DrawingEdge),
     CalendarDrawingEdge(DrawingEdge),
+    CanvasToolEdges([DrawingEdge; 2]),
+    DrawingColor { color: u32, saved: bool },
     LibraryMode(LibraryViewMode),
     TaskMode(TaskViewMode),
     ToggleEmptyTaskColumns,
@@ -200,6 +221,9 @@ fn top_level_update(
     update: UpdateViewPreference,
 ) -> Result<(&'static str, String)> {
     let (key, value) = match update {
+        UpdateViewPreference::ProjectName(name) => {
+            ("project_name", serde_json::to_string(name.trim())?)
+        }
         UpdateViewPreference::ProjectIcon(icon) => ("project_icon", serde_json::to_string(&icon)?),
         UpdateViewPreference::LastOpenedCanvas(path) => {
             ("last_opened_canvas", serde_json::to_string(&path)?)
@@ -233,6 +257,19 @@ fn top_level_update(
         }
         UpdateViewPreference::CalendarDrawingEdge(edge) => {
             ("calendar_drawing_edge", serde_json::to_string(&edge)?)
+        }
+        UpdateViewPreference::CanvasToolEdges(edges) => {
+            ensure!(edges[0] != edges[1], "Canvas toolbars need separate edges");
+            ("canvas_tool_edges", serde_json::to_string(&edges)?)
+        }
+        UpdateViewPreference::DrawingColor { color, saved } => {
+            ensure!(color <= 0xffffff, "Invalid drawing color");
+            let mut colors = current.saved_drawing_colors;
+            colors.retain(|&entry| entry != color);
+            if saved {
+                colors.insert(0, color);
+            }
+            ("saved_drawing_colors", serde_json::to_string(&colors)?)
         }
         UpdateViewPreference::LibraryMode(mode) => {
             ("library_view_mode", serde_json::to_string(&mode)?)
@@ -406,6 +443,7 @@ fn parse(source: &str) -> Result<ViewPreferences> {
         if matches!(
             key.as_ref(),
             "schema_version"
+                | "project_name"
                 | "project_icon"
                 | "sidebar_collapsed"
                 | "auto_hide_sidebar"
@@ -423,6 +461,8 @@ fn parse(source: &str) -> Result<ViewPreferences> {
                 | "show_calendar_drawing_tools"
                 | "note_drawing_edge"
                 | "calendar_drawing_edge"
+                | "canvas_tool_edges"
+                | "saved_drawing_colors"
         ) {
             let value =
                 serde_json::from_str(value).with_context(|| format!("invalid {key} setting"))?;
@@ -448,6 +488,13 @@ fn parse(source: &str) -> Result<ViewPreferences> {
     fields.insert("task_groups".into(), Value::Object(groups));
     let mut preferences: ViewPreferences =
         serde_json::from_value(Value::Object(fields)).context("invalid Castle view settings")?;
+    if preferences.canvas_tool_edges[0] == preferences.canvas_tool_edges[1] {
+        preferences.canvas_tool_edges = default_canvas_tool_edges();
+    }
+    let mut colors = HashSet::new();
+    preferences
+        .saved_drawing_colors
+        .retain(|&color| color <= 0xffffff && colors.insert(color));
     for entries in [
         &mut preferences.sidebar_hidden_apps,
         &mut preferences.pinned_note_ids,
@@ -479,6 +526,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn canvas_toolbars_remember_distinct_edges_in_one_project() {
+        use DrawingEdge::*;
+        use UpdateViewPreference::CanvasToolEdges;
+        let project = tempfile::tempdir().unwrap();
+        let path = project.path();
+        let older = DEFAULT_SETTINGS.replace("canvas_tool_edges = [\"bottom\", \"right\"]\n", "");
+        assert_eq!(parse(&older).unwrap().canvas_tool_edges, [Bottom, Right]);
+        update(path, CanvasToolEdges([Right, Bottom])).unwrap();
+        assert!(update(path, CanvasToolEdges([Left, Left])).is_err());
+        assert_eq!(read(path).unwrap().canvas_tool_edges, [Right, Bottom]);
+        assert_eq!(
+            read(tempfile::tempdir().unwrap().path())
+                .unwrap()
+                .canvas_tool_edges,
+            [Bottom, Right]
+        );
+    }
+
+    #[test]
+    fn saved_drawing_colors_survive_reopening_and_can_be_removed_individually() {
+        let project = tempfile::tempdir().unwrap();
+        let path = project.path();
+        let save = |color, saved| update(path, UpdateViewPreference::DrawingColor { color, saved });
+        for color in [0x00aa11, 0x2157bb, 0x2157bb] {
+            save(color, true).unwrap();
+        }
+        assert_eq!(
+            read(path).unwrap().saved_drawing_colors,
+            [0x2157bb, 0x00aa11]
+        );
+        save(0x2157bb, false).unwrap();
+        assert!(save(0x1000000, true).is_err());
+        assert_eq!(read(path).unwrap().saved_drawing_colors, [0x00aa11]);
+        assert!(
+            read(tempfile::tempdir().unwrap().path())
+                .unwrap()
+                .saved_drawing_colors
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn drawing_tools_default_to_the_right_and_remember_each_views_edge_while_hidden() {
         use DrawingEdge::*;
         use UpdateViewPreference::*;
@@ -494,6 +583,7 @@ mod tests {
         fs::write(&settings, older).unwrap();
         let prefs = read(path).unwrap();
         assert!(prefs.show_note_drawing_tools && prefs.show_calendar_drawing_tools);
+        assert!(prefs.saved_drawing_colors.is_empty());
         assert_eq!(
             (prefs.note_drawing_edge, prefs.calendar_drawing_edge),
             (Right, Right)
@@ -515,6 +605,19 @@ mod tests {
             (prefs.note_drawing_edge, prefs.calendar_drawing_edge),
             (Left, Bottom)
         );
+    }
+
+    #[test]
+    fn project_display_name_can_be_saved_and_reset() {
+        let project = tempfile::tempdir().unwrap();
+        for name in ["  Castle Notes  ", ""] {
+            update(
+                project.path(),
+                UpdateViewPreference::ProjectName(name.into()),
+            )
+            .unwrap();
+            assert_eq!(read(project.path()).unwrap().project_name, name.trim());
+        }
     }
 
     #[test]

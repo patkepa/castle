@@ -86,7 +86,14 @@ impl Grant {
         }
         'turns: for turn in thread.turns.iter().rev() {
             if let Some(error) = &turn.error {
-                add(Line::Error, error);
+                add(
+                    if turn.stopped() {
+                        Line::Step
+                    } else {
+                        Line::Error
+                    },
+                    error,
+                );
             }
             for item in turn.items.iter().rev() {
                 let added = match &item.content {

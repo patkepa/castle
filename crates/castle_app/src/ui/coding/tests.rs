@@ -13,6 +13,7 @@ mod start;
 mod suggestions;
 #[cfg(all(unix, not(target_os = "ios")))]
 mod terminal;
+mod titles;
 mod transcript;
 mod worktrees;
 
@@ -1083,6 +1084,112 @@ fn attachments_and_saved_context_stay_with_the_project(cx: &mut gpui::TestAppCon
     click(cx, "code-remove-attachment-0");
     app.update(cx, |app, _| {
         assert!(app.coding.current().options.attachments.is_empty());
+    });
+    session.shutdown();
+}
+
+#[gpui::test]
+fn resumes_only_the_interrupted_chat_after_all_exhausted_windows_reset(
+    cx: &mut gpui::TestAppContext,
+) {
+    use castle_runtime::coding::{UsageLimit, UsageWindow};
+    let temp = tempfile::tempdir().unwrap();
+    let (app, cx, session) = open_example(cx, temp.path(), |_| {});
+    let reset = chrono::Local::now().timestamp() + 3600;
+    let exhausted = |at| {
+        Some(UsageWindow {
+            label: "window".into(),
+            remaining_percent: 0,
+            resets_at: Some(at),
+        })
+    };
+    cx.update(|window, cx| app.update(cx, |app, cx| {
+        let t = app.coding.current_mut();
+        let key = t.key();
+        t.id = Some("original".into());
+        t.set_draft("Do the work".into(), window, cx);
+        app.send_code(window, cx);
+        assert!(matches!(app.coding.commands.pop(), Some(Action::Send { .. })));
+        app.coding.current_mut().set_draft("private draft".into(), window, cx);
+        app.coding.event(Event::Thread(key, Update::Finished(Some("You've hit your usage limit".into()))), cx);
+        assert!(matches!(app.coding.commands.pop(), Some(Action::Limits)));
+        app.coding.event(Event::Limits(AccountUsage {
+            groups: vec![UsageLimit {
+                name: "Codex".into(), primary: exhausted(reset - 600), secondary: exhausted(reset),
+            }], resets: None,
+        }), cx);
+        app.new_thread_here(window, cx);
+        let selected = app.coding.current().key();
+        assert_ne!(key, selected);
+        app.coding.commands.clear();
+        app.resume_limited_chats(reset - 1, window, cx);
+        assert!(app.coding.commands.is_empty());
+        app.resume_limited_chats(reset, window, cx);
+        app.resume_limited_chats(reset + 1, window, cx);
+        assert_eq!(app.coding.current().key(), selected);
+        assert!(matches!(app.coding.commands.as_slice(), [Action::Send {key: k, id: Some(id), prompt, options, ..}]
+            if *k == key && id == "original" && prompt.starts_with("Continue") && options.attachments.is_empty()));
+        let t = &app.coding.threads[app.coding.chat_index(key).unwrap()];
+        assert_eq!(t.draft.read(cx).value(), "private draft");
+    }));
+    session.shutdown();
+}
+
+#[gpui::test]
+fn canceling_auto_resume_keeps_the_chat_idle(cx: &mut gpui::TestAppContext) {
+    use castle_runtime::coding::{UsageLimit, UsageWindow};
+    let temp = tempfile::tempdir().unwrap();
+    let (app, cx, session) = open_example(cx, temp.path(), |_| {});
+    let reset = chrono::Local::now().timestamp() + 3600;
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.coding.event(
+                Event::Limits(AccountUsage {
+                    groups: vec![UsageLimit {
+                        name: "Codex".into(),
+                        primary: Some(UsageWindow {
+                            label: "5h".into(),
+                            remaining_percent: 0,
+                            resets_at: Some(reset),
+                        }),
+                        secondary: None,
+                    }],
+                    resets: None,
+                }),
+                cx,
+            );
+            for error in [
+                "Connection lost",
+                "You've hit your 5-hour limit · resets 5am (Europe/Warsaw)",
+            ] {
+                let t = app.coding.current_mut();
+                let key = t.key();
+                t.id = Some("original".into());
+                t.set_draft("Do the work".into(), window, cx);
+                app.send_code(window, cx);
+                app.coding
+                    .event(Event::Thread(key, Update::Finished(Some(error.into()))), cx);
+                assert_eq!(
+                    app.coding.current().resume.is_some(),
+                    error.contains("limit")
+                );
+            }
+            app.coding.commands.clear();
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "code-cancel-resume");
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.resume_limited_chats(reset, window, cx);
+            assert!(app.coding.current().resume.is_none());
+            assert!(
+                !app.coding
+                    .commands
+                    .iter()
+                    .any(|a| matches!(a, Action::Send { .. }))
+            );
+        })
     });
     session.shutdown();
 }

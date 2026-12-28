@@ -9,6 +9,8 @@ impl Thread {
         {
             self.remote_turn = remote::id();
         }
+        self.resume = None;
+        self.local_turn = None;
         self.repo.baseline = baseline;
         self.activity = Activity::Working;
         self.last_result = None;
@@ -71,6 +73,9 @@ impl Thread {
         window: &mut Window,
         cx: &mut Context<CastleApp>,
     ) {
+        if self.turns.is_empty() {
+            self.title_prompt = None;
+        }
         if !self.draft.read(cx).value().is_empty()
             || !self.options.attachments.is_empty()
             || self.busy()
@@ -194,6 +199,10 @@ impl CastleApp {
         let Some(msg) = message else {
             return;
         };
+        // The assembled message can include review comments below the draft.
+        if t.blank() && msg.command.is_none() {
+            t.title_prompt = titles::excerpt(&draft, 3_000);
+        }
         window.focus(&self.coding.current().draft.focus_handle(cx), cx);
         self.begin_code(key, msg, window, cx);
     }
@@ -259,6 +268,7 @@ impl CastleApp {
         };
         let beside = self.code_review_width(window).is_some();
         let t = &mut self.coding.threads[index];
+        t.resume = None;
         t.dispatch = false;
         self.coding.dirty = true;
         t.notice = None;
@@ -363,6 +373,9 @@ impl CastleApp {
         let thread = &mut self.coding.threads[i];
         if sent {
             thread.started_turn(msg.prompt, baseline);
+            // Remote sends bypass this path and must never inherit local permissions.
+            msg.options.attachments.clear();
+            thread.local_turn = Some(msg.options);
         } else {
             thread.activity = Activity::Idle;
             thread.restore_message(msg, window, cx);
@@ -376,6 +389,7 @@ impl CastleApp {
         if t.key() != key {
             return;
         }
+        t.resume = None;
         t.dispatch = false;
         t.queue_paused = !t.queue.is_empty();
         if t.activity == Activity::Preparing {

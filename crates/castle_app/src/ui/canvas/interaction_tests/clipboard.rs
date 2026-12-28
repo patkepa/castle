@@ -22,7 +22,7 @@ fn pasting_an_image_creates_a_selected_undoable_card_and_saves_it(cx: &mut TestA
     let file = client.create_canvas("Garden".into()).unwrap();
     let path = file.file.relative_path.clone();
     app.update(cx, |view, cx| {
-        view.canvas.active = Some(OpenCanvas::new(file, None, cx.focus_handle()));
+        view.canvas.active = Some(OpenCanvas::new(file, cx.focus_handle()));
         cx.notify();
     });
     cx.run_until_parked();

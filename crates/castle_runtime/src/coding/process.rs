@@ -1,50 +1,21 @@
-use std::{env, ffi::OsString, path::PathBuf, process::Stdio, time::Duration};
+use std::{
+    process::Stdio,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context, Result, bail};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::Command,
     sync::mpsc::UnboundedReceiver,
     time::{interval, timeout},
 };
 
 use super::{Action, Event, SUPPORTED, codex::Server};
-
-/// The CLI's location, with a PATH its own tools can use.
-pub(super) fn find(name: &str) -> Result<Option<(PathBuf, OsString)>> {
-    // Finder launches have a short PATH. Include the standalone installs
-    // and the usual toolchains without running an interactive login shell.
-    let mut paths: Vec<_> = env::split_paths(&env::var_os("PATH").unwrap_or_default())
-        .filter(|path| path.is_absolute())
-        .collect();
-    if let Some(home) = env::home_dir() {
-        paths.extend([".local/bin", ".claude/local", ".cargo/bin"].map(|p| home.join(p)));
-    }
-    paths.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from));
-    let Some(executable) = paths.iter().map(|p| p.join(name)).find(|p| p.is_file()) else {
-        return Ok(None);
-    };
-    Ok(Some((executable, env::join_paths(paths)?)))
-}
-
-fn command() -> Result<Option<Command>> {
-    let Some((executable, path)) = find("codex")? else {
-        return Ok(None);
-    };
-    let mut command = Command::new(executable);
-    command
-        .args(["app-server", "--forced-login-method", "chatgpt"])
-        .env("PATH", path)
-        .env_remove("OPENAI_API_KEY")
-        .env_remove("CODEX_API_KEY")
-        .env_remove("OPENAI_BASE_URL")
-        .current_dir(env::home_dir().context("Could not locate your home folder.")?);
-    Ok(Some(command))
-}
+use crate::ai::cli::{Process, codex};
 
 pub(super) fn run(receive: UnboundedReceiver<Action>, emit: &dyn Fn(Event)) -> Result<()> {
     anyhow::ensure!(SUPPORTED, "Local coding requires a desktop computer.");
-    let Some(command) = command()? else {
+    let Some(command) = codex::command()? else {
         emit(Event::MissingCli);
         return Ok(());
     };
@@ -55,51 +26,36 @@ pub(super) fn run(receive: UnboundedReceiver<Action>, emit: &dyn Fn(Event)) -> R
 }
 
 async fn session(
-    mut command: Command,
+    command: Command,
     mut receive: UnboundedReceiver<Action>,
     emit: &dyn Fn(Event),
 ) -> Result<()> {
-    let mut child = command
-        .kill_on_drop(true)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .context("Could not launch Codex CLI.")?;
-    let mut input = child.stdin.take().unwrap();
-    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut process =
+        Process::spawn(command, Stdio::null()).context("Could not launch Codex CLI.")?;
     let mut server = Server::new(emit);
     let mut timer = interval(Duration::from_secs(1));
     loop {
-        for message in server.outbox.drain(..) {
-            let mut line = serde_json::to_vec(&message)?;
-            line.push(b'\n');
-            timeout(Duration::from_secs(5), input.write_all(&line))
-                .await
-                .context("Codex stopped reading requests.")??;
-        }
+        server.connection.flush(&mut process).await?;
         tokio::select! {
             action = receive.recv() => match action {
                 Some(action) => server.action(action),
                 None => break,
             },
-            line = lines.next_line() => {
+            line = process.next_line() => {
                 let Some(line) = line? else {
                     bail!("Codex closed the connection. Check your Codex CLI version and configuration.");
                 };
                 server.message(serde_json::from_str(&line).context("Invalid response from Codex.")?)?;
             }
-            _ = timer.tick() => server.check_timeout()?,
+            _ = timer.tick() => server.check_timeout(Instant::now())?,
         }
     }
     // A normal EOF lets Codex save its threads and shut down its own tools.
     server.shutdown();
     let _ = timeout(Duration::from_secs(3), async {
-        for message in server.outbox {
-            let _ = input.write_all(format!("{message}\n").as_bytes()).await;
-        }
-        drop(input);
-        let _ = child.wait().await;
+        let _ = server.connection.flush(&mut process).await;
+        process.close_input();
+        let _ = process.child.wait().await;
     })
     .await;
     Ok(())

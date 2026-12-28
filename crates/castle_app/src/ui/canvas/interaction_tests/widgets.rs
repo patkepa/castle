@@ -45,6 +45,18 @@ fn active_map_owns_gestures_and_pin_edits_share_the_board_history(cx: &mut TestA
         })
     };
     wheel(cx);
+    for (phase, delta) in [
+        (gpui::TouchPhase::Started, 0.),
+        (gpui::TouchPhase::Moved, 0.5),
+        (gpui::TouchPhase::Ended, 0.),
+    ] {
+        cx.simulate_event(gpui::PinchEvent {
+            position: center,
+            phase,
+            delta,
+            ..Default::default()
+        });
+    }
     cx.simulate_mouse_down(center, MouseButton::Left, Modifiers::default());
     let end = center + point(px(20.), px(10.));
     cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
@@ -175,11 +187,18 @@ fn unknown_widgets_keep_their_payload_without_entering_the_text_editor(cx: &mut 
 }
 
 #[gpui::test]
-fn managed_only_tools_are_unavailable_by_shortcut_on_a_standalone_board(cx: &mut TestAppContext) {
+fn task_and_media_tools_are_available_by_shortcut(cx: &mut TestAppContext) {
     let (app, cx, _fixture) = canvas_window(cx);
     cx.simulate_click(position(&app, cx, 75, 30), Modifiers::default());
-    cx.simulate_keystrokes("k m");
-    cx.read(|cx| assert!(app.read(cx).canvas.active.as_ref().unwrap().tool.is_none()));
+    for (key, tool) in [("k", PlacementTool::Task), ("m", PlacementTool::Media)] {
+        cx.simulate_keystrokes(key);
+        cx.read(|cx| {
+            assert_eq!(
+                app.read(cx).canvas.active.as_ref().unwrap().tool,
+                Some(tool)
+            )
+        });
+    }
 }
 
 #[gpui::test]

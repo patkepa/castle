@@ -10,8 +10,6 @@ use super::CastleApp;
 pub(in crate::ui) struct Preferences {
     language: Language,
     alternate_key: bool,
-    pub(in crate::ui) agent_terms: bool,
-    pub(in crate::ui) clean_fillers: bool,
 }
 
 #[derive(Default, Deserialize, Serialize, Clone, Copy)]
@@ -69,11 +67,11 @@ impl Preferences {
     }
 
     pub(super) fn transcript(self, text: &str, agent: bool) -> String {
-        if !agent || !self.clean_fillers {
+        if !agent {
             return text.trim().to_owned();
         }
         static FILLERS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-            regex::Regex::new(r"(?i)(^|\s)(?:um+|uh+)[, ]+(?:\s*)").unwrap()
+            regex::Regex::new(r"(?i)(^|\s)(?:(?:um+|uh+)(?:[,\s]+|$))+").unwrap()
         });
         FILLERS.replace_all(text.trim(), "$1").trim().to_owned()
     }
@@ -97,11 +95,7 @@ impl CastleApp {
         self.change_dictation(|p| p.alternate_key = !p.alternate_key, cx);
     }
 
-    pub(in crate::ui) fn change_dictation(
-        &mut self,
-        update: impl FnOnce(&mut Preferences),
-        cx: &mut Context<Self>,
-    ) {
+    fn change_dictation(&mut self, update: impl FnOnce(&mut Preferences), cx: &mut Context<Self>) {
         let root = self.launcher.cache_root();
         let mut prefs = self.dictation.preferences;
         update(&mut prefs);
@@ -122,11 +116,13 @@ impl CastleApp {
 }
 
 #[test]
-fn dictation_cleanup_is_opt_in_and_limited_to_agent_prompts() {
-    let mut prefs = Preferences::default();
+fn dictation_cleanup_is_automatic_only_for_agent_prompts() {
+    let prefs = Preferences::default();
     let text = "Refactor um GPUI, uh, please.";
-    assert_eq!(prefs.transcript(text, true), text);
-    prefs.clean_fillers = true;
     assert_eq!(prefs.transcript(text, false), text);
     assert_eq!(prefs.transcript(text, true), "Refactor GPUI, please.");
+    assert_eq!(
+        prefs.transcript("Um, uh, update the summary um", true),
+        "update the summary"
+    );
 }

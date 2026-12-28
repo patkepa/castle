@@ -554,17 +554,6 @@ impl Element for Surface {
         let view = self.view.read(cx);
         view.paint_touch_handles(bounds, window);
         NoteEditor::listen_touch(self.view.clone(), hitbox.clone(), window);
-        if view.reading_progress
-            && let Some(progress) = crate::ui::notes::reading_progress(
-                (-view.list.scroll_px_offset_for_scrollbar().y).into(),
-                view.list.max_offset_for_scrollbar().y.into(),
-            )
-        {
-            window.paint_quad(fill(
-                Bounds::new(bounds.origin, size(bounds.size.width * progress, px(2.))),
-                rgb(ACCENT),
-            ));
-        }
         let focus = view.focus.clone();
         let drop_hit = if cx.has_active_drag() && hitbox.is_hovered(window) {
             view.tab_link_hit(window, cx)

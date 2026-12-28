@@ -111,10 +111,17 @@ impl CastleApp {
             (OUTSIDE_MONTH, MUTED)
         };
         let room = ((height - NUMBER_HEIGHT - DAY_BOTTOM) / ENTRY_HEIGHT) as usize;
-        // The count of the rest must not swallow the event being made.
         day.items.sort_by_key(|item| item.kind != ItemKind::Draft);
         let total = day.items.len();
         let shown = entries_shown(total, room);
+        // Keep the preview visible without moving the row under a still finger.
+        if shown > 0
+            && let Some(index) = day.items[shown..]
+                .iter()
+                .position(|item| self.touch_selected(item))
+        {
+            day.items.swap(shown - 1, shown + index);
+        }
         div()
             .relative()
             .min_w_0()
@@ -197,6 +204,7 @@ impl CastleApp {
         color: u32,
         cx: &mut Context<Self>,
     ) -> Div {
+        let selected = self.touch_selected(&item);
         let entry = self
             .calendar_entry(item, day, cx)
             .h(px(ENTRY_HEIGHT - 2.))
@@ -210,18 +218,21 @@ impl CastleApp {
                 item.kind == ItemKind::Draft || self.shows_event(&item),
                 |entry| entry.bg(rgb(ACTIVE)),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .size(px(6.))
-                    .rounded_full()
-                    .bg(rgb(item.marker())),
-            )
+            .when(selected, |entry| entry.px(px(20.)).text_color(rgb(TEXT)))
+            .when(!selected, |entry| {
+                entry.child(
+                    div()
+                        .flex_none()
+                        .size(px(6.))
+                        .rounded_full()
+                        .bg(rgb(item.marker())),
+                )
+            })
             .child(div().min_w_0().truncate().child(item.heading()));
         div()
             .h(px(ENTRY_HEIGHT))
             .px(px(4.))
-            .child(self.calendar_entry_menu(entry, item, cx))
+            .child(self.calendar_entry_menu(entry, item, day, cx))
     }
 }
 

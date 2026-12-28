@@ -693,7 +693,7 @@ mod tests {
         if layout.is_phone() {
             app.update(cx, |app, cx| app.show_trash(cx));
         } else {
-            for selector in ["castle-settings", "open-trash"] {
+            for selector in ["castle-settings", "view-project", "open-trash"] {
                 let target = cx.debug_bounds(selector).unwrap().center();
                 cx.simulate_click(target, gpui::Modifiers::default());
                 cx.run_until_parked();

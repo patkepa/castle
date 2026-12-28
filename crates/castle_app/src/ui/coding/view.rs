@@ -41,8 +41,17 @@ pub(super) fn thread_item(
     label: impl Into<SharedString>,
     action: impl Fn(&mut CastleApp, &mut Window, &mut Context<CastleApp>) + 'static,
 ) -> PopupMenuItem {
+    thread_menu_item(app, key, PopupMenuItem::new(label), action)
+}
+
+pub(super) fn thread_menu_item(
+    app: &gpui::WeakEntity<CastleApp>,
+    key: super::Key,
+    item: PopupMenuItem,
+    action: impl Fn(&mut CastleApp, &mut Window, &mut Context<CastleApp>) + 'static,
+) -> PopupMenuItem {
     let app = app.clone();
-    PopupMenuItem::new(label).on_click(move |_, window, cx| {
+    item.on_click(move |_, window, cx| {
         let _ = app.update(cx, |app, cx| {
             let coding = &app.coding;
             if app.route == crate::route::Route::Code
@@ -164,6 +173,17 @@ impl CastleApp {
                                 cx.notify();
                             })),
                     ),
+            );
+        }
+        if let Some(pending) = &thread.resume {
+            let key = thread.key();
+            body = body.child(
+                row()
+                    .gap_2()
+                    .child(caption(pending.label()).flex_1())
+                    .child(button("code-cancel-resume", "Cancel auto-resume").on_click(
+                        cx.listener(move |app, _, window, cx| app.stop_code(key, window, cx)),
+                    )),
             );
         }
         let mut visible_approval = None;

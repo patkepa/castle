@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use castle_runtime::{AppSnapshot, RuntimeEvent, ServiceStatusKind, SessionEpoch, ViewPreferences};
+use castle_runtime::{
+    AppSnapshot, DrawingEdge, RuntimeEvent, ServiceStatusKind, SessionEpoch, ViewPreferences,
+};
 
 pub(crate) struct LibraryState {
     active_epoch: Option<SessionEpoch>,
@@ -12,6 +14,8 @@ pub(crate) struct LibraryState {
     /// `sidebar_hidden_apps` as last read from the project. `preferences` can
     /// be ahead of it while a change is being saved.
     saved_sidebar_hidden_apps: Vec<String>,
+    /// Keep a drop visible while the project saves it, including rapid swaps.
+    pending_canvas_tool_edges: Option<[DrawingEdge; 2]>,
     /// Settings sent to the project that it has not answered yet.
     queued_preferences: usize,
     preferences_error: Option<String>,
@@ -27,6 +31,7 @@ impl LibraryState {
             status: "Opening project…".into(),
             preferences: ViewPreferences::default(),
             saved_sidebar_hidden_apps: Vec::new(),
+            pending_canvas_tool_edges: None,
             queued_preferences: 0,
             preferences_error: None,
         }
@@ -75,6 +80,7 @@ impl LibraryState {
         self.error = None;
         self.preferences = ViewPreferences::default();
         self.saved_sidebar_hidden_apps.clear();
+        self.pending_canvas_tool_edges = None;
         self.preferences_error = None;
         self.status = format!("Opening {library}…");
     }
@@ -128,12 +134,22 @@ impl LibraryState {
         // An answer to an earlier change must not undo a later one.
         if self.queued_preferences == 0 {
             self.preferences.sidebar_hidden_apps = self.saved_sidebar_hidden_apps.clone();
+            self.pending_canvas_tool_edges = None;
         }
     }
 
     /// Notes a setting the project will answer with `ViewPreferencesChanged`.
     pub(crate) fn preference_queued(&mut self) {
         self.queued_preferences += 1;
+    }
+
+    pub(crate) fn canvas_tool_edges(&self) -> [DrawingEdge; 2] {
+        self.pending_canvas_tool_edges
+            .unwrap_or(self.preferences.canvas_tool_edges)
+    }
+
+    pub(crate) fn move_canvas_tools(&mut self, edges: [DrawingEdge; 2]) {
+        self.pending_canvas_tool_edges = Some(edges);
     }
 
     /// Shows or hides an app's sidebar without waiting for it to be saved.

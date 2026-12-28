@@ -1,6 +1,8 @@
 //! One recording per window. Preview speech outside the document, then commit
 //! once to the original selection, even if recognition takes time to finish.
 mod fields;
+#[cfg(any(test, target_os = "ios"))]
+mod pencil;
 mod provider;
 mod settings;
 mod view;
@@ -31,6 +33,10 @@ pub(super) struct Dictation {
     pub(super) preferences: Preferences,
     session: Option<Session>,
     pressed: Option<Instant>,
+    #[cfg(any(test, target_os = "ios"))]
+    squeeze: pencil::Gesture,
+    #[cfg(target_os = "ios")]
+    pencil: Option<gpui_ios::ios::pencil::SqueezeSubscription>,
 }
 
 impl Dictation {
@@ -51,6 +57,8 @@ struct Session {
     phase: Phase,
     preview: String,
     agent: bool,
+    #[cfg(any(test, target_os = "ios"))]
+    pencil_held: bool,
     mic: Microphone,
     _subscriptions: [Subscription; 3],
     _events: Task<()>,
@@ -143,14 +151,8 @@ impl CastleApp {
             return;
         };
         let agent = self.coding.is_agent_draft(&focus, cx);
-        let hints = if agent && self.dictation.preferences.agent_terms {
-            self.coding.dictation_hints()
-        } else {
-            String::new()
-        };
         let (sender, receiver) = async_channel::unbounded();
-        let Some(mic) = Microphone::start(self.dictation.preferences.language(), &hints, sender)
-        else {
+        let Some(mic) = Microphone::start(self.dictation.preferences.language(), "", sender) else {
             self.show_context_feedback(
                 "On-device dictation is unavailable. Try keyboard dictation.",
                 cx,
@@ -201,6 +203,8 @@ impl CastleApp {
             thread: self.coding.selected_thread_key(),
             commit,
             agent,
+            #[cfg(any(test, target_os = "ios"))]
+            pencil_held: false,
             mic,
             phase: Phase::Preparing("Checking speech support…".into()),
             preview: String::new(),

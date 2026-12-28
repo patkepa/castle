@@ -167,7 +167,7 @@ impl CastleApp {
     ) -> Stateful<Div> {
         let last = index + 1 == thread.turns.len();
         let live = last && thread.live();
-        let blocks = steps::layout(&turn.items, live);
+        let blocks = steps::layout(&turn.items, live, turn.stopped());
         let time = turn
             .duration_ms
             .filter(|_| !live)
@@ -197,7 +197,9 @@ impl CastleApp {
         if !turn.diff.is_empty() {
             section = section.child(self.code_turn_diff(thread, index, turn, cx));
         }
-        if let Some(error) = &turn.error {
+        if turn.stopped() {
+            section = section.child(caption("Stopped"));
+        } else if let Some(error) = &turn.error {
             section = section.child(
                 row()
                     .items_start()

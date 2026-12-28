@@ -2,7 +2,7 @@
 //! strokes sit above the board. Only a completed gesture edits the document.
 mod storage;
 mod widget;
-use storage::{Removed, Stored};
+use storage::{Erasures, Stored};
 pub(super) use widget::NoteLayout;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 pub(super) use widget::Page;
@@ -12,7 +12,7 @@ use widget::{Clip, Widget};
 
 pub(super) use super::super::ink::Tool;
 use super::{
-    super::ink::{self, Action, ERASER_RADIUS, Kind, Mark, Nib, Pointer, ToolbarLayout, Tools},
+    super::ink::{self, Action, Eraser, Erasure, Kind, Mark, Nib, Pointer, Tools},
     CastleApp, JsonCanvas, OpenCanvas,
     geometry::Rect,
     gestures::SurfaceGesture,
@@ -90,7 +90,8 @@ pub(super) enum Draft {
     },
     Erase {
         previous: (f64, f64),
-        removed: Removed,
+        eraser: Eraser,
+        edits: Erasures,
     },
 }
 
@@ -105,28 +106,44 @@ impl Draft {
         let zoom = board.viewport.zoom;
         match self {
             Self::Draw { mark, .. } => mark.extend_scaled(to, (zoom, zoom), last, nib),
-            Self::Erase { previous, removed } => {
-                let radius = ERASER_RADIUS / zoom;
+            Self::Erase {
+                previous,
+                eraser,
+                edits,
+            } => {
+                let radius = eraser.radius;
                 let sweep = Rect::around(*previous, radius).union(Rect::around(to, radius));
                 for s in &board.drawing.marks {
-                    if s.bounds.intersects(sweep)
-                        && !removed.board.contains(&s.index)
-                        && s.mark.hit(*previous, to, radius)
-                    {
-                        removed.board.insert(s.index);
+                    let Some(s) = s.current(Some(&edits.board)) else {
+                        continue;
+                    };
+                    if !s.bounds.intersects(sweep) {
+                        continue;
                     }
+                    let edit = match s.mark.erase(*previous, to, *eraser) {
+                        Erasure::Miss => continue,
+                        Erasure::All => None,
+                        Erasure::Cut(mark) => Some(Stored::new(s.index, mark, s.anchor.clone())),
+                    };
+                    edits.board.insert(s.index, edit);
                 }
-                removed.erase_widgets(board, *previous, to, radius);
+                edits.erase_widgets(board, *previous, to, *eraser);
                 *previous = to;
             }
         }
     }
 }
 
-impl Removed {
+impl Erasures {
     // Split a sweep at card edges. At each interval only the topmost card
     // can be erased, including when a pointer jumps across several cards.
-    fn erase_widgets(&mut self, board: &OpenCanvas, from: (f64, f64), to: (f64, f64), radius: f64) {
+    fn erase_widgets(
+        &mut self,
+        board: &OpenCanvas,
+        from: (f64, f64),
+        to: (f64, f64),
+        eraser: Eraser,
+    ) {
         if board.drawing.widgets.is_empty() {
             return;
         }
@@ -148,26 +165,31 @@ impl Removed {
             };
             let widget = Widget::new(board, node);
             for s in stored {
-                if self
-                    .widgets
-                    .get(&node.id)
-                    .is_some_and(|indices| indices.contains(&s.index))
-                {
-                    continue;
-                }
-                let Some((clip, mark)) = widget.project(s) else {
+                let Some(s) = s.current(self.widgets.get(&node.id)) else {
                     continue;
                 };
-                let Some((lo, hi)) = clip.interval(from, to) else {
+                let Some((frame, mark)) = widget.project(s) else {
+                    continue;
+                };
+                let Some((lo, hi)) = frame.clip.interval(from, to) else {
                     continue;
                 };
                 let (lo, hi) = (lo.max(pair[0]), hi.min(pair[1]));
-                if lo <= hi && mark.hit(at(lo), at(hi), radius) {
-                    self.widgets
-                        .entry(node.id.clone())
-                        .or_default()
-                        .insert(s.index);
+                if lo > hi {
+                    continue;
                 }
+                let edit = match mark.erase(at(lo), at(hi), eraser) {
+                    Erasure::Miss => continue,
+                    Erasure::All => None,
+                    Erasure::Cut(mark) => {
+                        Some(Stored::new(s.index, frame.store(&mark), s.anchor.clone()))
+                    }
+                };
+                let index = s.index;
+                self.widgets
+                    .entry(node.id.clone())
+                    .or_default()
+                    .insert(index, edit);
             }
         }
     }
@@ -180,7 +202,7 @@ impl OpenCanvas {
         };
         self.motion.stop_camera();
         self.touch.stop_fling();
-        self.drawing.styles_open = false;
+        self.drawing.dismiss_panel();
         let start = self.canvas_world_point(Some(position));
         let mut draft = match tool {
             Tool::Draw(kind) => Draft::Draw {
@@ -190,7 +212,8 @@ impl OpenCanvas {
             },
             Tool::Erase => Draft::Erase {
                 previous: start,
-                removed: Removed::default(),
+                eraser: self.drawing.eraser(self.viewport.zoom),
+                edits: Erasures::default(),
             },
         };
         draft.update(self, start, false, nib);
@@ -199,15 +222,15 @@ impl OpenCanvas {
 
     pub(super) fn widget_drawings(&self, node: &CanvasNode) -> Option<gpui::AnyElement> {
         let items = self.drawing.widgets.get(&node.id)?;
-        let removed = match &self.gesture {
-            Some(SurfaceGesture::Drawing(Draft::Erase { removed, .. })) => {
-                removed.widgets.get(&node.id)
+        let edits = match &self.gesture {
+            Some(SurfaceGesture::Drawing(Draft::Erase { edits, .. })) => {
+                edits.widgets.get(&node.id)
             }
             _ => None,
         };
         let items: Vec<_> = items
             .iter()
-            .filter(|s| !removed.is_some_and(|r| r.contains(&s.index)))
+            .filter_map(|s| s.current(edits))
             .cloned()
             .collect();
         let widget = Widget::new(self, node);
@@ -219,9 +242,9 @@ impl OpenCanvas {
                 move |_, (), window, _| {
                     let origin = scroll.bounds().origin + scroll.offset();
                     for s in items {
-                        if let Some((clip, mark)) = widget.project(&s) {
+                        if let Some((frame, mark)) = widget.project(&s) {
                             let mask = gpui::ContentMask {
-                                bounds: clip.screen(view, origin),
+                                bounds: frame.clip.screen(view, origin),
                             };
                             window.with_content_mask(Some(mask), |window| {
                                 mark.paint(view, origin, window)
@@ -243,15 +266,16 @@ impl OpenCanvas {
             Some(SurfaceGesture::Drawing(draft)) => Some(draft),
             _ => None,
         };
+        let edits = match draft {
+            Some(Draft::Erase { edits, .. }) => Some(&edits.board),
+            _ => None,
+        };
         let visible = self
             .drawing
             .marks
             .iter()
-            .filter(|s| {
-                let erased =
-                    matches!(draft, Some(Draft::Erase { removed, .. }) if removed.board.contains(&s.index));
-                !erased && self.visible_rect(s.bounds)
-            })
+            .filter_map(|s| s.current(edits))
+            .filter(|s| self.visible_rect(s.bounds))
             .cloned()
             .collect::<Vec<_>>();
         let preview = match draft {
@@ -276,34 +300,28 @@ impl OpenCanvas {
 }
 
 impl CastleApp {
-    pub(super) fn render_drawing_tools(
-        &self,
-        active: &OpenCanvas,
+    pub(super) fn use_drawing_tools(
+        &mut self,
+        action: Action,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> gpui::Div {
-        let layout = ToolbarLayout::new(active.scroll.bounds().size, self.metrics().canvas_action);
-        let app = cx.weak_entity();
-        ink::toolbar(
-            &active.drawing,
-            "canvas",
-            layout,
-            move |action, window, cx| {
-                let _ = app.update(cx, |this, cx| this.use_drawing_tools(action, window, cx));
-            },
-        )
-    }
-
-    fn use_drawing_tools(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+    ) {
         if let Action::Tool(tool) = action {
             return self.choose_drawing_tool(tool, window, cx);
         }
-        let has_pen = |this: &Self| {
-            let active = this.canvas.active.as_ref();
-            active.is_some_and(|a| matches!(a.drawing.tool, Some(Tool::Draw(_))))
+        let current = |this: &Self| this.canvas.active.as_ref().and_then(|a| a.drawing.tool);
+        let select = match (action, current(self)) {
+            (Action::Eraser, _) => Some(Tool::Erase),
+            (Action::Palette, None | Some(Tool::Erase)) | (Action::Size, None) => {
+                Some(Tool::Draw(Kind::Pen))
+            }
+            _ => None,
         };
-        if matches!(action, Action::Palette) && !has_pen(self) {
-            self.choose_drawing_tool(Tool::Draw(Kind::Pen), window, cx);
-            if !has_pen(self) {
+        if let Some(tool) = select
+            && current(self) != Some(tool)
+        {
+            self.choose_drawing_tool(tool, window, cx);
+            if current(self) != Some(tool) {
                 return;
             }
         }
@@ -346,11 +364,7 @@ impl CastleApp {
         board.synced.pointer = Some(position);
         draft.update(board, board.canvas_world_point(Some(position)), true, None);
         let preview = match &draft {
-            Draft::Draw { id, mark, .. }
-                if board.local_path.is_none() && self.project_cloud.linked() =>
-            {
-                Some(mark.preview(id))
-            }
+            Draft::Draw { id, mark, .. } if self.project_cloud.linked() => Some(mark.preview(id)),
             _ => None,
         };
         match draft.commit(board) {
@@ -396,6 +410,9 @@ impl CastleApp {
             .block_mouse_except_scroll()
             .cursor_crosshair()
             .children(pencil)
+            .when(!board.space_pan, |layer| {
+                layer.children(board.drawing.eraser_cursor())
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {

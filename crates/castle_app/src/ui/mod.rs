@@ -344,7 +344,7 @@ impl CastleApp {
             calendar,
             calendar_ink: calendar::ink::CalendarInk::new(cx),
             ink_saves: ink::Saves::default(),
-            canvas: canvas::CanvasState::new(cx),
+            canvas: canvas::CanvasState::new(),
             sheets: sheets::SheetsState::default(),
             playlists: playlists::PlaylistsState::default(),
             playback: playback::PlaybackState::default(),
@@ -606,7 +606,7 @@ impl CastleApp {
         self.calendar = calendar::CalendarState::for_layout(self.policy());
         self.calendar_ink = calendar::ink::CalendarInk::new(cx);
         self.ink_saves.invalidate();
-        self.canvas.reset(cx);
+        self.canvas = canvas::CanvasState::new();
         self.sheets = sheets::SheetsState::default();
         self.stop_playback(cx);
         self.drop_playlist_posters(cx);

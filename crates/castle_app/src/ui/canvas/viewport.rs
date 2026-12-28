@@ -4,19 +4,12 @@ use super::{
 };
 use castle_runtime::CanvasNode;
 use gpui::{Context, Pixels, Point, point, px};
-use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::ui) struct CanvasViewport {
     pub(in crate::ui) x: f64,
     pub(in crate::ui) y: f64,
     pub(in crate::ui) zoom: f64,
-}
-
-#[derive(Clone, Debug, Hash, PartialEq, Eq)]
-pub(in crate::ui) enum Board {
-    Managed(String),
-    Local(PathBuf),
 }
 
 pub(super) struct SavedView {
@@ -26,20 +19,13 @@ pub(super) struct SavedView {
 }
 
 impl OpenCanvas {
-    pub(super) fn board(&self) -> Board {
-        match &self.local_path {
-            Some(path) => Board::Local(path.clone()),
-            None => Board::Managed(self.document.file.relative_path.clone()),
-        }
-    }
-
-    pub(super) fn saved_view(&self) -> Option<(Board, SavedView)> {
+    pub(super) fn saved_view(&self) -> Option<(String, SavedView)> {
         let size = self.scroll.bounds().size;
         if self.initial_fit || size.width <= px(0.) || size.height <= px(0.) {
             return None;
         }
         Some((
-            self.board(),
+            self.document.file.relative_path.clone(),
             SavedView {
                 center: self.canvas_world_point(None),
                 zoom: self.viewport.zoom,
@@ -55,7 +41,11 @@ impl CastleApp {
             return;
         };
         active.initial_fit = false;
-        if let Some(saved) = self.canvas.views.remove(&active.board()) {
+        if let Some(saved) = self
+            .canvas
+            .views
+            .remove(&active.document.file.relative_path)
+        {
             let size = active.scroll.bounds().size;
             active.viewport = CanvasViewport {
                 x: saved.center.0 - f64::from(f32::from(size.width)) / (2. * saved.zoom),

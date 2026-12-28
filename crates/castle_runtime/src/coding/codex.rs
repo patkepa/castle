@@ -1,15 +1,11 @@
 //! Codex app-server v2 over stdio. Request IDs, UI keys and Codex
 //! thread/turn IDs have different lifetimes; never route by the selected tab.
 mod events;
-mod limits;
 mod requests;
 #[cfg(test)]
 mod tests;
 
-use std::{
-    collections::HashMap,
-    time::{Duration, Instant},
-};
+use std::{collections::HashMap, time::Instant};
 
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -18,6 +14,7 @@ use super::{
     Action, BranchReview, Event, Key, Options, Permissions, Recent, Turn, Update, Workspace,
     place::Place,
 };
+use crate::ai::cli::codex::{Connection, Event as ProviderEvent};
 
 enum Input {
     Prompt(String, Options),
@@ -53,16 +50,9 @@ impl Permissions {
     }
 }
 
-enum Pending {
-    Initialize,
-    Account,
-    SignIn,
+pub(super) enum Pending {
     List(Workspace, bool),
     Steer(Key, String),
-    Config,
-    /// The model and effort from the CLI's configuration, if set.
-    Models(Option<String>, Option<String>),
-    Limits,
     Skills(Key, std::path::PathBuf),
     Files(Key, String),
     Rename(Key, String),
@@ -102,59 +92,24 @@ struct Loaded {
 
 pub(super) struct Server<'a> {
     emit: &'a dyn Fn(Event),
-    pub(super) outbox: Vec<Value>,
-    sequence: u64,
-    pending: HashMap<u64, (Instant, Pending)>,
-    login: Option<String>,
-    account: Option<String>,
-    limits: limits::Limits,
+    pub(super) connection: Connection<Pending>,
     loaded: HashMap<Key, Loaded>,
     runs: HashMap<Key, Run>,
 }
 
 impl<'a> Server<'a> {
     pub(super) fn new(emit: &'a dyn Fn(Event)) -> Self {
-        let mut server = Self {
+        Self {
             emit,
-            outbox: vec![],
-            sequence: 0,
-            pending: HashMap::new(),
-            login: None,
-            account: None,
-            limits: Default::default(),
+            connection: Connection::new(),
             loaded: HashMap::new(),
             runs: HashMap::new(),
-        };
-        server.call(
-            Pending::Initialize,
-            "initialize",
-            json!({
-                "clientInfo":{"name":"castle","title":"Castle","version":env!("CARGO_PKG_VERSION")}
-            }),
-        );
-        server
+        }
     }
 
-    fn call(&mut self, pending: Pending, method: &str, params: Value) {
-        self.sequence += 1;
-        let id = self.sequence;
-        self.pending.insert(id, (Instant::now(), pending));
-        self.outbox
-            .push(json!({"id":id,"method":method,"params":params}));
-    }
-
-    pub(super) fn check_timeout(&mut self) -> Result<()> {
-        // Only time out unanswered RPCs. A turn, including builds or time
-        // waiting for human approval, has no arbitrary wall clock limit.
-        let expired: Vec<_> = self
-            .pending
-            .iter()
-            .filter_map(|(&id, (at, _))| (at.elapsed() >= Duration::from_secs(60)).then_some(id))
-            .collect();
-        for id in expired {
-            if let Some((_, pending)) = self.pending.remove(&id) {
-                self.failed(pending, "Codex did not respond within 60 seconds.")?;
-            }
+    pub(super) fn check_timeout(&mut self, now: Instant) -> Result<()> {
+        for event in self.connection.expire(now)? {
+            self.event(event)?;
         }
         Ok(())
     }
@@ -165,8 +120,8 @@ impl<'a> Server<'a> {
 
     fn finish(&mut self, key: Key, error: Option<String>) {
         if self.runs.remove(&key).is_some() {
-            self.pending.retain(
-                |_, (_, op)| !matches!(op, Pending::Start(k) | Pending::Stop(k) | Pending::Compact(k) | Pending::Steer(k,_) if *k == key),
+            self.connection.forget(|op|
+                matches!(op, Pending::Start(k) | Pending::Stop(k) | Pending::Compact(k) | Pending::Steer(k,_) if *k == key)
             );
             self.update(key, Update::Finished(error));
         }
@@ -174,14 +129,7 @@ impl<'a> Server<'a> {
 
     pub(super) fn action(&mut self, action: Action) {
         match action {
-            Action::SignIn if self.login.is_none() => {
-                self.call(
-                    Pending::SignIn,
-                    "account/login/start",
-                    json!({"type":"chatgpt"}),
-                );
-            }
-            Action::SignIn => {}
+            Action::SignIn => self.connection.sign_in(),
             Action::List(folder) => self.list(folder, None),
             Action::More { folder, cursor } => self.list(folder, Some(cursor)),
             Action::Resume {
@@ -268,7 +216,8 @@ impl<'a> Server<'a> {
                     } else {
                         "decline"
                     };
-                    self.outbox
+                    self.connection
+                        .outbox
                         .push(json!({"id":id,"result":{"decision":decision}}));
                     self.update(key, Update::Resolved(request));
                 }
@@ -277,7 +226,7 @@ impl<'a> Server<'a> {
                 if !self.runs.contains_key(&key)
                     && let Some(thread) = self.loaded.remove(&key)
                 {
-                    self.call(
+                    self.connection.call(
                         Pending::Close,
                         "thread/unsubscribe",
                         json!({"threadId":thread.id}),
@@ -300,7 +249,7 @@ impl<'a> Server<'a> {
         if self.runs.contains_key(&key) {
             return;
         }
-        if self.account.is_none() {
+        if !self.connection.is_ready() {
             self.update(
                 key,
                 Update::Finished(Some("Sign in with ChatGPT to continue.".into())),
@@ -369,7 +318,7 @@ impl<'a> Server<'a> {
             // so even review/start, which has no policy fields, uses the new grant.
             let unsubscribe = json!({"threadId":thread.id});
             self.loaded.remove(&key);
-            self.call(
+            self.connection.call(
                 Pending::Reload(key, params),
                 "thread/unsubscribe",
                 unsubscribe,
@@ -377,7 +326,7 @@ impl<'a> Server<'a> {
         } else if loaded.is_some() && !resuming {
             self.start(key);
         } else {
-            self.call(Pending::Open(key), method, params);
+            self.connection.call(Pending::Open(key), method, params);
         }
     }
 
@@ -395,11 +344,15 @@ impl<'a> Server<'a> {
                 Input::Review(review, _) => ("review/start", requests::review(run, &review)),
                 Input::Compact => {
                     let params = json!({"threadId":run.thread});
-                    return self.call(Pending::Compact(key), "thread/compact/start", params);
+                    return self.connection.call(
+                        Pending::Compact(key),
+                        "thread/compact/start",
+                        params,
+                    );
                 }
             };
             match params {
-                Ok(params) => self.call(Pending::Start(key), method, params),
+                Ok(params) => self.connection.call(Pending::Start(key), method, params),
                 Err(error) => self.finish(key, Some(error.to_string())),
             }
         } else {
@@ -412,101 +365,63 @@ impl<'a> Server<'a> {
             run.stopping = true;
             if let Some(turn) = &run.turn
                 && !self
-                    .pending
-                    .values()
-                    .any(|(_, op)| matches!(op, Pending::Start(k) | Pending::Stop(k) if *k == key))
+                    .connection
+                    .pending()
+                    .any(|op| matches!(op, Pending::Start(k) | Pending::Stop(k) if *k == key))
             {
                 let params = json!({"threadId":run.thread,"turnId":turn});
-                self.call(Pending::Stop(key), "turn/interrupt", params);
+                self.connection
+                    .call(Pending::Stop(key), "turn/interrupt", params);
             }
         }
     }
 
     pub(super) fn shutdown(&mut self) {
-        if let Some(id) = self.login.take() {
-            self.call(
-                Pending::Close,
-                "account/login/cancel",
-                json!({"loginId":id}),
-            );
-        }
+        self.connection.cancel_login();
         for key in self.runs.keys().copied().collect::<Vec<_>>() {
             self.stop(key);
         }
     }
 
     pub(super) fn message(&mut self, message: Value) -> Result<()> {
-        if let Some(method) = message["method"].as_str() {
-            let params = &message["params"];
-            if let Some(id) = message.get("id") {
-                self.request(method, id, params);
-            } else {
-                self.notification(method, params)?;
-            }
-            return Ok(());
+        if let Some(event) = self.connection.message(message)? {
+            self.event(event)?;
         }
-        let Some((_, pending)) = message["id"]
-            .as_u64()
-            .and_then(|id| self.pending.remove(&id))
-        else {
-            return Ok(());
-        };
-        if let Some(error) = message["error"]["message"].as_str() {
-            return self.failed(pending, error);
-        }
-        let result = &message["result"];
-        match pending {
-            Pending::Initialize => {
-                self.outbox.push(json!({"method":"initialized"}));
-                self.call(Pending::Account, "account/read", json!({}));
-            }
-            Pending::Account => {
-                let account = &result["account"];
-                if account["type"] == "chatgpt" {
-                    let identity = json!([
-                        result["userId"]
-                            .as_str()
-                            .or_else(|| account["email"].as_str()),
-                        account["workspaceName"]
-                    ])
-                    .to_string();
-                    ensure!(
-                        self.account.as_ref().is_none_or(|old| *old == identity),
-                        "Your Codex account changed. Reopen the project to continue."
-                    );
-                    self.account = Some(identity.clone());
-                    let plan = account["planType"].as_str().unwrap_or_default().to_owned();
-                    (self.emit)(Event::Ready {
-                        plan,
-                        owner: identity,
-                    });
+        Ok(())
+    }
+
+    fn event(&mut self, event: ProviderEvent<Pending>) -> Result<()> {
+        let event = match event {
+            ProviderEvent::Ready(account) => Event::Ready {
+                owner: account.owner,
+                plan: account.plan,
+            },
+            ProviderEvent::SignedOut(error) => Event::SignedOut(error),
+            ProviderEvent::OpenBrowser(url) => Event::OpenBrowser(url),
+            ProviderEvent::Models(models) => Event::Models(models),
+            ProviderEvent::ModelsFailed(error) => Event::ModelsFailed(error),
+            ProviderEvent::Limits(usage) => Event::Limits(usage),
+            ProviderEvent::Failed(pending, error) => return self.failed(pending, &error),
+            ProviderEvent::Reply(pending, result) => return self.result(pending, &result),
+            ProviderEvent::Incoming(message) => {
+                let method = message["method"]
+                    .as_str()
+                    .context("Missing Codex method.")?;
+                let params = &message["params"];
+                if let Some(id) = message.get("id") {
+                    self.request(method, id, params);
                 } else {
-                    ensure!(
-                        self.account.is_none(),
-                        "Codex signed out. Reconnect to continue."
-                    );
-                    (self.emit)(Event::SignedOut(None));
+                    self.notification(method, params)?;
                 }
+                return Ok(());
             }
-            Pending::SignIn => {
-                let url = url::Url::parse(
-                    result["authUrl"]
-                        .as_str()
-                        .context("No ChatGPT sign-in URL.")?,
-                )?;
-                ensure!(
-                    url.scheme() == "https"
-                        && matches!(url.host_str(), Some("auth.openai.com" | "chatgpt.com")),
-                    "Unexpected Codex sign-in address."
-                );
-                self.login = Some(
-                    result["loginId"]
-                        .as_str()
-                        .context("Missing login ID.")?
-                        .into(),
-                );
-                (self.emit)(Event::OpenBrowser(url.into()));
-            }
+        };
+        (self.emit)(event);
+        Ok(())
+    }
+
+    fn result(&mut self, pending: Pending, result: &Value) -> Result<()> {
+        match pending {
             Pending::List(folder, more) => {
                 let recent = result["data"]
                     .as_array()
@@ -543,7 +458,8 @@ impl<'a> Server<'a> {
                 });
             }
             Pending::Reload(key, params) => {
-                self.call(Pending::Open(key), "thread/resume", params);
+                self.connection
+                    .call(Pending::Open(key), "thread/resume", params);
             }
             Pending::Open(key) => {
                 if let Err(error) = self.opened(key, result) {
@@ -604,7 +520,7 @@ impl<'a> Server<'a> {
         let model = result["model"].as_str().unwrap_or("Codex").to_owned();
         if run.resuming && thread["turns"].as_array().is_none_or(Vec::is_empty) {
             let params = requests::page(&id, result["turnsBackwardsCursor"].as_str());
-            self.call(
+            self.connection.call(
                 Pending::History(key, id, model),
                 "thread/turns/list",
                 params,

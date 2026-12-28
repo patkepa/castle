@@ -1,7 +1,5 @@
 use anyhow::Result;
-use castle_runtime::{
-    AppSnapshot, CastleCreation, LibraryClient, UpdateViewPreference, locale_compare,
-};
+use castle_runtime::{AppSnapshot, CastleCreation, LibraryClient, locale_compare};
 use gpui::{Context, Div, Entity, Focusable, Window, div, prelude::*, rgb};
 use gpui_kit::component::input::InputState;
 
@@ -32,7 +30,6 @@ pub(super) enum PaletteAction {
     NewProject,
     ProjectOptions,
     ToggleSidebar,
-    ToggleOutline,
 }
 
 impl PaletteAction {
@@ -48,7 +45,6 @@ impl PaletteAction {
             Self::NewProject => "plus",
             Self::ProjectOptions => "cog",
             Self::ToggleSidebar => "panel-stats",
-            Self::ToggleOutline => "list",
         }
     }
 
@@ -65,10 +61,6 @@ impl PaletteAction {
             Self::ProjectOptions => "All project options…",
             Self::ToggleSidebar if !app.sidebar_visible() => "Show sidebar",
             Self::ToggleSidebar => "Hide sidebar",
-            Self::ToggleOutline if app.library_state.preferences().table_of_contents => {
-                "Hide outline"
-            }
-            Self::ToggleOutline => "Show outline",
         }
     }
 
@@ -84,7 +76,6 @@ impl PaletteAction {
             Self::NewProject => "Create an empty .castle file.",
             Self::ProjectOptions => "Sync, devices, recovery and copies.",
             Self::ToggleSidebar => "Toggle the sidebar in this app.",
-            Self::ToggleOutline => "Toggle the note outline panel.",
         }
         .into()
     }
@@ -101,7 +92,6 @@ impl PaletteAction {
             Self::NewProject => "add workspace library",
             Self::ProjectOptions => "settings import archive media sync workspace library",
             Self::ToggleSidebar => "toggle panel sidebar interface",
-            Self::ToggleOutline => "toggle panel outline contents interface on this page",
         }
     }
 
@@ -116,8 +106,7 @@ impl PaletteAction {
             | Self::OpenProject
             | Self::NewProject
             | Self::ProjectOptions
-            | Self::ToggleSidebar
-            | Self::ToggleOutline => None,
+            | Self::ToggleSidebar => None,
         }
     }
 
@@ -154,8 +143,7 @@ impl PaletteAction {
             | Self::OpenProject
             | Self::NewProject
             | Self::ProjectOptions
-            | Self::ToggleSidebar
-            | Self::ToggleOutline => {
+            | Self::ToggleSidebar => {
                 unreachable!("project and view actions run on the UI thread")
             }
         }
@@ -205,7 +193,6 @@ impl CastleApp {
         if self.sidebar_app().is_some() {
             actions.push(PaletteAction::ToggleSidebar);
         }
-        actions.push(PaletteAction::ToggleOutline);
         self.matching_action_rows(actions, query)
     }
 
@@ -282,9 +269,6 @@ impl CastleApp {
             PaletteAction::NewProject => self.save_project_as(ProjectSave::Create, cx),
             PaletteAction::ProjectOptions => self.show_library_chooser(cx),
             PaletteAction::ToggleSidebar => self.toggle_sidebar(cx),
-            PaletteAction::ToggleOutline => {
-                self.update_preference(UpdateViewPreference::ToggleTableOfContents, cx);
-            }
             _ => return self.begin_palette_action(action, window, cx),
         }
         self.close_search_palette(window, cx);

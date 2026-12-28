@@ -17,10 +17,9 @@ use super::{
 };
 use crate::coding::{
     Approval, Attachment, Content, Event, Item, Key, Permissions, Question, Update, Workspace,
-    place::Place,
+    place::Place, transcript::STOPPED,
 };
 
-pub(super) const STOPPED: &str = "Stopped. Applied changes remain in the folder.";
 const IMAGE_LIMIT: u64 = 3_750_000;
 
 enum Pending {
@@ -64,6 +63,7 @@ pub(super) struct Session<'a> {
     ready: bool,
     /// The CLI reported another account. Nothing was sent with it.
     pub(super) account_changed: bool,
+    pub(super) limited: bool,
     sequence: u64,
     pending: HashMap<String, Pending>,
     // Requests made before the CLI is ready.
@@ -170,6 +170,7 @@ impl<'a> Session<'a> {
             started: Instant::now(),
             ready: false,
             account_changed: false,
+            limited: false,
             sequence: 0,
             pending: HashMap::new(),
             later: vec![],
@@ -190,8 +191,7 @@ impl<'a> Session<'a> {
     fn call(&mut self, pending: Pending, request: Value) {
         self.sequence += 1;
         let id = format!("castle-{}", self.sequence);
-        self.outbox
-            .push(json!({"type":"control_request","request_id":id,"request":request}));
+        self.outbox.push(account::control(&id, request));
         self.pending.insert(id, pending);
     }
 
@@ -412,6 +412,7 @@ impl<'a> Session<'a> {
                 self.update(Update::TurnId(last));
             }
         }
+        self.limited = error.as_deref().is_some_and(crate::coding::is_usage_limit);
         self.update(Update::Finished(error));
     }
 

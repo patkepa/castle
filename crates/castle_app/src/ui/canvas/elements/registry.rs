@@ -11,7 +11,6 @@ pub(in crate::ui::canvas) struct InsertSpec {
     pub shortcut: Option<(&'static str, &'static str)>,
     pub hint: &'static str,
     pub size: (i64, i64),
-    pub managed: bool,
     pub wire: Option<&'static str>,
 }
 
@@ -29,7 +28,6 @@ impl InsertSpec {
             shortcut: None,
             hint: label,
             size,
-            managed: false,
             wire: Some(label),
         }
     }
@@ -43,17 +41,15 @@ const TOOLS: &[InsertSpec] = &[
         shortcut: Some(("t", "Text card (T)")),
         hint: "a text card",
         size: (280, 180),
-        managed: false,
         wire: Some("New card"),
     },
     InsertSpec {
         tool: PlacementTool::Card(File),
-        label: "Note or file…",
+        label: "Note…",
         icon: "clipboard",
-        shortcut: Some(("f", "Note or file (F)")),
+        shortcut: Some(("f", "Note (F)")),
         hint: "a note card",
         size: (280, 180),
-        managed: false,
         wire: Some("From library"),
     },
     InsertSpec {
@@ -63,7 +59,6 @@ const TOOLS: &[InsertSpec] = &[
         shortcut: None,
         hint: "a pinned location",
         size: (480, 320),
-        managed: false,
         wire: None,
     },
     InsertSpec {
@@ -73,7 +68,6 @@ const TOOLS: &[InsertSpec] = &[
         shortcut: Some(("k", "Task (K)")),
         hint: "a task",
         size: super::super::task_cards::TASK_CARD_SIZE,
-        managed: true,
         wire: Some("New task"),
     },
     InsertSpec {
@@ -83,7 +77,6 @@ const TOOLS: &[InsertSpec] = &[
         shortcut: Some(("m", "Image, PDF, or 3D model (M)")),
         hint: "an image, PDF, or 3D model",
         size: (360, 260),
-        managed: true,
         wire: None,
     },
     InsertSpec {
@@ -101,7 +94,6 @@ const TOOLS: &[InsertSpec] = &[
         } else {
             (280, 150)
         },
-        managed: false,
         wire: Some("Web link"),
     },
     InsertSpec {
@@ -111,7 +103,6 @@ const TOOLS: &[InsertSpec] = &[
         shortcut: None,
         hint: "a group",
         size: (520, 340),
-        managed: false,
         wire: None,
     },
 ];
@@ -123,22 +114,18 @@ pub(super) fn widget(id: &str) -> Option<&'static dyn Widget> {
     widgets().find(|def| def.id() == id)
 }
 
-pub(in crate::ui::canvas) fn tools(managed: bool) -> impl Iterator<Item = InsertSpec> {
-    TOOLS
-        .iter()
-        .copied()
-        .chain(widgets().map(|def| def.spec()))
-        .filter(move |spec| managed || !spec.managed)
+pub(in crate::ui::canvas) fn tools() -> impl Iterator<Item = InsertSpec> {
+    TOOLS.iter().copied().chain(widgets().map(|def| def.spec()))
 }
 
 impl PlacementTool {
     pub(in crate::ui::canvas) fn spec(self) -> InsertSpec {
-        tools(true)
+        tools()
             .find(|s| s.tool == self)
             .expect("registered placement tool")
     }
-    pub(in crate::ui::canvas) fn available(self, managed: bool) -> bool {
-        tools(managed).any(|s| s.tool == self)
+    pub(in crate::ui::canvas) fn available(self) -> bool {
+        tools().any(|s| s.tool == self)
     }
 }
 
@@ -147,7 +134,7 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
     #[test]
-    fn catalog_has_unique_ids_and_shortcuts_and_respects_storage() {
+    fn catalog_has_unique_ids_and_shortcuts() {
         let mut ids = HashSet::new();
         let mut shortcuts = HashSet::new();
         for def in widgets() {
@@ -155,11 +142,11 @@ mod tests {
             assert!(def.validate(&def.initial()).is_ok());
             assert!(def.spec().tool == PlacementTool::Widget(def.id()));
         }
-        for item in tools(true) {
+        for item in tools() {
             if let Some((key, _)) = item.shortcut {
                 assert!(shortcuts.insert(key));
             }
-            assert_eq!(item.tool.available(false), !item.managed);
+            assert!(item.tool.available());
         }
     }
 }

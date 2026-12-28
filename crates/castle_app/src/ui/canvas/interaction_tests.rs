@@ -1,7 +1,7 @@
 use super::{edge_path::Side, *};
 use castle_app::SessionLauncher;
 use castle_runtime::{LibrarySession, LibrarySessionOptions, RuntimeEvent};
-use gpui::{Modifiers, MouseButton, TestAppContext, point, px};
+use gpui::{Entity, Modifiers, MouseButton, TestAppContext, point, px};
 use std::{fs, path::Path};
 
 mod clipboard;
@@ -12,6 +12,7 @@ mod quality;
 mod rename;
 mod resize;
 mod tasks;
+mod toolbars;
 mod widgets;
 
 pub(super) fn canvas_window(
@@ -39,6 +40,18 @@ fn canvas_fixture(
     if use_atlas {
         crate::ui::copy_example_library(&library);
     }
+    fs::create_dir_all(library.join("canvas")).unwrap();
+    fs::write(
+        library.join("canvas/test.canvas"),
+        r#"{
+        "nodes": [
+            {"id":"a","type":"text","text":"First","x":0,"y":0,"width":200,"height":120},
+            {"id":"b","type":"text","text":"Second","x":300,"y":0,"width":200,"height":120}
+        ],
+        "edges":[{"id":"ab","fromNode":"a","toNode":"b","label":"Original"}]
+    }"#,
+    )
+    .unwrap();
     let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
         crate::ui::import_test_project(&library),
         &repo,
@@ -58,19 +71,7 @@ fn canvas_fixture(
             break event;
         }
     };
-    let path = dir.path().join("test.canvas");
-    fs::write(
-        &path,
-        r#"{
-        "nodes": [
-            {"id":"a","type":"text","text":"First","x":0,"y":0,"width":200,"height":120},
-            {"id":"b","type":"text","text":"Second","x":300,"y":0,"width":200,"height":120}
-        ],
-        "edges":[{"id":"ab","fromNode":"a","toNode":"b","label":"Original"}]
-    }"#,
-    )
-    .unwrap();
-    let document = CanvasDocument::open_local(&path).unwrap();
+    let document = session.client().open_canvas("test.canvas".into()).unwrap();
     cx.update(gpui_kit::init);
     cx.update(crate::ui::bind_keys);
     let mut content = None;
@@ -85,10 +86,11 @@ fn canvas_fixture(
             app.library_chooser_visible = false;
             app.library_state.activate(session.epoch());
             app.library_state.apply(ready);
-            // Image cards resolve files in the session's temporary working tree.
+            cx.on_release(move |_, _| drop(events)).detach();
+            app.client = Some(session.client());
             app.session = Some(session);
             app.route = Route::Canvas;
-            app.canvas.active = Some(OpenCanvas::new(document, Some(path), cx.focus_handle()));
+            app.canvas.active = Some(OpenCanvas::new(document, cx.focus_handle()));
             app
         });
         content = Some(view.clone());
@@ -131,6 +133,19 @@ fn agent_selection_uses_the_open_group_and_only_its_internal_edges(cx: &mut Test
     });
 }
 
+fn save_and_read_board(
+    app: &Entity<CastleApp>,
+    cx: &mut gpui::VisualTestContext,
+) -> CanvasDocument {
+    cx.simulate_keystrokes("cmd-s");
+    cx.run_until_parked();
+    assert!(!cx.did_prompt_for_new_path());
+    app.read_with(cx, |view, _| {
+        let path = view.current_board().unwrap();
+        view.client.as_ref().unwrap().open_canvas(path).unwrap()
+    })
+}
+
 fn position(
     app: &Entity<CastleApp>,
     cx: &gpui::VisualTestContext,
@@ -152,7 +167,7 @@ fn canvas_sidebar_can_start_creation_without_moving_the_board(cx: &mut TestAppCo
     let board = bounds(cx);
     let trigger = cx.debug_bounds("canvas-new").unwrap().center();
     cx.simulate_click(trigger, Modifiers::default());
-    cx.read(|cx| assert!(app.read(cx).canvas.creating));
+    cx.read(|cx| assert!(app.read(cx).canvas.creating.is_some()));
     assert_eq!(bounds(cx), board);
 }
 
@@ -490,7 +505,7 @@ fn wheel_zoom_over_overflowing_text_preserves_its_position_in_the_card(cx: &mut 
 
 #[gpui::test]
 fn canvas_connects_ports_and_creates_connected_cards_atomically(cx: &mut TestAppContext) {
-    let (app, cx, fixture) = canvas_window(cx);
+    let (app, cx, _fixture) = canvas_window(cx);
     let click = position(&app, cx, 70, 50);
     cx.simulate_click(click, Modifiers::default());
     let port = ports::approach(&app, cx, "a", Side::Right);
@@ -545,12 +560,7 @@ fn canvas_connects_ports_and_creates_connected_cards_atomically(cx: &mut TestApp
             Some("https://example.invalid/path")
         )
     });
-    cx.simulate_keystrokes("cmd-s");
-    assert!(cx.did_prompt_for_new_path());
-    let export = fixture.path().join("export.canvas");
-    cx.simulate_new_path_selection(|_| Some(export.clone()));
-    cx.run_until_parked();
-    let reopened = CanvasDocument::open_local(&export).unwrap();
+    let reopened = save_and_read_board(&app, cx);
     cx.read(|cx| {
         assert_eq!(
             reopened.data,
@@ -755,6 +765,18 @@ fn task_canvas_window(
         .unwrap();
     }
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    fs::create_dir_all(library.join("canvas")).unwrap();
+    fs::write(
+        library.join("canvas/tasks.canvas"),
+        r#"{
+        "nodes": [
+            {"id":"a","type":"file","file":"tasks/design.md","x":0,"y":0,"width":300,"height":170},
+            {"id":"b","type":"file","file":"tasks/build.md","x":500,"y":0,"width":300,"height":170}
+        ],
+        "edges":[]
+    }"#,
+    )
+    .unwrap();
     let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
         crate::ui::import_test_project(&library),
         &repo,
@@ -766,19 +788,7 @@ fn task_canvas_window(
             break event;
         }
     };
-    let path = dir.path().join("tasks.canvas");
-    fs::write(
-        &path,
-        r#"{
-        "nodes": [
-            {"id":"a","type":"file","file":"tasks/design.md","x":0,"y":0,"width":300,"height":170},
-            {"id":"b","type":"file","file":"tasks/build.md","x":500,"y":0,"width":300,"height":170}
-        ],
-        "edges":[]
-    }"#,
-    )
-    .unwrap();
-    let document = CanvasDocument::open_local(&path).unwrap();
+    let document = session.client().open_canvas("tasks.canvas".into()).unwrap();
     cx.update(gpui_kit::init);
     cx.update(crate::ui::bind_keys);
     let mut content = None;
@@ -795,8 +805,7 @@ fn task_canvas_window(
             app.library_state.apply(ready);
             app.client = Some(session.client());
             app.route = Route::Canvas;
-            // As a canvas in the library, where task cards are live.
-            app.canvas.active = Some(OpenCanvas::new(document, None, cx.focus_handle()));
+            app.canvas.active = Some(OpenCanvas::new(document, cx.focus_handle()));
             app
         });
         content = Some(view.clone());

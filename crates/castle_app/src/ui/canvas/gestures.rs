@@ -14,7 +14,7 @@ use gpui::{
 
 type WorldPoint = (f64, f64);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PlacementTool {
     Card(CanvasNodeKind),
     Map,
@@ -126,17 +126,22 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> Option<PanKind> {
         let active = self.canvas.active.as_ref()?;
-        let start = active.touch.drag_start()?;
+        // The widget can claim the initial touch before the board sees
+        // it. UIKit still supplies the pan origin (midpoint for two fingers).
+        let origin = active.touch.drag_start();
+        let start = if multiple_fingers {
+            position
+        } else {
+            origin.unwrap_or(position)
+        };
         let bounds = active.scroll.bounds();
-        if active.card_dialog.is_some()
-            || active.menu_open()
-            || !bounds.contains(&if multiple_fingers { position } else { start })
-        {
+        if active.card_dialog.is_some() || active.menu_open() || !bounds.contains(&start) {
             return None;
         }
         if active.live_widget_at(start, cx) {
             return Some(PanKind::Widget);
         }
+        origin?;
         if multiple_fingers {
             return Some(PanKind::Surface);
         }
@@ -197,14 +202,7 @@ impl CastleApp {
         kind: Option<PlacementTool>,
         cx: &mut Context<Self>,
     ) {
-        if kind.is_some_and(|tool| {
-            !self
-                .canvas
-                .active
-                .as_ref()
-                .is_some_and(|a| tool.available(a.local_path.is_none()))
-        }) || !self.apply_canvas_value(cx)
-        {
+        if kind.is_some_and(|tool| !tool.available()) || !self.apply_canvas_value(cx) {
             return;
         }
         if let Some(active) = &mut self.canvas.active {
@@ -388,10 +386,9 @@ impl CastleApp {
         if self.canvas.opening
             || self.canvas.confirm_reload
             || self.canvas.importing
-            || !self.canvas.active.as_ref().is_some_and(|a| {
-                tool.available(a.local_path.is_none())
-                    && (source.is_none() || tool.spec().wire.is_some())
-            })
+            || self.canvas.active.is_none()
+            || !tool.available()
+            || (source.is_some() && tool.spec().wire.is_none())
         {
             return;
         }

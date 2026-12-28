@@ -1,6 +1,6 @@
 use super::{
     CastleApp, FieldInput, OpenCanvas, canvas_button,
-    cards::{canvas_note_heading, canvas_web_url},
+    cards::{canvas_note_heading, canvas_web_url, linked_document, note_location},
     edges::canvas_color,
     elements::{self, Resolved},
     field_for,
@@ -8,7 +8,7 @@ use super::{
     geometry::display,
     web_preview::PreviewKey,
 };
-use crate::{route::Route, theme::*, ui::document_tabs::Document};
+use crate::{route::Route, theme::*};
 use castle_runtime::{AppSnapshot, CanvasMediaKind, CanvasNode, CanvasNodeKind};
 use gpui::{
     AnyElement, Context, FontWeight, MouseButton, ObjectFit, SharedString, StyledImage, Window,
@@ -44,7 +44,7 @@ impl CastleApp {
         let link = (node.kind == CanvasNodeKind::Link)
             .then(|| node.text("url"))
             .flatten();
-        let document = link.and_then(Document::from_address);
+        let document = linked_document(node);
         let web = node.kind == CanvasNodeKind::Link && document.is_none();
         let file = (node.kind == CanvasNodeKind::File)
             .then(|| node.text("file"))
@@ -100,9 +100,13 @@ impl CastleApp {
             .chars()
             .take(1000)
             .collect::<String>();
-        let note_path = file
-            .filter(|_| media.is_none())
-            .map(|file| format!("{file}{}", node.text("subpath").unwrap_or_default()));
+        let note_detail = note.map(|note| {
+            let location = note_location(note);
+            match node.text("subpath") {
+                Some(heading) => format!("{location} · {heading}"),
+                None => location,
+            }
+        });
         let location = super::map_card::Location::read(node);
         let markdown = if location.is_some() {
             None
@@ -170,7 +174,7 @@ impl CastleApp {
                                                 viewport.zoom,
                                             )),
                                     )
-                                    .when_some(note_path, |header, detail| {
+                                    .when_some(note_detail, |header, detail| {
                                         header.child(
                                             div()
                                                 .truncate()
@@ -263,7 +267,7 @@ impl CastleApp {
                         .text_size(super::viewport::zoomed_font_size(12., viewport.zoom))
                         .line_height(scale(18.))
                         .child(super::CanvasText::new(
-                            "File from this Obsidian vault.",
+                            "Preview unavailable.",
                             viewport.zoom,
                         )),
                 )
@@ -363,12 +367,15 @@ impl CastleApp {
             .media()
             .and_then(|kind| Some((node.text("file")?.to_owned(), kind)));
         let task = resolved.task();
-        let (_, label) = if node.has_element() {
-            ("text", "Caption")
+        let document = linked_document(node);
+        let label = if let Some(item) = &document {
+            item.label(self, cx).1
+        } else if node.has_element() {
+            "Caption".to_owned()
         } else if task.is_some() {
-            ("file", "Task")
+            "Task".to_owned()
         } else {
-            field_for(node.kind)
+            field_for(node.kind).1.to_owned()
         };
         div()
             .id("canvas-card-inspector")
@@ -465,20 +472,15 @@ impl CastleApp {
                     .on_click(cx.listener(move |this, _, _, cx| this.open_canvas_asset(&file, cx))),
                 )
             })
-            .when_some(
-                node.text("url")
-                    .filter(|_| node.kind == CanvasNodeKind::Link)
-                    .and_then(Document::from_address),
-                |pane, document| {
-                    pane.child(
-                        canvas_button("canvas-open-document", "Open link", false).on_click(
-                            cx.listener(move |this, _, window, cx| {
-                                this.open_document(document.clone(), window, cx);
-                            }),
-                        ),
-                    )
-                },
-            )
+            .when_some(document, |pane, document| {
+                pane.child(
+                    canvas_button("canvas-open-document", "Open link", false).on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            this.open_document(document.clone(), window, cx);
+                        }),
+                    ),
+                )
+            })
             .when_some(link, |pane, url| {
                 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
                 let pane = {
@@ -587,7 +589,7 @@ impl CastleApp {
                 );
             }
             Resolved::Link => {
-                if let Some(document) = node.text("url").and_then(Document::from_address) {
+                if let Some(document) = linked_document(node) {
                     self.open_document(document, window, cx);
                     return;
                 }

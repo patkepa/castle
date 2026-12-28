@@ -487,7 +487,7 @@ impl CastleService {
                 .downcast_ref::<std::io::Error>()
                 .is_some_and(|error| error.kind() == std::io::ErrorKind::AlreadyExists);
             if taken {
-                bail!("A canvas named {renamed} already exists.");
+                bail!("A canvas with this title already exists.");
             }
             return Err(error).context("Could not rename the canvas.");
         }
