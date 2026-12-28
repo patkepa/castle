@@ -285,7 +285,7 @@ this device in `code/projects.json`, apart from any agent account.
 
 The [runtime interface](../crates/castle_runtime/src/coding.rs) separates
 GPUI actions and events from transport details. Agents and
-[AI tasks](ai-tasks.md#shared-desktop-connections) use the same CLI
+[automatic titles](ai-tasks.md#shared-desktop-connections) use the same CLI
 launchers, account checks, model catalogs and usage reports. Keep
 workspaces, thread actions and approval handling in the coding adapters.
 
