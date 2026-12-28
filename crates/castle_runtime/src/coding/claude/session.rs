@@ -17,10 +17,9 @@ use super::{
 };
 use crate::coding::{
     Approval, Attachment, Content, Event, Item, Key, Permissions, Question, Update, Workspace,
-    place::Place,
+    place::Place, transcript::STOPPED,
 };
 
-pub(super) const STOPPED: &str = "Stopped. Applied changes remain in the folder.";
 const IMAGE_LIMIT: u64 = 3_750_000;
 
 enum Pending {

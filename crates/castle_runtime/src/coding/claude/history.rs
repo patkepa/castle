@@ -204,7 +204,7 @@ impl Reader<'_> {
         let text = text(content);
         if text.starts_with("[Request interrupted by user") {
             if let Some(turn) = self.conversation.turns.last_mut() {
-                turn.error = Some(super::session::STOPPED.into());
+                turn.error = Some(crate::coding::transcript::STOPPED.into());
             }
             self.reached(entry);
         } else if let Some(prompt) = prompt(&text) {
@@ -341,7 +341,7 @@ mod tests {
             [Content::Activity { label, .. }, Content::User(steer), Content::Message(text)]
                 if label == "Done · ls" && steer == "Add a test" && text == "Fixed."
         ));
-        assert!(second.error.as_ref().unwrap().starts_with("Stopped"));
+        assert!(second.stopped());
         assert!(
             matches!(&second.items[0].content, Content::Activity { label, .. } if label == "Stopped · sleep 20")
         );

@@ -46,7 +46,7 @@ fn fold(items: &[Item], range: Range<usize>, blocks: &mut Vec<Block>) {
 
 /// Steps still running in a `live` turn are left out. They show where the
 /// reply will appear.
-pub(super) fn layout(items: &[Item], live: bool) -> Vec<Block> {
+pub(super) fn layout(items: &[Item], live: bool, stopped: bool) -> Vec<Block> {
     let mut blocks = vec![];
     let mut start = 0;
     if live {
@@ -77,6 +77,14 @@ pub(super) fn layout(items: &[Item], live: bool) -> Vec<Block> {
             fold(items, start..answer, &mut blocks);
             blocks.push(Block::Item(answer));
             start = answer + 1;
+        }
+        // An interrupted turn may have commentary after its last full answer.
+        if stopped && let Some(i) = (start..end).rev().find(|&i| {
+            matches!(&items[i].content, Content::Progress(text) if !text.trim().is_empty())
+        }) {
+            fold(items, start..i, &mut blocks);
+            blocks.push(Block::Item(i));
+            start = i + 1;
         }
         fold(items, start..end, &mut blocks);
         if end < items.len() {
@@ -215,7 +223,7 @@ mod tests {
             step(StepKind::Command, "Done · 1.0s · git diff"),
         ];
         assert_eq!(
-            layout(&items, false),
+            layout(&items, false, false),
             [
                 Block::Work(0..3),
                 Block::Item(3),
@@ -226,10 +234,26 @@ mod tests {
             ]
         );
         assert_eq!(
-            layout(&[say("One."), say("Two.")], false),
+            layout(&[say("One."), say("Two.")], false, false),
             [Block::Item(0), Block::Item(1)]
         );
-        assert_eq!(layout(&[], false), []);
+        assert_eq!(layout(&[], false, false), []);
+    }
+
+    #[test]
+    fn stopping_keeps_the_latest_commentary_outside_folded_work() {
+        let items = [
+            item(Content::Progress("Looking".into())),
+            step(StepKind::Explore, "Done · Read a.rs"),
+            item(Content::Progress("Found the issue".into())),
+            step(StepKind::Command, "Running · cargo test"),
+            say(""),
+        ];
+        assert_eq!(
+            layout(&items, false, true),
+            [Block::Work(0..2), Block::Item(2), Block::Item(3)]
+        );
+        assert_eq!(layout(&items, false, false), [Block::Work(0..4)]);
     }
 
     #[test]
@@ -244,7 +268,7 @@ mod tests {
             step(StepKind::Edit, "Done · a.rs"),
         ];
         assert_eq!(
-            layout(&items, true),
+            layout(&items, true, false),
             [
                 Block::Item(0),
                 Block::Work(1..4),
