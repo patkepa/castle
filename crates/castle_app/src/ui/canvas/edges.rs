@@ -1,14 +1,18 @@
 use castle_runtime::CanvasEdge;
-use gpui::{Context, Div, SharedString, div, prelude::*, px, rgb};
+use gpui::{BoxShadow, Context, Div, SharedString, Stateful, div, prelude::*, px, rgb};
 
 use super::{CastleApp, FieldInput, OpenCanvas, canvas_button};
 use crate::{
     theme::*,
-    ui::text_input::{TextInput, TextInputKind},
+    ui::{
+        ink::swatch,
+        panel::{PANEL_INSET, section_heading},
+        text_input::{TextInput, TextInputKind},
+    },
 };
 
 const SWATCH: f32 = 24.;
-pub(super) const PALETTE_WIDTH: f32 = SWATCH * 7. + 6. + 8. + 1.;
+pub(super) const PALETTE_WIDTH: f32 = SWATCH * 7. + 6. + 8.;
 
 impl CastleApp {
     pub(super) fn select_canvas_edge(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -170,38 +174,30 @@ impl CastleApp {
         selected: Option<&str>,
         cx: &mut Context<Self>,
     ) -> Div {
-        div()
-            .flex()
-            .gap(px(1.))
-            .px(px(4.))
-            .items_center()
-            .border_r_1()
-            .border_color(rgb(LINE))
-            .children(
-                [
-                    (None, "Default"),
-                    (Some("1"), "Red"),
-                    (Some("2"), "Orange"),
-                    (Some("3"), "Yellow"),
-                    (Some("4"), "Green"),
-                    (Some("5"), "Blue"),
-                    (Some("6"), "Purple"),
-                ]
-                .map(|(color, label)| {
-                    super::view::control(label, label, false, SWATCH)
-                        .child(
-                            div()
-                                .size(px(16.))
-                                .rounded_full()
-                                .border(px(if color == selected { 2. } else { 1. }))
-                                .border_color(rgb(if color == selected { TEXT } else { MUTED }))
-                                .bg(rgb(canvas_color(color, NAV))),
-                        )
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.set_canvas_color(color, cx)),
-                        )
-                }),
-            )
+        div().flex().gap(px(1.)).px(px(4.)).items_center().children(
+            [
+                (None, "Default"),
+                (Some("1"), "Red"),
+                (Some("2"), "Orange"),
+                (Some("3"), "Yellow"),
+                (Some("4"), "Green"),
+                (Some("5"), "Blue"),
+                (Some("6"), "Purple"),
+            ]
+            .map(|(color, label)| {
+                let chosen = color == selected;
+                super::view::control(label, label, false, SWATCH)
+                    .child(swatch(canvas_color(color, RAISED)).when(chosen, |block| {
+                        // A second block around the one in use.
+                        block.shadow(vec![
+                            BoxShadow::new(px(0.), px(0.), rgb(TEXT).into()).spread_radius(px(3.5)),
+                            BoxShadow::new(px(0.), px(0.), rgb(RAISED).into())
+                                .spread_radius(px(2.)),
+                        ])
+                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_canvas_color(color, cx)))
+            }),
+        )
     }
 
     /// The titles of the tasks an arrow joins, when it joins two.
@@ -224,7 +220,7 @@ impl CastleApp {
         active: &OpenCanvas,
         edge: &CanvasEdge,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> Stateful<Div> {
         let property = |key| edge.properties.get(key).and_then(|value| value.as_str());
         let relation = super::task_relations::EdgeRelation::of(edge);
         let described = relation
@@ -238,89 +234,104 @@ impl CastleApp {
             (Some("left"), "Left"),
         ];
         let ends = [(Some("none"), "None"), (Some("arrow"), "Arrow")];
-        div()
-            .id("canvas-edge-inspector")
-            .w(px(235.))
-            .flex_none()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .overflow_y_scroll()
-            .p_3()
-            .bg(rgb(NAV))
-            .border_l_1()
-            .border_color(rgb(LINE))
-            .child(
-                div()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(if described.is_some() {
-                        "Task relation"
-                    } else {
-                        "Connector"
-                    }),
-            )
-            .when_some(described.clone(), |pane, described| {
-                pane.child(
-                    div()
-                        .text_sm()
-                        .text_color(rgb(TEXT_SECONDARY))
-                        .child(described),
+        self.canvas_details(
+            "canvas-edge-inspector",
+            if described.is_some() {
+                "Task relation"
+            } else {
+                "Connection"
+            },
+        )
+        .children(
+            described
+                .clone()
+                .map(|text| div().text_color(rgb(QUIET)).child(text)),
+        )
+        .when_some(active.value.as_ref(), |pane, input| {
+            pane.child(input.clone())
+        })
+        .child(
+            div()
+                .flex()
+                .gap(px(6.))
+                .child(
+                    canvas_button("apply-canvas-edge-label", "Apply label", true).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.apply_canvas_value(cx);
+                        }),
+                    ),
                 )
-            })
-            .when_some(active.value.as_ref(), |pane, input| {
-                pane.child(input.clone())
-            })
-            .child(div().flex().gap_2().child(
-                canvas_button("apply-canvas-edge-label", "Apply label", true).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.apply_canvas_value(cx);
-                    }),
-                ),
-            ))
-            .when(active.has_draft(cx), |pane| {
-                pane.child(
-                    canvas_button("revert-canvas-edge-label", "Revert label", false)
-                        .on_click(cx.listener(|this, _, _, cx| this.revert_canvas_field(cx))),
-                )
-            })
-            .child(self.render_edge_choices(
-                "From side",
-                "fromSide",
-                property("fromSide"),
-                &sides,
-                cx,
-            ))
-            .child(self.render_edge_choices("To side", "toSide", property("toSide"), &sides, cx))
-            .child(self.render_edge_choices(
-                "Start cap",
-                "fromEnd",
-                property("fromEnd").or(Some("none")),
-                &ends,
-                cx,
-            ))
-            .child(self.render_edge_choices(
-                "End cap",
-                "toEnd",
-                property("toEnd").or(Some("arrow")),
-                &ends,
-                cx,
-            ))
-            .when(relation.is_none(), |pane| {
-                pane.child(self.canvas_color_controls(property("color"), cx))
-            })
-            .child(
+                .when(active.has_draft(cx), |row| {
+                    row.child(
+                        canvas_button("revert-canvas-edge-label", "Revert label", false)
+                            .on_click(cx.listener(|this, _, _, cx| this.revert_canvas_field(cx))),
+                    )
+                }),
+        )
+        .child(self.render_edge_choices("From side", "fromSide", property("fromSide"), &sides, cx))
+        .child(self.render_edge_choices("To side", "toSide", property("toSide"), &sides, cx))
+        .child(self.render_edge_choices(
+            "Start",
+            "fromEnd",
+            property("fromEnd").or(Some("none")),
+            &ends,
+            cx,
+        ))
+        .child(self.render_edge_choices(
+            "End",
+            "toEnd",
+            property("toEnd").or(Some("arrow")),
+            &ends,
+            cx,
+        ))
+        .when(relation.is_none(), |pane| {
+            pane.child(self.color_section(property("color"), cx))
+        })
+        .child(
+            div().flex().ml(px(-11.)).mt(px(14.)).child(
                 canvas_button(
                     "delete-canvas-edge",
                     if described.is_some() {
                         "Remove relation"
                     } else {
-                        "Delete connector"
+                        "Delete connection"
                     },
                     false,
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.delete_canvas_edge(cx))),
+            ),
+        )
+    }
+
+    /// What can be changed about a card or line, for the stone beside the board.
+    pub(super) fn canvas_details(&self, id: &'static str, title: &str) -> Stateful<Div> {
+        div()
+            .id(id)
+            .size_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .px(px(PANEL_INSET))
+            .py(px(18.))
+            .gap(px(12.))
+            .child(
+                div()
+                    .font_family(HEAD_FONT)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_size(px(16.))
+                    .line_height(px(22.))
+                    .text_color(rgb(TEXT))
+                    .child(title.to_owned()),
             )
+    }
+
+    pub(super) fn color_section(&self, selected: Option<&str>, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .child(section_heading("Color").mt(px(6.)))
+            // The blocks start where the words do.
+            .child(self.canvas_color_controls(selected, cx).ml(px(-8.)))
     }
 
     fn render_edge_choices(
@@ -334,24 +345,20 @@ impl CastleApp {
         div()
             .flex()
             .flex_col()
-            .gap_1()
-            .child(div().text_xs().text_color(rgb(MUTED)).child(label))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_1()
-                    .children(choices.iter().copied().map(|(value, label)| {
-                        canvas_button(
-                            SharedString::from(format!("canvas-edge-{property}-{label}")),
-                            label,
-                            current == value,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.set_edge_property(property, value, cx)
-                        }))
-                    })),
-            )
+            .child(section_heading(label).mt(px(6.)))
+            .child(div().flex().flex_wrap().ml(px(-10.)).gap(px(2.)).children(
+                choices.iter().copied().map(|(value, label)| {
+                    canvas_button(
+                        SharedString::from(format!("canvas-edge-{property}-{label}")),
+                        label,
+                        current == value,
+                    )
+                    .px(px(10.))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_edge_property(property, value, cx)
+                    }))
+                }),
+            ))
     }
 }
 

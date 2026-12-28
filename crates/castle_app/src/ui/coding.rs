@@ -2,9 +2,11 @@
 //! an explicit action. Each thread belongs to one local CLI, which owns its
 //! conversation history.
 mod actions;
+mod asks;
 mod attachments;
 mod changes;
 mod commands;
+mod composer;
 mod header;
 mod library;
 #[cfg(target_os = "macos")]
@@ -225,7 +227,7 @@ impl Thread {
     ) -> Self {
         let draft = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .auto_grow(2, 5)
+                .auto_grow(1, 8)
                 .soft_wrap(true)
                 .submit_on_enter(send_on_enter)
                 .placeholder(placeholder(agent))
@@ -704,6 +706,12 @@ impl Thread {
 }
 
 impl Coding {
+    // iOS uses remote agents and has no local terminal session.
+    #[cfg(target_os = "ios")]
+    fn terminal_open(&self) -> bool {
+        false
+    }
+
     pub(super) fn chat_index(&self, key: Key) -> Option<usize> {
         self.threads.iter().position(|t| t.key() == key)
     }
@@ -1314,6 +1322,12 @@ impl CastleApp {
         })
         .detach();
         cx.notify();
+    }
+
+    /// How many chats need an answer.
+    pub(super) fn agents_waiting(&self) -> usize {
+        let threads = self.coding.threads.iter();
+        threads.filter(|thread| thread.waiting()).count()
     }
 
     pub(super) fn code_activity(&self) -> Option<(&'static str, u32)> {

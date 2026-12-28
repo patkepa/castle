@@ -1,7 +1,7 @@
 use gpui::{Context, Div, Entity, Focusable, FontWeight, Window, div, prelude::*, px, rgb};
 
 use gpui_kit::component::{
-    Disableable, Icon,
+    Disableable,
     input::{InputEvent, InputState},
     menu::{DropdownMenu, PopupMenuItem},
 };
@@ -9,7 +9,7 @@ use gpui_kit::component::{
 use super::{
     CastleApp,
     actions::SubmitLibraryEntry,
-    controls::{button, form_input, primary_action},
+    controls::{button, choice_button, form_input, primary_action},
     library::note_directory,
 };
 use crate::{route::Route, theme::*};
@@ -48,25 +48,76 @@ pub(super) struct LibraryCreation {
 
 impl CastleApp {
     /// The same actions are available from a list row and an open note.
-    pub(super) fn library_entry_form(&self, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn library_entry_form(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         if let Some(form) = &self.library_creation {
-            return Some(self.render_library_creation(form, cx));
+            return Some(self.render_library_creation(form, window, cx));
         }
         self.note_placement
             .as_ref()
-            .map(|form| self.render_note_placement(form, cx))
+            .map(|form| self.render_note_placement(form, window, cx))
+    }
+
+    pub(super) fn library_entry_panel(&self) -> Div {
+        if self.on_phone() {
+            return div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .px_4()
+                .py_3()
+                .bg(rgb(NAV))
+                .border_b_1()
+                .border_color(rgb(LINE));
+        }
+        self.brick
+            .slab()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .p(px(14.))
+            .text_size(px(UI_SIZE))
+            .line_height(px(UI_LINE))
+    }
+
+    pub(super) fn library_entry_action(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        submit: bool,
+        cx: &gpui::App,
+    ) -> gpui_kit::component::button::Button {
+        if !self.on_phone() {
+            self.page_button(id, label, submit, cx)
+        } else if submit {
+            primary_action(id, label, cx)
+        } else {
+            button(id, label)
+        }
     }
 
     pub(super) fn library_entry_input(
         &self,
         input: &Entity<InputState>,
         label: &'static str,
+        window: &Window,
+        cx: &gpui::App,
     ) -> Div {
         form_input(input, "library-entry-name-input", label, SubmitLibraryEntry)
             .debug_selector(|| "library-entry-name-input".into())
-            .when(self.metrics().controls_fill_width, |field| field.flex_1())
-            .when(!self.metrics().controls_fill_width, |field| {
-                field.w(px(260.))
+            .when(!self.on_phone(), |field| {
+                field.children(self.brick.cursor(input, 19., window, cx))
+            })
+            .map(|field| {
+                if self.on_phone() && !self.metrics().controls_fill_width {
+                    field.w(px(260.))
+                } else {
+                    field.flex_1()
+                }
             })
     }
 
@@ -143,9 +194,8 @@ impl CastleApp {
         let can_create_note = self.can_create_library_entry(EntryKind::Note);
         let app = cx.weak_entity();
         Some(
-            primary_action("library-add", "Add", cx)
-                .icon(Icon::default().path("16/small-plus"))
-                .dropdown_caret(true)
+            choice_button("library-add", "Add", true, cx)
+                .debug_selector(|| "library-add".into())
                 .dropdown_menu(move |mut menu, _, _| {
                     for kind in EntryKind::ALL {
                         if matches!(kind, EntryKind::Note) && !can_create_note {
@@ -215,18 +265,11 @@ impl CastleApp {
     pub(super) fn render_library_creation(
         &self,
         form: &LibraryCreation,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let enabled = !form.input.read(cx).value().trim().is_empty();
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .px_4()
-            .py_3()
-            .bg(rgb(NAV))
-            .border_b_1()
-            .border_color(rgb(LINE))
+        self.library_entry_panel()
             .child(
                 div()
                     .text_sm()
@@ -256,25 +299,44 @@ impl CastleApp {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(self.library_entry_input(&form.input, form.kind.new_label()))
+                        .child(self.library_entry_input(
+                            &form.input,
+                            form.kind.new_label(),
+                            window,
+                            cx,
+                        ))
                         .child(
-                            button("cancel-library-creation", "Cancel").on_click(cx.listener(
+                            self.library_entry_action(
+                                "cancel-library-creation",
+                                "Cancel",
+                                false,
+                                cx,
+                            )
+                            .on_click(cx.listener(
                                 |this, _, window, cx| {
                                     this.cancel_library_creation(window, cx);
                                 },
                             )),
                         )
                         .child(
-                            primary_action("submit-library-creation", form.kind.create_label(), cx)
-                                .disabled(!enabled)
-                                .on_click(cx.listener(|this, _, window, cx| {
+                            self.library_entry_action(
+                                "submit-library-creation",
+                                form.kind.create_label(),
+                                true,
+                                cx,
+                            )
+                            .disabled(!enabled)
+                            .when(!enabled && !self.on_phone(), |button| button.opacity(0.55))
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
                                     this.submit_library_entry(&SubmitLibraryEntry, window, cx);
-                                })),
+                                },
+                            )),
                         ),
                 )
             })
             .when_some(form.error.as_ref(), |panel, error| {
-                panel.child(div().text_sm().text_color(rgb(MUTED)).child(error.clone()))
+                panel.child(div().text_sm().text_color(rgb(DANGER)).child(error.clone()))
             })
     }
 
@@ -396,6 +458,15 @@ impl CastleApp {
         let Some(target) = &self.pending_library_folder else {
             return;
         };
+        if self.shows_home() {
+            // Only its notes are on the home page, so open the folder itself.
+            if self.library_creation_directory(target).is_some() {
+                let target = target.clone();
+                self.pending_library_folder = None;
+                self.navigate(target, cx);
+            }
+            return;
+        }
         if let Some(index) = self
             .selectable_library_routes(cx)
             .iter()

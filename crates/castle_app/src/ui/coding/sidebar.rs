@@ -1,25 +1,23 @@
 //! The list of agents beside the page. Each project is one group, whichever
 //! worktrees its agents work in.
 use super::projects::{Saved, name};
-use super::view::{caption, column, row, worktree_mark};
+use super::view::{row, worktree_mark};
 use super::*;
 use crate::{
     theme::*,
     ui::{
         actions::CycleAgentThread,
-        controls::{button, icon_button, toolbar_button},
-        icons::{icon, motion::disclosure},
+        brick::{FADED_INK, INK, Place, SOFT_INK, mark},
+        controls::{button, toolbar_button, words},
+        icons::{glyph, icon, motion::disclosure},
     },
 };
 use gpui::{Anchor, AnyElement, Div, FontWeight, Role, SharedString, Stateful, div, rgb};
-use gpui_kit::component::{
-    Disableable, Selectable,
-    menu::{ContextMenuExt, DropdownMenu, PopupMenu},
-};
+use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu};
 use std::path::Path;
 
 /// Width of each hover action at the end of a row.
-const MENU_ROOM: f32 = 28.;
+const MENU_ROOM: f32 = 26.;
 
 /// Adds the same menu to a right click and to a button shown on hover. Folders
 /// can share a name, so `id` has to come from something unique.
@@ -28,7 +26,7 @@ fn with_menu(
     reveal: Option<ScrollHandle>,
     id: impl Into<SharedString>,
     selector: String,
-    label: &str,
+    (label, color): (&str, u32),
     archive: Option<AnyElement>,
     build: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + Clone + 'static,
 ) -> AnyElement {
@@ -61,15 +59,15 @@ fn with_menu(
             wrapper.child(
                 div()
                     .absolute()
-                    .top(px(1.))
-                    .right(px(MENU_ROOM))
+                    .top(px(5.))
+                    .right(px(MENU_ROOM + 5.))
                     .opacity(0.)
                     .group_hover(hover.clone(), |action| action.opacity(1.))
                     .child(button),
             )
         })
         .child(
-            div().absolute().top(px(1.)).right_0().child(
+            div().absolute().top(px(5.)).right(px(5.)).child(
                 toolbar_button(id)
                     .debug_selector(move || selector.clone())
                     .size(px(MENU_ROOM))
@@ -80,7 +78,7 @@ fn with_menu(
                         div()
                             .opacity(0.)
                             .group_hover(hover, |glyph| glyph.opacity(1.))
-                            .child(icon("more", 14, MUTED)),
+                            .child(icon("more", 14, color)),
                     )
                     .dropdown_menu_with_anchor(Anchor::TopRight, build),
             ),
@@ -193,47 +191,46 @@ impl CastleApp {
         let coding = &self.coding;
         let thread = coding.current();
         let searching = thread.panel == Panel::Find;
-        let height = self.metrics().sidebar_row;
-        header::header_row()
+        let searches = coding.ready() && thread.folder.is_some() && !thread.blocked();
+        let line = |id: &'static str, shape, label: &'static str, selected, enabled: bool| {
+            let mark = glyph(shape, 14., MUTED).into_any_element();
+            self.sidebar_row(id, Some(mark), label, selected)
+                .debug_selector(move || id.into())
+                .when(!enabled, |row| row.opacity(0.4).cursor_default())
+        };
+        let new = line("code-new", "plus", "New thread", false, coding.open());
+        let new = self.first_sidebar_row(new, true, false);
+        div()
             .px_2()
+            .pt_2()
+            .pb_1()
+            .child(new.when(coding.open(), |row| {
+                row.on_click(cx.listener(|app, _, window, cx| app.new_thread(window, cx)))
+            }))
             .child(
-                toolbar_button("code-search")
-                    .debug_selector(|| "code-search".into())
-                    .flex_1()
-                    .h(height)
-                    .accessibility_label("Search threads and messages")
-                    .tooltip("Search threads and messages (⌘F)")
-                    .disabled(!coding.ready() || thread.folder.is_none() || thread.blocked())
-                    .selected(searching)
-                    .when(searching, |button| button.bg(rgb(ACTIVE)))
-                    .child(
-                        row()
-                            .w_full()
-                            .text_size(px(13.))
-                            .child(icon("search", 14, MUTED))
-                            .child("Search"),
-                    )
-                    .on_click(cx.listener(|app, _, window, cx| {
-                        app.close_sidebar_overlay(cx);
-                        app.search_code(window, cx);
-                    })),
-            )
-            .child(
-                icon_button("code-new", "plus", "New thread", false)
-                    .size(height)
-                    .disabled(!coding.open())
-                    .on_click(cx.listener(|app, _, window, cx| app.new_thread(window, cx))),
+                line("code-search", "search", "Search", searching, searches)
+                    .aria_label("Search threads and messages")
+                    .when(searches, |row| {
+                        row.on_click(cx.listener(|app, _, window, cx| {
+                            app.close_sidebar_overlay(cx);
+                            app.search_code(window, cx);
+                        }))
+                    }),
             )
     }
 
     pub(in crate::ui) fn code_sidebar(&self, cx: &mut Context<Self>) -> Div {
-        let mut list = column().gap_0();
+        let mut list = div().flex().flex_col();
         for (category, threads) in self.coding.sidebar_groups() {
             let collapsed = category.collapsed(&self.coding.projects.saved);
             list = list.child(self.category_header(category, threads.len(), &threads, cx));
             if !collapsed {
+                let branches: HashSet<_> = threads
+                    .iter()
+                    .map(|&index| self.coding.branch(&self.coding.threads[index]))
+                    .collect();
                 for index in threads {
-                    list = list.child(self.code_thread_row(index, cx));
+                    list = list.child(self.code_thread_row(index, branches.len() > 1, cx));
                 }
             }
         }
@@ -274,8 +271,19 @@ impl CastleApp {
             .min_by_key(|t| (!t.waiting(), !t.busy()))
             .map_or(("", MUTED), |t| t.status(cx));
         let contains_selected = indices.contains(&coding.selected);
+        let group = SharedString::from(format!("{id}-group"));
+        let end = if status.is_empty() {
+            // How many there are only matters while they are out of sight.
+            div().children(collapsed.then(|| count.to_string()))
+        } else {
+            div()
+                .debug_selector(|| "code-project-status".into())
+                .text_color(rgb(color))
+                .child(status)
+        };
         div()
             .id(SharedString::from(id))
+            .group(group.clone())
             .debug_selector(move || selector.clone())
             .role(Role::Button)
             .aria_label(format!("{title} {count} {status}"))
@@ -283,32 +291,36 @@ impl CastleApp {
             .tab_index(0)
             .flex()
             .items_center()
-            .gap_1()
+            .gap(px(6.))
             .min_h(px(28.))
             .mt_3()
-            .px_1()
-            .rounded_md()
+            .px(px(10.))
+            .rounded(px(7.))
             .cursor_pointer()
-            .text_size(px(13.))
+            .text_size(px(12.5))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(rgb(TEXT_SECONDARY))
-            .hover(|header| header.bg(rgb(HOVER)))
-            .focus(|header| header.bg(rgb(LINE)))
+            .text_color(rgb(MUTED))
+            .hover(|header| header.text_color(rgb(QUIET)))
+            .focus_visible(|header| header.bg(rgb(LINE)).text_color(rgb(TEXT)))
             .when(collapsed && contains_selected, |header| {
                 header
-                    .bg(rgb(ACTIVE))
+                    .text_color(rgb(TEXT))
                     .track_focus(&self.focus_regions.sidebar_selected)
                     .anchor_scroll(Some(self.focus_regions.sidebar_selected_anchor.clone()))
             })
-            .child(disclosure(!collapsed, 12, MUTED))
-            .child(div().min_w_0().flex_1().truncate().child(title))
-            .child(if status.is_empty() {
-                caption(count.to_string())
-            } else {
-                caption(status)
-                    .debug_selector(|| "code-project-status".into())
-                    .text_color(rgb(color))
-            })
+            .child(div().min_w_0().truncate().child(title))
+            .child(
+                div()
+                    .flex_none()
+                    .when(!collapsed, |arrow| {
+                        arrow
+                            .opacity(0.)
+                            .group_hover(group, |arrow| arrow.opacity(1.))
+                    })
+                    .child(disclosure(!collapsed, 12, MUTED)),
+            )
+            .child(div().flex_1())
+            .child(end.flex_none().figures().font_weight(FontWeight::NORMAL))
             .on_click(cx.listener(move |app, _, window, cx| {
                 category.toggle(&mut app.coding.projects.saved);
                 app.save_code_projects();
@@ -319,17 +331,18 @@ impl CastleApp {
             }))
     }
 
-    fn code_thread_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+    /// `branches` says whether the threads around this one are on different ones.
+    fn code_thread_row(&self, index: usize, branches: bool, cx: &mut Context<Self>) -> AnyElement {
         let coding = &self.coding;
         let thread = &coding.threads[index];
         let checkout = thread.checkout().map(Path::to_owned);
         let removing = checkout
             .as_ref()
             .is_some_and(|path| coding.projects.removing.contains(path));
-        let (status, color) = if removing {
-            ("Removing…", WAITING)
+        let status = if removing {
+            "Removing…"
         } else {
-            thread.status(cx)
+            thread.status(cx).0
         };
         let label = thread.list_title(cx);
         let branch = coding
@@ -339,18 +352,35 @@ impl CastleApp {
         let worktree = thread.place().is_some_and(Workspace::in_worktree);
         // Name the agent only when there is something to tell apart.
         let mixed = Agent::ALL.map(|a| coding.threads.iter().any(|t| t.agent == a)) == [true; 2];
-        let detail = match (mixed, branch.is_empty()) {
-            (false, _) => branch,
-            (true, true) => thread.agent.name().into(),
-            (true, false) => format!("{} · {branch}", thread.agent.name()),
+        let going = if removing {
+            Some("Removing the worktree".to_owned())
+        } else {
+            thread.going_on(cx)
+        };
+        let detail = [
+            going,
+            mixed.then(|| thread.agent.name().to_owned()),
+            (branches && !branch.is_empty()).then(|| branch.clone()),
+        ];
+        let detail = detail.into_iter().flatten().collect::<Vec<_>>().join(", ");
+        let selected = index == coding.selected;
+        let place = Place::Row(("code-thread", index).into());
+        let on_white = selected && self.brick.is_on(&place);
+        let (title, faint) = match (on_white, selected) {
+            (true, _) => (INK, FADED_INK),
+            (_, true) => (TEXT, MUTED),
+            _ => (QUIET, MUTED),
         };
         let key = thread.key();
         let archive = (status == "Done" && thread.can_archive(cx)).then(|| {
             self.code_archive_button(
                 SharedString::from(format!("code-thread-archive-{key}")),
                 key,
+                if on_white { SOFT_INK } else { MUTED },
                 cx,
             )
+            .size(px(MENU_ROOM))
+            .rounded(px(5.))
             .debug_selector(move || format!("code-thread-archive-{index}"))
             .tab_stop(false)
             .accessibility_label(format!("Archive thread {label}"))
@@ -360,7 +390,8 @@ impl CastleApp {
             2. * MENU_ROOM
         } else {
             MENU_ROOM
-        };
+        } - 8.;
+        let running = thread.busy() && !thread.waiting();
         let row = div()
             .id(("code-thread", index))
             .debug_selector(move || format!("code-thread-{index}"))
@@ -369,38 +400,49 @@ impl CastleApp {
                 "{label} {detail} {}{status}",
                 if worktree { "worktree " } else { "" }
             ))
+            .relative()
             .tab_index(0)
             .cursor_pointer()
-            .rounded_md()
-            .p_2()
-            .hover(|r| r.bg(rgb(HOVER)))
-            .focus(|r| r.bg(rgb(LINE)))
-            .when(index == coding.selected, |r| {
-                r.bg(rgb(ACTIVE))
+            .rounded(px(7.))
+            .px(px(10.))
+            .pt(px(8.))
+            .pb(px(9.))
+            .when(!selected, |row| row.hover(|row| row.bg(rgb(ROW_POINTED))))
+            .when(!on_white, |row| row.focus_visible(|row| row.bg(rgb(LINE))))
+            .when(selected, |row| {
+                row.child(self.brick.row(place))
                     .track_focus(&self.focus_regions.sidebar_selected)
                     .anchor_scroll(Some(self.focus_regions.sidebar_selected_anchor.clone()))
             })
             .child(
-                div()
-                    .pr(px(action_width - 8.))
-                    .truncate()
-                    .text_sm()
-                    .child(label.clone()),
+                words(label.clone())
+                    .pr(px(action_width))
+                    .line_clamp(2)
+                    .text_ellipsis()
+                    .text_color(rgb(title)),
             )
-            .when(!detail.is_empty() || worktree || !status.is_empty(), |r| {
-                let place = row()
-                    .gap_1()
+            .when(!detail.is_empty() || worktree || running, |thread| {
+                let words = div()
+                    .min_w_0()
                     .flex_1()
-                    .child(caption(detail).truncate().min_w_0())
-                    .when(worktree, |place| {
-                        let selector = format!("code-thread-worktree-{index}");
-                        place.child(caption("·")).child(worktree_mark(selector))
-                    });
-                r.child(
+                    .truncate()
+                    .figures()
+                    .child(detail.clone());
+                let worktree = worktree.then(|| {
+                    worktree_mark(format!("code-thread-worktree-{index}"))
+                        .text_size(px(12.5))
+                        .text_color(rgb(faint))
+                });
+                let color = if on_white { INK } else { QUIET };
+                thread.child(
                     row()
-                        .mt_1()
-                        .child(place)
-                        .child(caption(status).text_color(rgb(color))),
+                        .min_h(px(18.))
+                        .text_size(px(12.5))
+                        .line_height(px(18.))
+                        .text_color(rgb(faint))
+                        .child(words)
+                        .children(worktree)
+                        .children(running.then(|| mark(true, color))),
                 )
             })
             .on_click(cx.listener(move |app, _, window, cx| {
@@ -414,7 +456,7 @@ impl CastleApp {
             reveal.then(|| self.focus_regions.sidebar_scroll.clone()),
             format!("code-thread-menu-{key}"),
             format!("code-thread-menu-{index}"),
-            &label,
+            (&label, if on_white { SOFT_INK } else { MUTED }),
             archive,
             thread_menu::build(cx.weak_entity(), key),
         )
@@ -450,7 +492,7 @@ impl CastleApp {
                 projects.show_archived = !projects.show_archived;
                 cx.notify();
             }));
-        let mut view = column().gap_0().child(header);
+        let mut view = div().flex().flex_col().child(header);
         if !open {
             return Some(view);
         }
@@ -476,7 +518,7 @@ impl CastleApp {
     /// Stored threads from the selected thread's folder.
     fn code_recent(&self, cx: &mut Context<Self>) -> Div {
         let coding = &self.coding;
-        let mut list = column().gap_0();
+        let mut list = div().flex().flex_col();
         if let Some(folder) = &coding.current().folder {
             let mut rows = coding.recent_threads(folder);
             if !rows.is_empty() {
@@ -510,17 +552,19 @@ impl CastleApp {
                 Some((agent, cursor.clone()))
             })
         {
-            list = list.child(button("code-recent-more", "Load older threads").on_click(
-                cx.listener(move |app, _, _, cx| {
-                    app.coding.backend_mut(agent).cursors.remove(folder.path());
-                    let action = Action::More {
-                        folder: folder.clone(),
-                        cursor: cursor.clone(),
-                    };
-                    app.coding.send_to(agent, action);
-                    cx.notify();
-                }),
-            ));
+            list = list.child(
+                button("code-recent-more", "Load older threads")
+                    .text_color(rgb(MUTED))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.coding.backend_mut(agent).cursors.remove(folder.path());
+                        let action = Action::More {
+                            folder: folder.clone(),
+                            cursor: cursor.clone(),
+                        };
+                        app.coding.send_to(agent, action);
+                        cx.notify();
+                    })),
+            );
         }
         list
     }

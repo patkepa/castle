@@ -7,9 +7,43 @@ mod pairing;
 
 use super::*;
 use castle_runtime::{CloudClient, CloudDevice, CloudProjectInfo, CloudRequest};
+use controls::{choice_button, compact_button, stone_button};
+use gpui::Div;
 use gpui_kit::component::Disableable;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use icons::motion;
 use management::Screen;
+
+/// The parts of a page about sync, one below the other.
+fn page() -> Div {
+    div().flex().flex_col().gap(px(16.))
+}
+
+/// The words that open such a page.
+fn statement(words: impl Into<SharedString>) -> Div {
+    div()
+        .max_w(px(520.))
+        .font_family(HEAD_FONT)
+        .text_size(px(18.))
+        .line_height(px(27.))
+        .text_color(rgb(TEXT))
+        .child(words.into())
+}
+
+/// How far a row reaches beyond the words.
+const ROW_INSET: f32 = 10.;
+
+/// The words above a list.
+fn heading(words: impl Into<SharedString>) -> Div {
+    div()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(TEXT))
+        .child(words.into())
+}
+
+fn actions() -> Div {
+    div().flex().flex_wrap().gap(px(8.))
+}
 
 /// Sync information belongs to the project and outlives the settings panel.
 #[derive(Default)]
@@ -93,6 +127,14 @@ impl ProjectCloud {
         ));
     }
 
+    #[cfg(test)]
+    pub(super) fn simulate_offline(&mut self, offline: bool) {
+        let error = offline.then_some("connection lost");
+        self.update(SyncStatus::from_response(
+            &serde_json::json!({"enabled": true, "project": "test", "error": error}),
+        ));
+    }
+
     fn update(&mut self, status: SyncStatus) -> bool {
         if self.status == status {
             return false;
@@ -109,6 +151,10 @@ impl ProjectCloud {
 
     pub(super) fn label(&self) -> Option<&'static str> {
         self.status.label
+    }
+
+    pub(super) fn offline(&self) -> bool {
+        self.status.offline
     }
 
     pub(super) fn linked(&self) -> bool {
@@ -224,60 +270,73 @@ impl CastleApp {
         }
     }
 
-    pub(super) fn cloud_panel(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(panel) = &self.cloud else {
-            return div().into_any_element();
+    pub(super) fn render_cloud(&self, panel: &CloudPanel, cx: &mut Context<Self>) -> AnyElement {
+        let overview = matches!(panel.screen, Screen::Projects);
+        let back = if panel.pairing.is_some() {
+            None
+        } else if !overview {
+            Some(
+                choice_button("cloud-overview", "Back to sync", true, cx)
+                    .disabled(panel.busy)
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        if let Some(panel) = &mut app.cloud {
+                            panel.screen = Screen::Projects;
+                            panel.confirm = None;
+                            panel.message.clear();
+                            cx.notify();
+                        }
+                    })),
+            )
+        } else {
+            let label = if panel.return_to_project {
+                "Done"
+            } else {
+                "Back"
+            };
+            Some(
+                choice_button("cloud-back", label, true, cx).on_click(cx.listener(
+                    |app, _, _, cx| {
+                        if app.cloud.as_ref().is_some_and(|p| p.return_to_project) {
+                            app.hide_library_chooser(cx);
+                        } else {
+                            app.cloud = None;
+                            cx.notify();
+                        }
+                    },
+                )),
+            )
         };
+        let content = div()
+            .text_color(rgb(QUIET))
+            .child(self.cloud_panel(panel, cx));
+        self.room("cloud-projects", "Sync & devices", "", back, content)
+    }
+
+    fn cloud_panel(&self, panel: &CloudPanel, cx: &mut Context<Self>) -> AnyElement {
         if let Some(pair) = &panel.pairing {
             return self.pairing_view(panel, pair, cx);
         }
         if !matches!(panel.screen, Screen::Projects) {
             return self.cloud_management(panel, cx);
         }
-        let mut view = div().flex().flex_col().gap_4().pt_2().child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_2xl()
-                        .font_weight(FontWeight::BOLD)
-                        .child("Sync & devices"),
-                )
-                .child(
-                    Button::new("cloud-back")
-                        .ghost()
-                        .label(if panel.return_to_project {
-                            "Done"
-                        } else {
-                            "Back"
-                        })
-                        .on_click(cx.listener(|app, _, _, cx| {
-                            if app.cloud.as_ref().is_some_and(|p| p.return_to_project) {
-                                app.hide_library_chooser(cx);
-                            } else {
-                                app.cloud = None;
-                                cx.notify();
-                            }
-                        })),
-                ),
-        );
+        let mut view = page();
         if self.project_cloud.status.legacy && panel.loaded_from.is_none() {
             return view
-                .child("This project uses an older connection. Your local edits are safe. Save an independent copy and open it to start syncing with Iroh.")
-                .child(Button::new("local-sync-copy").primary().label("Save a copy").on_click(cx.listener(
-                    |app, _, _, cx| app.save_project_as(ProjectSave::Copy, cx))))
-                .child(self.export_edits_button(cx))
-                .child(panel.message.clone()).into_any_element();
+                .child(statement("This project uses an older connection. Your local edits are safe. Save an independent copy and open it to start syncing with Iroh."))
+                .child(
+                    actions()
+                        .child(compact_button("local-sync-copy", "Save a copy", true).on_click(
+                            cx.listener(|app, _, _, cx| {
+                                app.save_project_as(ProjectSave::Copy, cx)
+                            }),
+                        ))
+                        .child(self.export_edits_button(cx)),
+                )
+                .child(panel.message.clone())
+                .into_any_element();
         }
         if !panel.message.is_empty() {
-            view = view.child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(TEXT_SECONDARY))
-                    .child(panel.message.clone()),
-            );
+            view = view.child(div().text_color(rgb(TEXT)).child(panel.message.clone()));
         }
         if panel.loaded_from.is_none() {
             #[cfg(not(target_os = "ios"))]
@@ -286,7 +345,7 @@ impl CastleApp {
             }
             #[cfg(target_os = "ios")]
             {
-                view = view.child("On your computer, open Sync & devices and choose Pair device. Scan the QR code with Camera, then open Castle.");
+                view = view.child(statement("On your computer, open Sync & devices and choose Pair device. Scan the QR code with Camera, then open Castle."));
             }
             return view.into_any_element();
         }
@@ -306,22 +365,23 @@ impl CastleApp {
                     "Start sync on this computer"
                 };
                 view = view.child(
-                    Button::new("reconnect-host")
-                        .primary()
-                        .label(label)
-                        .disabled(panel.busy)
-                        .on_click(
-                            cx.listener(move |app, _, _, cx| app.reconnect_local_host(own, cx)),
-                        ),
+                    actions().child(
+                        compact_button("reconnect-host", label, true)
+                            .disabled(panel.busy)
+                            .on_click(
+                                cx.listener(move |app, _, _, cx| app.reconnect_local_host(own, cx)),
+                            ),
+                    ),
                 );
             }
         }
         if current && self.project_cloud.status.conflicts {
             view = view
                 .child(
-                    Button::new("cloud-conflicts")
-                        .label("Review conflicts")
-                        .on_click(cx.listener(|app, _, _, cx| app.review_conflicts(cx))),
+                    actions().child(
+                        compact_button("cloud-conflicts", "Review conflicts", true)
+                            .on_click(cx.listener(|app, _, _, cx| app.review_conflicts(cx))),
+                    ),
                 )
                 .child(self.cloud_review_rows(None, cx));
         }
@@ -335,36 +395,33 @@ impl CastleApp {
                     .map(|s| s.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 view = view.child(
-                    Button::new("cloud-enable")
-                        .label(format!("Sync local project “{name}”"))
-                        .disabled(panel.busy)
-                        .on_click(cx.listener(|app, _, _, cx| app.cloud_enable(cx))),
+                    actions().child(
+                        compact_button("cloud-enable", format!("Sync “{name}”"), true)
+                            .disabled(panel.busy)
+                            .on_click(cx.listener(|app, _, _, cx| app.cloud_enable(cx))),
+                    ),
                 );
             }
         }
+        let more = if panel.more {
+            "Fewer options"
+        } else {
+            "More options"
+        };
         view = view.child(
-            Button::new("sync-options")
-                .ghost()
-                .child(icon(
-                    if panel.more {
-                        "chevron-down"
-                    } else {
-                        "chevron-right"
-                    },
-                    16,
-                    MUTED,
-                ))
-                .label(if panel.more {
-                    "Fewer options"
-                } else {
-                    "More options"
-                })
-                .on_click(cx.listener(|app, _, _, cx| {
-                    if let Some(panel) = &mut app.cloud {
-                        panel.more = !panel.more;
-                        cx.notify();
-                    }
-                })),
+            div().flex().child(
+                choice_button("sync-options", more, false, cx)
+                    .h(px(28.))
+                    .px(px(8.))
+                    .ml(px(-8.))
+                    .child(motion::disclosure(panel.more, 12, MUTED))
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        if let Some(panel) = &mut app.cloud {
+                            panel.more = !panel.more;
+                            cx.notify();
+                        }
+                    })),
+            ),
         );
         if !panel.more {
             return view.into_any_element();
@@ -373,10 +430,11 @@ impl CastleApp {
             view = view.child(self.sharing_controls(panel, cx));
         }
         if current {
-            view = view.child(self.export_edits_button(cx)).child(
-                Button::new("offline-files")
-                    .label("Offline attachments")
-                    .on_click(cx.listener(|app, _, _, cx| app.cloud_attachments(cx))),
+            view = view.child(
+                actions().child(self.export_edits_button(cx)).child(
+                    compact_button("offline-files", "Offline attachments", false)
+                        .on_click(cx.listener(|app, _, _, cx| app.cloud_attachments(cx))),
+                ),
             );
         }
         #[cfg(not(target_os = "ios"))]
@@ -387,23 +445,27 @@ impl CastleApp {
         {
             view = view.child(self.hosting_controls(panel, cx));
         }
-        for path in &panel.attachments {
+        let attachments = panel.attachments.iter().map(|path| {
             let name = path.clone();
-            view = view.child(
-                Button::new(SharedString::from(format!("pin-{name}")))
-                    .label(format!("Keep offline · {path}"))
+            self.detail_row(format!("attachment-{path}"))
+                .child(div().min_w_0().flex_1().truncate().child(path.clone()))
+                .child(
+                    compact_button(
+                        SharedString::from(format!("pin-{name}")),
+                        "Keep offline",
+                        false,
+                    )
+                    .h(px(28.))
                     .on_click(cx.listener(move |app, _, _, cx| app.cloud_pin(name.clone(), cx))),
-            );
-        }
-        view.into_any_element()
+                )
+        });
+        view.child(div().children(attachments)).into_any_element()
     }
 
     fn export_edits_button(&self, cx: &mut Context<Self>) -> Button {
-        Button::new("recover-edits")
-            .label("Export pending edits")
-            .on_click(
-                cx.listener(|app, _, _, cx| app.save_project_as(ProjectSave::ExportPending, cx)),
-            )
+        compact_button("recover-edits", "Export pending edits", false).on_click(
+            cx.listener(|app, _, _, cx| app.save_project_as(ProjectSave::ExportPending, cx)),
+        )
     }
 
     pub(super) fn cloud_review_rows(
@@ -414,8 +476,7 @@ impl CastleApp {
         let mut view = div().flex().flex_col().gap_2();
         if task.is_some() {
             view = view.child(
-                Button::new("review-task-conflict")
-                    .label("Review conflicting edits")
+                compact_button("review-task-conflict", "Review conflicting edits", false)
                     .on_click(cx.listener(|app, _, _, cx| app.review_conflicts(cx))),
             );
         }
@@ -438,31 +499,50 @@ impl CastleApp {
                 ),
                 None => "Deleted".into(),
             };
+            let version = |name: &'static str, text: String| {
+                div()
+                    .min_w(px(220.))
+                    .flex_1()
+                    .p(px(14.))
+                    .rounded(px(6.))
+                    .bg(rgb(FIELD))
+                    .text_color(rgb(TEXT))
+                    .child(div().mb(px(6.)).text_color(rgb(MUTED)).child(name))
+                    .child(text)
+            };
+            let save = review
+                .recovery_path
+                .as_ref()
+                .map(|path| format!("Save incoming as {path}"))
+                .unwrap_or_else(|| "Use incoming version".into());
             view = view
-                .child(format!("Shared version\n{}", describe(&review.current)))
-                .child(format!(
-                    "Incoming version\n{}",
-                    describe(&review.change.entry)
-                ))
                 .child(
-                    Button::new(SharedString::from(format!("shared-{}", review.cursor)))
-                        .label("Keep shared version")
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            app.resolve_review(shared.clone(), false, cx)
-                        })),
+                    actions()
+                        .child(version("Shared version", describe(&review.current)))
+                        .child(version("Incoming version", describe(&review.change.entry))),
                 )
                 .child(
-                    Button::new(SharedString::from(format!("incoming-{}", review.cursor)))
-                        .label(
-                            review
-                                .recovery_path
-                                .as_ref()
-                                .map(|path| format!("Save incoming as {path}"))
-                                .unwrap_or_else(|| "Use incoming version".into()),
+                    actions()
+                        .child(
+                            compact_button(
+                                SharedString::from(format!("shared-{}", review.cursor)),
+                                "Keep shared version",
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                move |app, _, _, cx| app.resolve_review(shared.clone(), false, cx),
+                            )),
                         )
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            app.resolve_review(incoming.clone(), true, cx)
-                        })),
+                        .child(
+                            compact_button(
+                                SharedString::from(format!("incoming-{}", review.cursor)),
+                                save,
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                move |app, _, _, cx| app.resolve_review(incoming.clone(), true, cx),
+                            )),
+                        ),
                 );
         }
         if self.project_cloud.reviews_more
@@ -470,11 +550,9 @@ impl CastleApp {
         {
             let after = last.cursor;
             view = view.child(
-                Button::new("next-conflicts")
-                    .label("Next conflicts")
-                    .on_click(
-                        cx.listener(move |app, _, _, cx| app.review_conflict_page(after, cx)),
-                    ),
+                compact_button("next-conflicts", "Next conflicts", false).on_click(
+                    cx.listener(move |app, _, _, cx| app.review_conflict_page(after, cx)),
+                ),
             );
         }
         view.into_any_element()

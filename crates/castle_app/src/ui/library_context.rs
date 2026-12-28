@@ -3,7 +3,7 @@ use std::time::Duration;
 use castle_runtime::{DrawingEdge, UpdateViewPreference};
 use gpui::{
     App, ClipboardItem, Context, Div, Entity, FocusHandle, FontWeight, MouseButton, Pixels, Point,
-    SharedString, Window, anchored, div, point, prelude::*, px, rgb,
+    SharedString, Window, anchored, div, point, prelude::*, px, rgb, rgba,
 };
 use gpui_kit::{base::Button as BaseButton, component::menu::PopupMenuItem};
 
@@ -13,10 +13,12 @@ use super::{
         FocusNext, FocusPrevious, LibraryDown, LibraryLeft, LibraryRight, LibraryUp,
         OpenLibraryContext, OpenSelected,
     },
+    controls::TINT,
     ink,
     library::title_case,
     library_creation::EntryKind,
     note_placement::PlacementKind,
+    panel::{afloat, menu_rows},
 };
 use crate::{
     route::{Route, folder_path},
@@ -381,7 +383,7 @@ impl CastleApp {
         menu: &LibraryContextMenu,
         cx: &mut Context<Self>,
     ) -> Div {
-        let surface = div()
+        let surface = afloat(div())
             .id("library-context-menu")
             .track_focus(&self.library_context_focus)
             .on_action(cx.listener(|this, _: &LibraryUp, _, cx| this.step_library_context(-1, cx)))
@@ -399,50 +401,51 @@ impl CastleApp {
                 }
             }))
             .occlude()
-            .w(px(224.))
-            .p_1()
-            .rounded_sm()
-            .border_1()
-            .border_color(rgb(LINE))
-            .bg(rgb(NAV))
+            .w(px(232.))
             .child(
                 div()
                     .truncate()
-                    .px_2()
-                    .py_1()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .px(px(15.))
+                    .pt(px(11.))
+                    .text_size(px(12.5))
+                    .line_height(px(18.))
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(MUTED))
                     .child(menu.subject.clone()),
             )
-            .children(menu.items.iter().enumerate().map(|(index, item)| {
-                div()
-                    .id(("library-context-option", index))
-                    .when(
-                        matches!(item.command, MenuCommand::ToggleDrawingTools(_)),
-                        |row| row.debug_selector(|| "toggle-drawing-tools".into()),
-                    )
-                    .when(
-                        matches!(item.command, MenuCommand::MoveDrawingTools(..)),
-                        |row| row.debug_selector(|| "move-drawing-tools".into()),
-                    )
-                    .cursor_pointer()
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .text_sm()
-                    .text_color(rgb(if matches!(item.command, MenuCommand::Remove(_)) {
-                        DANGER
-                    } else {
-                        TEXT
-                    }))
-                    .when(index == menu.selection, |row| row.bg(rgb(ACTIVE)))
-                    .hover(|row| row.bg(rgb(HOVER)))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.run_library_context_item(index, window, cx)
-                    }))
-                    .child(item.label)
-            }));
+            .child(
+                menu_rows().children(menu.items.iter().enumerate().map(|(index, item)| {
+                    div()
+                        .id(("library-context-option", index))
+                        .when(
+                            matches!(item.command, MenuCommand::ToggleDrawingTools(_)),
+                            |row| row.debug_selector(|| "toggle-drawing-tools".into()),
+                        )
+                        .when(
+                            matches!(item.command, MenuCommand::MoveDrawingTools(..)),
+                            |row| row.debug_selector(|| "move-drawing-tools".into()),
+                        )
+                        .cursor_pointer()
+                        .min_h(self.metrics().menu_row)
+                        .px(px(10.))
+                        .rounded(px(5.))
+                        .flex()
+                        .items_center()
+                        .text_color(rgb(if matches!(item.command, MenuCommand::Remove(_)) {
+                            DANGER
+                        } else {
+                            TEXT
+                        }))
+                        .when(index == menu.selection, |row| row.bg(rgb(BUTTON)))
+                        .when(index != menu.selection, |row| {
+                            row.hover(|row| row.bg(rgba(TINT)))
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.run_library_context_item(index, window, cx)
+                        }))
+                        .child(item.label)
+                })),
+            );
         div()
             .absolute()
             .inset_0()
@@ -573,7 +576,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn phone_documents_can_create_a_note_from_the_orb(cx: &mut gpui::TestAppContext) {
+    fn phone_documents_can_create_a_note_from_the_action_row(cx: &mut gpui::TestAppContext) {
         let (_temp, session, app, cx) = open_trip(cx, FormFactor::Phone);
         app.update(cx, |app, cx| {
             app.navigate(

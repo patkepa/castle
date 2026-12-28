@@ -6,15 +6,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use castle_runtime::{AppSnapshot, CanvasEdge, JsonCanvas, Task, TaskRelationKind};
+use castle_runtime::{AppSnapshot, CanvasEdge, JsonCanvas, Task, TaskRelationKind, TaskStatus};
 use gpui::Context;
 
-use super::{
-    CastleApp, OpenCanvas,
-    connections::Connection,
-    edges::canvas_color,
-    task_cards::{face::status_ink, task_for_node},
-};
+use super::{CastleApp, OpenCanvas, connections::Connection, task_cards::task_for_node};
 
 pub(super) mod menu;
 
@@ -86,7 +81,7 @@ impl EdgeRelation {
         ] {
             edge.properties.insert(key.into(), value.into());
         }
-        // Castle colours the arrow by status. Other Canvas apps show this.
+        // Other Canvas apps read this fallback color. Castle uses relation_ink.
         if self == Self::Blocks {
             edge.properties.insert("color".into(), "2".into());
         } else {
@@ -198,33 +193,17 @@ fn task_cards<'a>(library: &'a AppSnapshot, data: &'a JsonCanvas) -> Vec<(&'a st
         .collect()
 }
 
-/// The colours of an arrow leaving a task: that of its status, and at the far
-/// end the same, or the other task's for a relation without a direction. An
-/// arrow the user coloured keeps its colour unless it is a relation.
-pub(super) fn arrow_inks(
-    edge: &CanvasEdge,
-    from: Option<&Task>,
-    to: Option<&Task>,
-) -> Option<(u32, u32)> {
-    let relation = EdgeRelation::of(edge);
-    if relation.is_none() && edge.properties.contains_key("color") {
-        return None;
+/// How bright a line is that has nothing to do with the card at hand. That of
+/// a task still holding up another stands out, and one whose task is finished
+/// steps back. `from` is the task it leaves.
+pub(super) fn relation_ink(edge: &CanvasEdge, from: Option<&Task>) -> u32 {
+    let finished =
+        from.is_some_and(|task| matches!(task.status, TaskStatus::Done | TaskStatus::Cancelled));
+    match EdgeRelation::of(edge) {
+        Some(_) if finished => 0x363636,
+        Some(EdgeRelation::Blocks) => 0x7c7c7c,
+        _ => 0x4e4e4e,
     }
-    let start = status_ink(from?.status);
-    let end = match (relation, to) {
-        (Some(EdgeRelation::Related), Some(to)) => status_ink(to.status),
-        _ => start,
-    };
-    Some((start, end))
-}
-
-/// The colour an arrow has without a task to take it from.
-pub(super) fn plain_ink(edge: &CanvasEdge) -> u32 {
-    let color = edge
-        .properties
-        .get("color")
-        .and_then(|value| value.as_str());
-    canvas_color(color, 0x717171)
 }
 
 /// Turns `edge` around, keeping the sides it meets each card on.
@@ -524,28 +503,21 @@ mod tests {
         assert_eq!(plan.remove, ["old", "twin"]);
         assert!(plan.add.is_empty());
     }
+
     #[test]
-    fn arrows_take_the_colour_of_the_task_they_leave() {
+    fn lines_from_finished_tasks_step_back() {
         let mut design = task("design");
-        design.status = castle_runtime::TaskStatus::InProgress;
-        let build = task("build");
-        let (busy, waiting) = (status_ink(design.status), status_ink(build.status));
-        assert_ne!(busy, waiting);
-        let inks = |edge: &CanvasEdge| arrow_inks(edge, Some(&design), Some(&build));
-
-        let mut blocks = relation_edge("one", "a", "b", "blocks");
-        blocks.properties.insert("color".into(), "2".into());
-        assert_eq!(inks(&blocks), Some((busy, busy)));
-        // Neither task leads a related pair, so each end shows its own.
-        let related = relation_edge("two", "a", "b", "related");
-        assert_eq!(inks(&related), Some((busy, waiting)));
-
-        // An arrow without a relation keeps the colour picked for it.
-        let mut plain = blocks.clone();
-        plain.properties.remove(RELATION_KEY);
-        assert_eq!(inks(&plain), None);
-        plain.properties.remove("color");
-        assert_eq!(inks(&plain), Some((busy, busy)));
-        assert_eq!(arrow_inks(&plain, None, Some(&build)), None);
+        let blocks = relation_edge("one", "a", "b", "blocks");
+        let holding = relation_ink(&blocks, Some(&design));
+        design.status = TaskStatus::Done;
+        let finished = relation_ink(&blocks, Some(&design));
+        let plain = CanvasEdge {
+            id: "plain".into(),
+            from_node: "a".into(),
+            to_node: "b".into(),
+            properties: Default::default(),
+        };
+        let calm = relation_ink(&plain, Some(&design));
+        assert!(finished < calm && calm < holding);
     }
 }

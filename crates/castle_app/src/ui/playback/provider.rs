@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{AnyElement, Context, div, prelude::*, rgb};
 
-use super::{CastleApp, PlaylistFolder, media_surface, player_button};
+use super::{CastleApp, PlaylistFolder, media_surface};
 use crate::theme::*;
 use crate::ui::media::VideoKind;
 
@@ -173,11 +173,10 @@ impl CastleApp {
             .id("web-video-player")
             .flex()
             .flex_col()
-            .gap_2()
-            .p_3()
-            .border_1()
-            .border_color(rgb(LINE))
-            .bg(rgb(NAV))
+            .gap(gpui::px(crate::ui::brick::GAP))
+            .flex_none()
+            .relative()
+            .child(self.brick.stone(None).back())
             .when(fullscreen, |player| player.flex_1().min_h_0())
             .when(session.status != Status::Failed, |container| {
                 container.child(
@@ -203,12 +202,13 @@ impl CastleApp {
                 )
             })
             .child(
-                div().child(player_button("web-video-close", "Close player").on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.stop_playback(cx);
-                        cx.notify();
-                    }),
-                )),
+                div().child(
+                    self.page_button("web-video-close", "Close player", false, cx)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.stop_playback(cx);
+                            cx.notify();
+                        })),
+                ),
             )
             .into_any_element()
     }

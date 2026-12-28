@@ -1,7 +1,9 @@
 //! A card owns its ink. Locations inside a card are relative to its content,
 //! so moving a card, scrolling a note or panning a map needs no ink edits.
 use super::super::{
-    CanvasViewport, pdf,
+    CanvasViewport,
+    frame::CARD_BORDER,
+    pdf,
     web_preview::{HEADER_HEIGHT, PreviewKey},
 };
 use super::{Drawing, Mark, OpenCanvas, Rect, Stored};
@@ -277,10 +279,10 @@ impl Widget {
             Anchor::Page { key } => {
                 let page = self.page.as_ref().filter(|page| page.key == *key)?;
                 let clip = Clip {
-                    left: clip.left + 1.,
-                    top: clip.top + 1. + page.header_height,
-                    right: clip.right - 1.,
-                    bottom: clip.bottom - 1.,
+                    left: clip.left + CARD_BORDER,
+                    top: clip.top + CARD_BORDER + page.header_height,
+                    right: clip.right - CARD_BORDER,
+                    bottom: clip.bottom - CARD_BORDER,
                 };
                 if clip.right <= clip.left || clip.bottom <= clip.top {
                     return None;
@@ -440,10 +442,10 @@ mod tests {
     fn widget() -> Widget {
         Widget {
             rect: Rect {
-                x: 30,
-                y: 120,
-                width: 402,
-                height: 320,
+                x: 28,
+                y: 114,
+                width: 406,
+                height: 328,
             },
             map: None,
             page: None,

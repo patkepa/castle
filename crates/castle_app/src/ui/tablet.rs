@@ -7,18 +7,22 @@ pub(super) mod native;
 use std::time::Instant;
 
 use gpui::{
-    AnimationExt, AnyElement, App, BackGestureEvent, BackGesturePhase, BoxShadow, Context, Div,
-    ElementId, MouseButton, RenderOnce, ScrollDelta, ScrollEvent, ScrollSource, SpringAnimation,
-    Stateful, TouchPhase, Window, div, point, prelude::*, px, rgb,
+    AnimationExt, AnyElement, App, BackGestureEvent, BackGesturePhase, Context, Div, ElementId,
+    MouseButton, RenderOnce, ScrollDelta, ScrollEvent, ScrollSource, SpringAnimation, Stateful,
+    TouchPhase, Window, div, prelude::*, px, rgb,
 };
 
-use super::{CastleApp, motion, route_history::HistoryDirection, sidebar::SIDEBAR_WIDTH};
-use crate::theme::{ACCENT_HOVER, HOVER};
+use super::{CastleApp, brick, motion, route_history::HistoryDirection, sidebar::SIDEBAR_WIDTH};
 
+/// Rises a little under a pointer, and lights up where a finger lands.
+///
 /// Keep the hover listener still while its contents rise. Otherwise the
 /// bottom edge keeps leaving and re-entering the pointer during the lift.
 #[derive(IntoElement)]
 struct Target(AnyElement);
+
+/// How much light a finger adds to what it touches.
+const TOUCHED: f32 = 0.12;
 
 #[derive(Default)]
 struct Feedback {
@@ -45,6 +49,7 @@ impl RenderOnce for Target {
         }
         div()
             .id("target")
+            .h_full()
             .on_hover(move |over, _, cx| {
                 hover.update(cx, |state, cx| {
                     state.hovered = *over;
@@ -59,33 +64,23 @@ impl RenderOnce for Target {
                     });
                 }
             })
-            .child(div().relative().rounded_md().child(self.0).with_spring(
-                "elevation",
-                SpringAnimation::new(motion::POPOVER).to(if over { 1_f32 } else { 0. }),
-                move |face, level| {
-                    let light = level.max(tap);
-                    face.when(light > 0., |face| {
-                        face.when(!reduce, |face| face.top(px(tap - 2. * level)))
-                            .bg(rgb(HOVER).opacity(light))
-                            .shadow(vec![
-                                BoxShadow {
-                                    color: rgb(0).opacity(0.35 * level).into(),
-                                    offset: point(px(0.), px(3. * level)),
-                                    blur_radius: px(8. * level),
-                                    spread_radius: px(0.),
-                                    inset: false,
-                                },
-                                BoxShadow {
-                                    color: rgb(ACCENT_HOVER).opacity(0.62 * light).into(),
-                                    offset: Default::default(),
-                                    blur_radius: px(0.),
-                                    spread_radius: px(1.),
-                                    inset: false,
-                                },
-                            ])
-                    })
-                },
-            ))
+            .child(
+                div()
+                    .relative()
+                    .h_full()
+                    .rounded(brick::CORNER)
+                    .child(self.0)
+                    .with_spring(
+                        "elevation",
+                        SpringAnimation::new(motion::POPOVER).to(if over { 1_f32 } else { 0. }),
+                        move |face, level| {
+                            face.when(!reduce, |face| face.top(px(tap - 2. * level)))
+                                .when(tap > 0., |face| {
+                                    face.bg(rgb(brick::WHITE).opacity(TOUCHED * tap))
+                                })
+                        },
+                    ),
+            )
     }
 }
 
@@ -96,6 +91,7 @@ impl CastleApp {
         }
         div()
             .id(id)
+            .h_full()
             .flex_none()
             .min_w_0()
             .child(Target(element.into_any_element()))
@@ -162,7 +158,7 @@ impl CastleApp {
     pub(super) fn swipe_sidebar(
         &mut self,
         event: &ScrollEvent,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(dx) = horizontal(&mut self.tablet.sidebar, event) else {
@@ -170,7 +166,7 @@ impl CastleApp {
         };
         cx.stop_propagation();
         if event.touch_phase == TouchPhase::Ended && dx <= -64. && self.sidebar_visible() {
-            self.toggle_sidebar(cx);
+            self.toggle_sidebar_from_window(window, cx);
         }
         cx.notify();
     }
@@ -201,7 +197,7 @@ impl CastleApp {
                     if self.sidebar_visible() {
                         self.traverse_route_history(HistoryDirection::Back, window, cx);
                     } else {
-                        self.toggle_sidebar(cx);
+                        self.toggle_sidebar_from_window(window, cx);
                     }
                 }
             }

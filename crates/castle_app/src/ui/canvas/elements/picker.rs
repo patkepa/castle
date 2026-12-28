@@ -1,6 +1,10 @@
-use super::super::{TextInput, TextInputKind};
+use super::super::{
+    TextInput, TextInputKind, canvas_button,
+    view::{choice_list, dialog_body, dialog_buttons, dialog_note},
+};
 use super::*;
 use crate::ui::actions::{OpenSearchResult, SearchNext, SearchPrevious};
+use crate::ui::icons::glyph;
 use gpui::{Entity, Focusable, ScrollHandle};
 
 type WireDrop = (Source, (f64, f64));
@@ -126,72 +130,50 @@ impl CastleApp {
         p: &Picker,
         cx: &mut Context<Self>,
     ) -> Div {
-        div()
-            .p_3()
-            .bg(rgb(NAV))
-            .flex()
-            .flex_col()
-            .gap_2()
+        dialog_body("Add to the board")
             .on_action(cx.listener(|this, _: &SearchNext, _, cx| this.picker_step(1, cx)))
             .on_action(cx.listener(|this, _: &SearchPrevious, _, cx| this.picker_step(-1, cx)))
             .on_action(
                 cx.listener(|this, _: &OpenSearchResult, w, cx| this.choose_element(None, w, cx)),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child("Add element")
-                    .child(action("close-elements", "Cancel").on_click(cx.listener(
-                        |this, _, w, cx| {
-                            this.cancel_widget_action(w, cx);
-                        },
-                    ))),
-            )
             .child(p.input.clone())
+            .when(p.items.is_empty(), |form| {
+                form.child(dialog_note("Nothing by that name."))
+            })
             .child(
-                div()
-                    .id("element-choices")
-                    .max_h(px(280.))
-                    .overflow_y_scroll()
+                choice_list("element-choices")
                     .track_scroll(&p.scroll)
-                    .when(p.items.is_empty(), |list| {
-                        list.child(
-                            div()
-                                .p_2()
-                                .text_sm()
-                                .text_color(rgb(MUTED))
-                                .child("No matching elements"),
-                        )
-                    })
                     .children(p.items.iter().enumerate().map(|(index, s)| {
-                        div()
-                            .id(("insert", index))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .px_2()
-                            .h(self.metrics().canvas_action)
-                            .role(gpui::Role::Button)
-                            .aria_label(s.label)
-                            .when(index == p.index, |item| item.bg(rgb(ACTIVE)))
-                            .hover(|item| item.bg(rgb(HOVER)))
-                            .child(icon(s.icon, 16, TEXT_SECONDARY))
-                            .child(div().flex_1().text_sm().child(s.label))
-                            .when_some(s.shortcut, |item, (key, _)| {
-                                item.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(MUTED))
-                                        .child(key.to_uppercase()),
-                                )
-                            })
-                            .on_click(cx.listener(move |this, _, w, cx| {
-                                this.choose_element(Some(index), w, cx)
-                            }))
+                        let chosen = index == p.index;
+                        let color = if chosen { TEXT } else { QUIET };
+                        canvas_button(
+                            ("insert", index),
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .gap(px(11.))
+                                .child(glyph(s.icon, 15., color))
+                                .child(div().flex_1().child(s.label.trim_end_matches('…')))
+                                .children(s.shortcut.map(|(key, _)| {
+                                    div().text_color(rgb(MUTED)).child(key.to_uppercase())
+                                })),
+                            chosen,
+                        )
+                        .aria_label(s.label)
+                        .w_full()
+                        .min_h(self.metrics().canvas_action.max(px(34.)))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.choose_element(Some(index), w, cx)
+                        }))
                     })),
             )
+            .child(dialog_buttons().child(
+                canvas_button("close-elements", "Cancel", false).on_click(cx.listener(
+                    |this, _, w, cx| {
+                        this.cancel_widget_action(w, cx);
+                    },
+                )),
+            ))
     }
 }

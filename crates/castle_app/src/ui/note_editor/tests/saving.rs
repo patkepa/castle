@@ -186,10 +186,11 @@ fn leaving_a_note_saves_it_first(cx: &mut TestAppContext) {
         library.read("notes/walk.md", cx),
         "# Walk\n\nTo the [[harbor]] and on!\n"
     );
-    // The keyboard belongs to the app again.
+    // On desktop the destination takes the keyboard from the previous editor.
+    let harbor = library.editor(cx);
     cx.update(|window, cx| {
-        let shell = library.app.read(cx).shell_focus.clone();
-        assert!(shell.is_focused(window));
+        assert!(!editor.focus_handle(cx).is_focused(window));
+        assert!(harbor.focus_handle(cx).is_focused(window));
     });
 }
 

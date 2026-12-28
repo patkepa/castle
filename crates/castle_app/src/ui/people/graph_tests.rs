@@ -1,4 +1,4 @@
-use super::*;
+use super::{presentation::Shape, *};
 use crate::ui::motion::advance_frame;
 use castle_app::SessionLauncher;
 use castle_runtime::{LibrarySession, LibrarySessionOptions, RuntimeEvent};
@@ -170,11 +170,12 @@ fn settled_edges_replay_until_geometry_style_or_camera_changes(cx: &mut TestAppC
 }
 
 #[gpui::test]
-fn zoomed_out_marker_keeps_its_larger_click_target(cx: &mut TestAppContext) {
+fn someone_without_room_for_a_name_is_still_easy_to_hit(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().join("library/people");
     fs::create_dir_all(&folder).unwrap();
     add_person(&folder, "ada", "Ada", "family", "");
+    add_person(&folder, "bob", "Bob", "family", "");
     let (app, cx, _session) = open(cx, dir.path());
     let id = "person:person_ada";
     let center = cx.update(|window, cx| {
@@ -182,9 +183,14 @@ fn zoomed_out_marker_keeps_its_larger_click_target(cx: &mut TestAppContext) {
         app.update(cx, |app, _| {
             let people = &mut app.people;
             people.auto_fit = false;
-            people.zoom = 0.38;
-            let (x, y) = people.simulation.position(id).unwrap();
-            people.graph_origin = viewport.size.center() - point(px(x), px(y)) * people.zoom;
+            people.zoom = 0.5;
+            // Leave room for both 20 px hit targets, but not for their names.
+            people.graph.roomy_zoom = 1.;
+            // Keep the owner clear of the two test targets.
+            people.pins.insert("root:owner".into(), (200., 200.));
+            people.pins.insert(id.into(), (800., 500.));
+            people.pins.insert("person:person_bob".into(), (842., 500.));
+            people.graph_origin = viewport.size.center() - point(px(400.), px(250.));
         });
         window.render_frame(cx);
         let scale = window.scale_factor();
@@ -192,14 +198,14 @@ fn zoomed_out_marker_keeps_its_larger_click_target(cx: &mut TestAppContext) {
         assert!(window.painted_quads().iter().any(|q| {
             q.bounds.contains(&center)
                 && q.content_mask.bounds.contains(&center)
-                && q.corner_radii.top_left.0 > 0.
-                && q.bounds.size.width.0 <= 5. * scale
+                && q.bounds.size.width.0 == 13. * scale
+                && q.bounds.size.height.0 == 9. * scale
+                && q.background.as_solid().is_some_and(|color| color.a == 1.)
         }));
         viewport.center()
     });
-    // At this zoom the dot is about four pixels across, but the button
-    // still extends eight pixels on either side of the center.
-    cx.simulate_click(center + point(px(6.), px(0.)), Modifiers::default());
+    // The brick ends six pixels from its center, what can be clicked ten.
+    cx.simulate_click(center - point(px(9.), px(0.)), Modifiers::default());
     assert_eq!(
         cx.read(|cx| app.read(cx).people.selected.clone())
             .as_deref(),
@@ -208,7 +214,7 @@ fn zoomed_out_marker_keeps_its_larger_click_target(cx: &mut TestAppContext) {
 }
 
 #[test]
-fn culling_keeps_crossings_partial_labels_and_unmeasured_graphs() {
+fn culling_keeps_crossings_partial_names_and_unmeasured_graphs() {
     let viewport =
         presentation::Viewport::new(point(px(-200.), px(-100.)), size(px(300.), px(200.)));
     let start = point(100., 150.);
@@ -223,12 +229,13 @@ fn culling_keeps_crossings_partial_labels_and_unmeasured_graphs() {
             .clip_edge(point(300., 200.), point(300., 200.))
             .is_none()
     );
-    assert!(viewport.contains_node(100., 150., 5., true));
-    assert!(!viewport.contains_node(100., 150., 5., false));
-    assert!(viewport.contains_node(250., 80., 5., true));
-    assert!(!viewport.contains_node(250., 40., 5., true));
+    let (name, brick) = (Shape::new(220., 36.), Shape::new(13., 9.));
+    assert!(viewport.contains_node(point(100., 150.), name));
+    assert!(!viewport.contains_node(point(100., 150.), brick));
+    assert!(viewport.contains_node(point(250., 84.), name));
+    assert!(!viewport.contains_node(point(250., 40.), name));
     let unmeasured = presentation::Viewport::new(Point::default(), Default::default());
-    assert!(unmeasured.contains_node(1200., 700., 5., false));
+    assert!(unmeasured.contains_node(point(1200., 700.), brick));
     assert!(unmeasured.clip_edge(start, end).is_some());
 }
 

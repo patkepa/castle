@@ -1,4 +1,4 @@
-//! One task in the iPhone list: a round checkbox that shows the task's
+//! One task in the iPhone list: a checkbox that shows the task's
 //! status, a title of up to two lines, and a line of details beneath it.
 //!
 //! Completing a task fills its checkbox with a tap of the Taptic Engine. The
@@ -23,7 +23,7 @@ use super::super::{
     presentation::{DateGroup, GROUP_TAG, TaskGroup, due_label, tag_value, task_date},
     readable_status,
     relations::{parent_title, waiting_label},
-    status_color, status_icon,
+    status_icon,
 };
 use crate::{
     theme::*,
@@ -36,15 +36,15 @@ use crate::{
 
 /// How long a completed task stays in its section before it moves.
 const LINGER: Duration = Duration::from_millis(1500);
-const CHECK: f32 = 24.;
+const CHECK: f32 = 18.;
 /// Apple's minimum comfortable touch target.
 const TARGET: f32 = 44.;
-const RING: u32 = 0x6e6e73;
+const RING: u32 = MUTED;
 /// Fills the checkbox with a little bounce.
 const FILL: SpringConfig = SpringConfig::new(520.0, 20.0, 1.0);
 /// How long a task just added stays lit.
 const FRESH: Duration = Duration::from_millis(2400);
-const FRESH_TINT: u32 = 0x4f91df40;
+const FRESH_TINT: u32 = 0xffffff20;
 
 /// A task just added from the quick entry sheet.
 pub(in crate::ui::tasks) struct FreshTask {
@@ -98,7 +98,11 @@ pub(super) fn row_details(
         details.push(Detail::new(
             None,
             readable_status(task.status),
-            status_color(task.status),
+            if task.status == TaskStatus::Failed {
+                DANGER
+            } else {
+                QUIET
+            },
         ));
     }
     if let Some(parent) = parent_title(all, task) {
@@ -146,7 +150,13 @@ impl CastleApp {
             .library_state
             .snapshot()
             .map_or(&[][..], |library| library.tasks.as_slice());
-        let details = row_details(task, all, today, &self.tasks.group);
+        let date = due_label(task, today);
+        let details = row_details(task, all, today, &self.tasks.group)
+            .into_iter()
+            .filter(|detail| detail.text != date || detail.icon.is_some())
+            .take(1)
+            .collect::<Vec<_>>();
+        let crack = super::super::stone::Crack::for_task(task);
         let label = match waiting_label(all, task) {
             Some(waiting) => format!("{}, {}", row_label(task, today), waiting.to_lowercase()),
             None => row_label(task, today),
@@ -156,12 +166,11 @@ impl CastleApp {
             .flex_none()
             .w_full()
             .flex()
-            .items_start()
+            .items_stretch()
             .role(Role::Button)
             .aria_label(label)
             .relative()
-            .pl_1()
-            .bg(rgb(CANVAS))
+            .child(self.brick.stone(None))
             .cursor_pointer()
             .active(|row| row.bg(rgb(HOVER)))
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -174,7 +183,7 @@ impl CastleApp {
                 self.tasks
                     .fresh
                     .as_ref()
-                    .filter(|fresh| fresh.id == task.id),
+                    .filter(|fresh| !cx.reduce_motion() && fresh.id == task.id),
                 |row, fresh| {
                     // Lights the row, then lets the light fade.
                     row.child(
@@ -198,16 +207,15 @@ impl CastleApp {
                     .min_h(px(TARGET + 12.))
                     .pt(px(11.))
                     .pb(px(10.))
-                    .pr_4()
+                    .pr(px(if crack.room > 0. { 26. } else { 8. }))
                     .flex()
                     .flex_col()
                     .gap_0p5()
-                    .border_b_1()
-                    .border_color(rgb(LINE_SOFT))
                     .child(
                         div()
                             .line_clamp(2)
-                            .text_base()
+                            .text_size(px(14.5))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
                             .line_height(px(22.))
                             .text_color(rgb(if done { MUTED } else { TEXT }))
                             .when(done, |title| title.line_through())
@@ -234,21 +242,26 @@ impl CastleApp {
                                 })),
                         )
                     }),
-            );
+            )
+            .child(super::super::stone::due_column(task, today, false).h_auto())
+            .child(super::super::stone::phone_cuts(crack));
         let track = self.swipeable_task(task, row, cx);
-        self.task_context_menu(track, task, cx).into_any_element()
+        div()
+            .pb(px(crate::ui::brick::GAP))
+            .child(self.task_context_menu(track, task, cx))
+            .into_any_element()
     }
 
     /// The checkbox shows the task's current status and toggles completion.
     fn phone_task_check(&self, task: &Task, cx: &mut Context<Self>) -> Button {
         let id = task.id.clone();
         let done = task.status == TaskStatus::Done;
-        let just_done = done && self.tasks.lingering.contains_key(&task.id);
+        let just_done = !cx.reduce_motion() && done && self.tasks.lingering.contains_key(&task.id);
         let mark = status_mark(task.status, just_done.then_some(id.as_str()), CHECK);
         let busy = self.tasks.busy.contains(&task.id) || self.task_form_edits(&task.id);
         Button::new(SharedString::from(format!("phone-task-check-{id}")))
             .ghost()
-            .rounded_full()
+            .rounded(crate::ui::brick::CORNER)
             .w(px(TARGET))
             .h(px(TARGET))
             .mt(px(6.))
@@ -388,7 +401,8 @@ pub(super) fn row_label(task: &Task, today: NaiveDate) -> String {
 pub(super) fn status_mark(status: TaskStatus, animate: Option<&str>, size: f32) -> AnyElement {
     let ring = match status {
         TaskStatus::Todo | TaskStatus::Done => RING,
-        status => status_color(status),
+        TaskStatus::Failed => DANGER,
+        _ => QUIET,
     };
     let mark = div()
         .relative()
@@ -396,10 +410,13 @@ pub(super) fn status_mark(status: TaskStatus, animate: Option<&str>, size: f32) 
         .flex()
         .items_center()
         .justify_center()
-        .rounded_full();
+        .rounded(crate::ui::brick::CORNER);
     let mark = match status {
         TaskStatus::Done => {
-            let fill = div().size(px(size)).rounded_full().bg(rgb(ACCENT));
+            let fill = div()
+                .size(px(size))
+                .rounded(crate::ui::brick::CORNER)
+                .bg(rgb(BUTTON));
             if let Some(id) = animate {
                 mark.child(
                     fill.with_spring(
@@ -415,21 +432,26 @@ pub(super) fn status_mark(status: TaskStatus, animate: Option<&str>, size: f32) 
                 mark.child(fill)
             }
         }
-        TaskStatus::InProgress => mark
-            .border_2()
-            .border_color(rgb(ring))
-            .child(div().size(px(10.)).rounded_full().bg(rgb(ring))),
+        TaskStatus::InProgress => mark.border_2().border_color(rgb(ring)).child(
+            div()
+                .size(px(10.))
+                .rounded(crate::ui::brick::CORNER)
+                .bg(rgb(ring)),
+        ),
         TaskStatus::InReview => mark.border_2().border_color(rgb(ring)).child(
             div()
                 .size(px(10.))
-                .rounded_full()
+                .rounded(crate::ui::brick::CORNER)
                 .border_2()
                 .border_color(rgb(ring)),
         ),
-        TaskStatus::Blocked => mark
-            .border_2()
-            .border_color(rgb(ring))
-            .child(div().w(px(10.)).h(px(2.)).rounded_full().bg(rgb(ring))),
+        TaskStatus::Blocked => mark.border_2().border_color(rgb(ring)).child(
+            div()
+                .w(px(10.))
+                .h(px(2.))
+                .rounded(crate::ui::brick::CORNER)
+                .bg(rgb(ring)),
+        ),
         TaskStatus::Todo => mark.border_2().border_color(rgb(ring)),
         TaskStatus::Failed | TaskStatus::Cancelled => {
             mark.child(icon(status_icon(status), 20, ring).size(px(size)))

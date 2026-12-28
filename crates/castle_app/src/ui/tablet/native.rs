@@ -1,5 +1,5 @@
 //! Window-scoped UIKit input for the iPad shell.
-use crate::ui::{CastleApp, top_bar::TOP_BAR_HEIGHT};
+use crate::ui::CastleApp;
 use gpui::{AsyncApp, Context, TouchPhase, WeakEntity, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::ffi::c_void;
@@ -45,7 +45,7 @@ unsafe extern "C" fn swipe(context: *mut c_void, phase: i32, dx: f64, velocity: 
         .unwrap_or_default()
 }
 
-pub(in crate::ui) fn listen(window: &mut Window, cx: &mut Context<CastleApp>) {
+pub(in crate::ui) fn listen(top_bar: f32, window: &mut Window, cx: &mut Context<CastleApp>) {
     let owner = cx.weak_entity();
     window.use_keyed_state("tablet-app-swipe", cx, move |window, cx| {
         let handle = HasWindowHandle::window_handle(window).ok()?;
@@ -60,7 +60,7 @@ pub(in crate::ui) fn listen(window: &mut Window, cx: &mut Context<CastleApp>) {
         monitor.native = unsafe {
             castle_app_swipe_start(
                 raw.ui_view.as_ptr(),
-                TOP_BAR_HEIGHT.into(),
+                top_bar.into(),
                 (&mut *monitor as *mut Monitor).cast(),
                 swipe,
             )

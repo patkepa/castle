@@ -1,27 +1,30 @@
 use std::collections::HashSet;
 
-use gpui::Role;
-use gpui_kit::component::{
-    Sizable,
-    button::{Button, ButtonVariants},
+use gpui::{Corners, Role, relative};
+
+use super::{
+    grid::{DAY_SHARE, day_base},
+    model::busy_days,
+    *,
+};
+use crate::ui::{
+    brick::{CORNER, INK, OUTER_CORNER, Place},
+    controls::stone_button,
 };
 
-use super::{model::busy_days, *};
-
-const MONTH_WIDTH: f32 = 210.;
-const MONTH_GAP: f32 = 44.;
+/// Months get narrower than this only when a single one fills the page.
+const MONTH_WIDTH: f32 = 206.;
+const DAY_HEIGHT: f32 = 26.;
 
 impl CastleApp {
+    /// A wall of twelve stones, one for each month.
     pub(super) fn render_calendar_year(
         &self,
         library: &AppSnapshot,
         year: i32,
-        today: NaiveDate,
+        sheet: Sheet,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let months = (1..=12)
-            .filter_map(|month| NaiveDate::from_ymd_opt(year, month, 1))
-            .collect::<Vec<_>>();
         let busy = NaiveDate::from_ymd_opt(year, 1, 1)
             .zip(NaiveDate::from_ymd_opt(year, 12, 31))
             .map(|(first, last)| busy_days(&library.calendar_events, &library.tasks, first, last))
@@ -34,20 +37,11 @@ impl CastleApp {
             .overflow_y_scroll()
             .child(
                 // Wraps to four, three, two or one month across.
-                div()
-                    .mx_auto()
-                    .max_w(px(4. * MONTH_WIDTH + 3. * MONTH_GAP))
-                    .py_6()
-                    .flex()
-                    .flex_wrap()
-                    .justify_center()
-                    .gap_x(px(MONTH_GAP))
-                    .gap_y(px(24.))
-                    .children(
-                        months
-                            .into_iter()
-                            .map(|month| self.year_month(month, &busy, today, cx)),
-                    ),
+                div().min_h_full().flex().flex_wrap().gap(px(GAP)).children(
+                    (1..=12)
+                        .filter_map(|month| NaiveDate::from_ymd_opt(year, month, 1))
+                        .map(|month| self.year_month(month, &busy, sheet, cx)),
+                ),
             )
             .into_any_element()
     }
@@ -56,61 +50,98 @@ impl CastleApp {
         &self,
         month: NaiveDate,
         busy: &HashSet<NaiveDate>,
-        today: NaiveDate,
+        sheet: Sheet,
         cx: &mut Context<Self>,
     ) -> Div {
-        div()
-            .w(px(MONTH_WIDTH))
-            .flex_none()
+        let today = sheet.now.date();
+        let this_month = today.with_day(1).unwrap_or(today);
+        let base = match () {
+            () if month == this_month => day_base(today, today),
+            () if month < this_month => day_base(month, today),
+            () => 0.,
+        };
+        let corners = Corners {
+            bottom_right: if month.month() == 12 {
+                OUTER_CORNER
+            } else {
+                CORNER
+            },
+            ..Corners::all(CORNER)
+        };
+        let title = stone_button(SharedString::from(format!("year-month-{month}")), cx)
+            .h(px(26.))
+            .px(px(8.))
+            .accessibility_label(month.format("%B %Y").to_string())
             .child(
-                div().pb_1().flex().child(
-                    Button::new(SharedString::from(format!("year-month-{month}")))
-                        .ghost()
-                        .small()
-                        .px_2()
-                        .accessibility_label(month.format("%B %Y").to_string())
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(month.format("%B").to_string()),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.calendar.browse(month, View::Month);
-                            cx.notify();
-                        })),
-                ),
+                div()
+                    .font_family(HEAD_FONT)
+                    .text_size(px(15.))
+                    .line_height(px(20.))
+                    .text_color(rgb(if month < this_month { QUIET } else { TEXT }))
+                    .child(month.format("%B").to_string()),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.calendar.browse(month, View::Month);
+                cx.notify();
+            }));
+        let days = month_days(month, true).into_iter().map(|date| {
+            let day = div()
+                .id(SharedString::from(format!("year-day-{date}")))
+                .h(px(DAY_HEIGHT));
+            if date.month() != month.month() {
+                return day;
+            }
+            let place = self.waiting_day(date, sheet);
+            let on_white = place.as_ref().is_some_and(|place| self.brick.is_on(place));
+            let color = match () {
+                () if on_white => INK,
+                () if date == today => TEXT,
+                () if date < today => MUTED,
+                () => QUIET,
+            };
+            // Tab stops at the month names rather than at every day.
+            day.debug_selector(move || format!("year-day-{date}"))
+                .role(Role::Button)
+                .aria_label(date.format("%A %-d %B %Y").to_string())
+                .relative()
+                .rounded(CORNER)
+                .cursor_pointer()
+                .hover(|style| style.bg(rgb(HOVER)))
+                .children(place.map(|place: Place| self.brick.spot(place, CORNER)))
+                .child(small_day(date, busy.contains(&date), color))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_calendar_day(date, cx);
+                }))
+        });
+        div()
+            .relative()
+            .flex_grow(1.)
+            .flex_basis(relative(0.24))
+            .min_w(px(MONTH_WIDTH))
+            .child(
+                self.brick
+                    .stone(None)
+                    .base(base)
+                    .share(DAY_SHARE)
+                    .corners(corners),
             )
             .child(
                 div()
-                    .grid()
-                    .grid_cols(7)
-                    .text_size(px(11.))
-                    .children(weekday_initials())
-                    .children(month_days(month, true).into_iter().map(|date| {
-                        let day = div()
-                            .id(SharedString::from(format!("year-day-{date}")))
-                            .h(px(26.));
-                        if date.month() != month.month() {
-                            return day;
-                        }
-                        // Tab stops at the month names rather than at every day.
-                        day.debug_selector(move || format!("year-day-{date}"))
-                            .role(Role::Button)
-                            .aria_label(date.format("%A %-d %B %Y").to_string())
-                            .rounded_md()
-                            .cursor_pointer()
-                            .hover(|style| style.bg(rgb(HOVER)))
-                            .child(small_day(
-                                date,
-                                date == today,
-                                busy.contains(&date),
-                                TEXT_SECONDARY,
-                            ))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_calendar_day(date, cx);
-                            }))
-                    })),
+                    .relative()
+                    .w_full()
+                    .max_w(px(300.))
+                    .px(px(12.))
+                    .pt(px(12.))
+                    .pb(px(6.))
+                    .child(div().flex().pb(px(6.)).child(title))
+                    .child(
+                        div()
+                            .grid()
+                            .grid_cols(7)
+                            .text_size(px(12.))
+                            .children(weekday_initials())
+                            .children(days),
+                    ),
             )
     }
 }

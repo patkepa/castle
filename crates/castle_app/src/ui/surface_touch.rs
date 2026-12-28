@@ -44,7 +44,7 @@ struct Fling {
 }
 
 impl SurfaceTouch {
-    /// Notes a finger landing; it stops any fling, as on iOS.
+    /// A finger landing stops any fling.
     pub(super) fn touch_started(&mut self, position: Option<Point<Pixels>>) {
         self.start = position.map(|position| (position, Instant::now()));
         self.fling = None;

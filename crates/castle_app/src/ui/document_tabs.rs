@@ -6,14 +6,19 @@ use gpui_kit::component::Selectable;
 
 use super::{
     CastleApp,
+    brick::{self, GAP, Inks, Place},
     calendar::CalendarPeriod,
     canvas::board_title,
-    controls::toolbar_button,
+    controls::{stone_button, toolbar_button, words},
     icons::icon,
     notes::reader_note,
+    panel::afloat,
     route_history::{Destination, Navigation},
 };
 use crate::{route::Route, theme::*};
+
+/// The room for a tab that is dragged into the bar.
+const DROP_WIDTH: f32 = 100.;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Document {
@@ -454,19 +459,19 @@ impl CastleApp {
         let dragging = self.document_tabs.dragging(cx);
         div()
             .id("document-tabs")
-            .min_w_0()
+            // The names of the sections make room for a tab in a narrow window.
+            .min_w(px(DROP_WIDTH + GAP))
             .flex_1()
             .h_full()
             .flex()
-            .items_center()
-            .gap_1()
+            .gap(px(GAP))
             .child(
                 div()
                     .id("tab-strip")
                     .min_w_0()
+                    .h_full()
                     .flex()
-                    .items_center()
-                    .gap_1()
+                    .gap(px(GAP))
                     .overflow_x_scroll()
                     .track_scroll(&self.document_tabs.scroll)
                     .children(
@@ -480,31 +485,28 @@ impl CastleApp {
                     ),
             )
             .child(
-                space
+                self.brick
+                    .slab_of(self.brick.stone(None).base(if dragging {
+                        brick::SELECTED
+                    } else {
+                        0.
+                    }))
                     .id("tab-drop")
                     .flex_1()
-                    .min_w(px(if dragging { 100. } else { 12. }))
+                    .min_w(px(if dragging { DROP_WIDTH } else { 12. }))
+                    .child(space)
                     .when(dragging, |space| {
                         space
                             .debug_selector(|| "tab-drop-ready".into())
-                            .h(px(30.))
-                            .rounded(px(6.))
-                            .border_1()
-                            .border_color(rgb(ACCENT))
-                            .bg(rgb(ACTIVE))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .gap_1()
                             .overflow_hidden()
-                            .text_size(px(12.))
-                            .text_color(rgb(ACCENT_HOVER))
-                            .child(icon("plus", 14, ACCENT_HOVER))
-                            .child(div().truncate().child("Drop to add tab"))
+                            .text_color(rgb(QUIET))
+                            .child(div().truncate().child("Drop to add a tab"))
                     })
-                    .drag_over(|style, _: &Document, _, _| {
-                        style.bg(rgb(LINE)).border_color(rgb(ACCENT_HOVER))
-                    })
+                    .rounded(brick::CORNER)
+                    .drag_over(|style, _: &Document, _, _| style.text_color(rgb(TEXT)))
                     .on_drop(cx.listener(|app, item: &Document, _, cx| {
                         let end = app.document_tabs.items.len();
                         app.drop_document_tab(item, end, cx);
@@ -512,6 +514,8 @@ impl CastleApp {
             )
     }
 
+    /// A stone with the name of an open document. It has the white when the
+    /// document has no better place for it.
     fn document_tab(
         &self,
         index: usize,
@@ -519,22 +523,31 @@ impl CastleApp {
         active: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
-        let (glyph, name) = item.label(self, cx);
+        let (_, name) = item.label(self, cx);
         let target = item.clone();
         let close = item.clone();
         let middle = item.clone();
         let preview = name.clone();
         let app = cx.weak_entity();
-        div()
+        let place = Place::Row(("document-tab", index).into());
+        let inks = if active {
+            self.brick.inks(&place)
+        } else {
+            Inks::ON_STONE
+        };
+        let stone = if active {
+            self.brick.stone(Some(place)).base(brick::SELECTED)
+        } else {
+            self.brick.stone(None)
+        };
+        self.brick
+            .slab_of(stone)
             .id(("document-tab", index))
-            .relative()
+            .group("document-tab")
+            .h_full()
             .flex()
             .flex_none()
             .items_center()
-            .rounded(px(6.))
-            .pr_1()
-            .bg(rgb(if active { ACTIVE } else { NAV }))
-            .when(!active, |tab| tab.hover(|style| style.bg(rgb(HOVER))))
             .on_mouse_down(
                 MouseButton::Middle,
                 cx.listener(move |app, _, window, cx| {
@@ -551,21 +564,21 @@ impl CastleApp {
                 preview
             })
             .child(
-                toolbar_button("activate")
+                stone_button("activate", cx)
                     .debug_selector(move || format!("document-tab-{index}"))
+                    .flex_none()
+                    .pl(px(14.))
+                    .pr(px(32.))
                     .selected(active)
                     .aria_selected(active)
                     .accessibility_label(name.clone())
                     .tooltip(name.clone())
-                    .bg(gpui::transparent_black())
-                    .child(icon(glyph, 14, if active { ACCENT_HOVER } else { MUTED }))
+                    .when(active, |button| button.bg(gpui::transparent_black()))
                     .child(
-                        div()
+                        words(name.clone())
                             .max_w(px(144.))
                             .truncate()
-                            .text_size(px(13.))
-                            .text_color(rgb(if active { TEXT } else { TEXT_SECONDARY }))
-                            .child(name.clone()),
+                            .text_color(rgb(if active { inks.title } else { QUIET })),
                     )
                     .on_click(cx.listener(move |app, _, window, cx| {
                         if !active || matches!(target, Document::Person(_)) {
@@ -574,17 +587,33 @@ impl CastleApp {
                     })),
             )
             .child(
-                toolbar_button("close")
-                    .debug_selector(move || format!("close-document-{index}"))
-                    .size(px(22.))
-                    .p_0()
-                    .accessibility_label(format!("Close {name}"))
-                    .tooltip("Close tab")
-                    .child(icon("cross", 12, MUTED))
-                    .on_click(cx.listener(move |app, _, window, cx| {
-                        app.close_document(&close, window, cx)
-                    })),
+                div()
+                    .absolute()
+                    .right(px(5.))
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    // Closing a tab doesn't open it.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .when(!active && !self.on_tablet(), |cross| {
+                        cross
+                            .opacity(0.)
+                            .group_hover("document-tab", |cross| cross.opacity(1.))
+                    })
+                    .child(
+                        toolbar_button("close")
+                            .debug_selector(move || format!("close-document-{index}"))
+                            .size(px(24.))
+                            .p_0()
+                            .accessibility_label(format!("Close {name}"))
+                            .tooltip("Close tab")
+                            .child(icon("cross", 12, inks.faint))
+                            .on_click(cx.listener(move |app, _, window, cx| {
+                                app.close_document(&close, window, cx)
+                            })),
+                    ),
             )
+            // The gap where a dragged tab would go lights up.
             .children([false, true].map(|after| {
                 let target = item.clone();
                 div()
@@ -592,14 +621,16 @@ impl CastleApp {
                     .absolute()
                     .top_0()
                     .bottom_0()
-                    .when(after, |zone| zone.right_0().left(gpui::relative(0.5)))
-                    .when(!after, |zone| zone.left_0().right(gpui::relative(0.5)))
+                    .when(after, |zone| zone.right(px(-GAP)).left(gpui::relative(0.5)))
+                    .when(!after, |zone| {
+                        zone.left(px(-GAP)).right(gpui::relative(0.5))
+                    })
                     .drag_over(move |style, _: &Document, _, _| {
-                        let style = style.border_color(rgb(ACCENT_HOVER));
+                        let style = style.border_color(rgb(TEXT));
                         if after {
-                            style.border_r_2()
+                            style.border_r(px(GAP))
                         } else {
-                            style.border_l_2()
+                            style.border_l(px(GAP))
                         }
                     })
                     .on_drop(cx.listener(move |app, dragged: &Document, _, cx| {
@@ -621,15 +652,13 @@ impl Render for TabPreview {
             .position(window.mouse_position() + gpui::point(px(10.), px(12.)))
             .snap_to_window_with_margin(px(4.))
             .child(
-                div()
+                afloat(div())
                     .debug_selector(|| "tab-drag-preview".into())
-                    .px_3()
-                    .py_1()
-                    .rounded_md()
-                    .bg(rgb(ACTIVE))
-                    .shadow_md()
+                    .px(px(14.))
+                    .py(px(6.))
                     .text_color(rgb(TEXT))
-                    .text_size(px(13.))
+                    .text_size(px(UI_SIZE))
+                    .line_height(px(UI_LINE))
                     .max_w(px(180.))
                     .truncate()
                     .child(self.0.clone()),

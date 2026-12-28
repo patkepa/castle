@@ -1,5 +1,8 @@
 //! Structured inspector drafts live with the board and use its leave guards.
-use super::super::{TextInput, TextInputKind};
+use super::super::{
+    TextInput, TextInputKind, canvas_button,
+    view::{dialog_body, dialog_buttons, dialog_note},
+};
 use super::*;
 use crate::ui::actions::SaveNote;
 use gpui::{Entity, Focusable};
@@ -86,38 +89,30 @@ impl CastleApp {
         form: &Form,
         cx: &mut Context<Self>,
     ) -> Div {
-        div()
-            .flex()
-            .flex_col()
-            .p_3()
-            .gap_2()
-            .bg(rgb(NAV))
+        dialog_body(form.title)
             .on_action(cx.listener(|this, _: &SaveNote, w, cx| this.finish_widget_form(w, cx)))
-            .child(form.title)
             .children(form.fields.iter().map(|(name, input)| {
                 div()
                     .flex()
                     .flex_col()
-                    .gap_1()
-                    .child(div().text_xs().text_color(rgb(MUTED)).child(*name))
+                    .gap(px(5.))
+                    .child(dialog_note(*name))
                     .child(input.clone())
             }))
             .when_some(form.error.clone(), |form, error| {
-                form.child(div().text_sm().text_color(rgb(DANGER)).child(error))
+                form.child(div().text_color(rgb(DANGER)).child(error))
             })
             .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(action("cancel-widget-form", "Cancel").on_click(cx.listener(
-                        |this, _, w, cx| {
-                            this.cancel_widget_action(w, cx);
-                        },
-                    )))
+                dialog_buttons()
                     .child(
-                        action("apply-widget-form", "Apply")
-                            .primary()
+                        canvas_button("cancel-widget-form", "Cancel", false).on_click(cx.listener(
+                            |this, _, w, cx| {
+                                this.cancel_widget_action(w, cx);
+                            },
+                        )),
+                    )
+                    .child(
+                        canvas_button("apply-widget-form", "Apply", true)
                             .on_click(cx.listener(|this, _, w, cx| this.finish_widget_form(w, cx))),
                     ),
             )

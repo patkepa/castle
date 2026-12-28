@@ -93,7 +93,7 @@ fn tablet_swipes_switch_apps_and_drive_the_sidebar_in_split_view(cx: &mut TestAp
     edge(cx, BackGesturePhase::Committed, 0.6);
     draw_frames(cx, 32);
     let panel = cx.debug_bounds("castle-sidebar").unwrap();
-    assert_eq!(panel.left(), px(0.));
+    assert_eq!(panel.left(), px(GAP));
     swipe(
         cx,
         panel.center(),
@@ -118,14 +118,16 @@ fn tablet_swipes_switch_apps_and_drive_the_sidebar_in_split_view(cx: &mut TestAp
 #[gpui::test]
 fn tablet_toolbar_keeps_search_and_sidebar_reachable_at_narrow_widths(cx: &mut TestAppContext) {
     let (_, cx, fixture) = open_layout(cx, FormFactor::Tablet, |_| {});
-    for width in [320., 375., 452., 500., 700., 820., 1024., 1366.] {
+    for width in [
+        320., 375., 452., 500., 700., 799., 800., 801., 820., 1024., 1366.,
+    ] {
         cx.simulate_resize(size(px(width), px(900.)));
         draw_frames(cx, 2);
         let button = |cx: &mut VisualTestContext, id| cx.debug_bounds(id).unwrap();
         let sidebar = button(cx, "sidebar-toggle");
         let search = button(cx, "top-bar-search");
         assert_eq!(sidebar.size, size(px(44.), px(44.)));
-        assert_eq!(search.size, size(px(44.), px(44.)));
+        assert!(search.size.width >= px(44.) && search.size.height == px(44.));
         assert!(sidebar.right() <= search.left());
         assert!(search.right() <= px(width), "{width} {search:?}");
         if width >= 452. {
@@ -204,5 +206,40 @@ fn three_finger_swipe_respects_motion_preferences_and_shell_navigation(cx: &mut 
     assert!(!app.read_with(cx, |a, _| a.can_swipe_apps()));
     swipe(cx, -260., -1200.);
     assert!(app.read_with(cx, |a, _| a.route.is_library()));
+    fixture.session.shutdown();
+}
+
+#[gpui::test]
+fn tablet_sidebar_returns_keyboard_focus_and_retains_the_document_across_the_breakpoint(
+    cx: &mut TestAppContext,
+) {
+    let (app, cx, fixture) = open_layout(cx, FormFactor::Tablet, |_| {});
+    let route = Route::Note("notes/trip".into());
+    app.update(cx, |a, cx| a.navigate(route.clone(), cx));
+    for width in [801., 800., 799.] {
+        cx.simulate_resize(size(px(width), px(900.)));
+        draw_frames(cx, 3);
+        app.read_with(cx, |a, _| {
+            assert_eq!(a.route, route);
+            assert_eq!(a.view_settings.narrow, width < 800.);
+            assert!(a.phone.is_none());
+        });
+    }
+    cx.update(|window, cx| app.update(cx, |a, cx| a.focus_shell(window, cx)));
+    click(cx, "sidebar-toggle");
+    draw_frames(cx, 3);
+    assert!(cx.debug_bounds("sidebar-backdrop").is_some());
+    cx.simulate_click(point(px(655.), px(375.)), Default::default());
+    draw_frames(cx, 3);
+    cx.update(|window, cx| {
+        let a = app.read(cx);
+        assert_eq!(a.route, route);
+        assert!(a.shell_focus.is_focused(window));
+        assert!(!a.sidebar_visible());
+    });
+    cx.simulate_resize(size(px(800.), px(900.)));
+    draw_frames(cx, 3);
+    assert!(cx.debug_bounds("sidebar-backdrop").is_none());
+    assert_eq!(app.read_with(cx, |a, _| a.route.clone()), route);
     fixture.session.shutdown();
 }

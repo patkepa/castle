@@ -33,9 +33,7 @@ refreshes credentials. Signing in affects the shared CLI account.
 [ChatGPT plan usage](https://developers.openai.com/codex/auth/) is subject
 to the account’s limits.
 
-Use `/permissions`, the
-[permissions menu in the composer](screenshots/agent-composer.png) or
-[**Agent settings → Permissions**](screenshots/agent-permissions.png)
+Use `/permissions`, the permissions menu in the composer or **Agent settings → Permissions**
 to choose how much access to give Codex or Claude. Change it while the thread
 is idle. The choice applies when you send a message, including a queued
 follow-up. Castle remembers it for that thread, project folder and agent
@@ -125,7 +123,7 @@ forms are declined. Unsupported callbacks return an error.
 - **Stop** interrupts the turn and leaves applied edits in place. After
   interruption or failure, review the paused queue before choosing
   **Send next**. Pending requests stay with the originating thread.
-- Click the green and red line counts in the header to open **Changes**.
+- Click the line counts in the header to open **Changes**.
   It shows Git status for the project, including changes present
   before the latest turn. In a worktree it also includes commits made since the
   worktree branched off. It opens beside the conversation when the window

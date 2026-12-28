@@ -4,17 +4,17 @@ use castle_runtime::{Task, TaskDropEdge, TaskMoveTarget, TaskStatus, TaskViewMod
 use chrono::{Local, NaiveDate};
 use gpui::{
     AnimationExt, App, AvailableSpace, Bounds, BoxShadow, Context, Div, DragMoveEvent, ListState,
-    Pixels, Point, Rems, SpringAnimation, Stateful, Window, canvas, div, hsla, prelude::*, px,
-    rems, rgb,
+    Pixels, Point, SpringAnimation, Stateful, Window, canvas, div, hsla, prelude::*, px, rgb,
 };
 
 use super::{CastleApp, ordering::DraggedTask};
 use crate::{
-    theme::ACCENT,
-    ui::motion::{POPOVER, TRAVEL},
+    theme::NAV,
+    ui::{
+        brick::{CORNER, GAP},
+        motion::{POPOVER, TRAVEL},
+    },
 };
-
-pub(super) const CARD_GAP: Rems = rems(0.5);
 
 /// An insertion index among the other cards in a column.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -60,7 +60,6 @@ impl CardDrag {
         bounds: Bounds<Pixels>,
         grab: Point<Pixels>,
         revision: String,
-        window: &Window,
     ) -> Self {
         let source = Slot {
             status: task.status,
@@ -73,7 +72,7 @@ impl CardDrag {
             slot: source,
             grab,
             height: bounds.size.height,
-            stride: bounds.size.height + CARD_GAP.to_pixels(window.rem_size()),
+            stride: bounds.size.height + px(GAP),
             landing: None,
             position: Rc::new(Cell::new(bounds.origin)),
         }
@@ -275,7 +274,7 @@ impl CastleApp {
     }
 
     pub(super) fn lifted_card(&self, task: &Task, today: NaiveDate, lift: f32) -> Div {
-        self.task_card_face(task, today).shadow(vec![
+        self.task_card_face(task, today, None, false).shadow(vec![
             BoxShadow::new(px(0.), px(8.) * lift, hsla(0., 0., 0., 0.36 * lift))
                 .blur_radius(px(16.))
                 .spread_radius(px(-3.)),
@@ -286,8 +285,8 @@ impl CastleApp {
         let slot = div()
             .debug_selector(|| "task-card-destination".into())
             .h(drag.height)
-            .rounded_md()
-            .bg(rgb(ACCENT).opacity(0.15));
+            .rounded(CORNER)
+            .bg(rgb(NAV));
         let Some(landing) = &drag.landing else {
             return slot;
         };

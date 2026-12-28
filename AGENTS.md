@@ -24,13 +24,16 @@ Use four-space indentation and `snake_case` for Rust modules and functions. Run 
 
 ## GPUI app
 
-macOS and iPad share the desktop layout. Only iPhone uses the phone layout.
+Read [DESIGN.md](DESIGN.md) before any UI work. Brick is the only design
+standard for every screen, component and state. If an existing view, plan or
+toolkit default conflicts with it, follow DESIGN.md. Record new patterns there
+and implement them in the shared helpers. Link to it from feature docs.
 
 - Keep state and actions in feature files. Extract large renderers into submodules like `ui/library/view.rs`.
 - Use `self.metrics()` for spacing and `self.policy()` for behavior. Extend `ui/form_factor.rs` for device differences.
 - Reserve `self.on_phone()` for distinct screens or navigation. After roughly two such branches per renderer, extract a `phone` module like `ui/tasks/phone/`. Keep shell tabs in `ui/phone/`.
 - Reserve `#[cfg(target_os = "ios")]` for platform APIs, never layout.
-- Prefer GPUI Kit when adding or updating standard controls if behavior and accessibility fit. Apply Castle’s palette and spacing. Keep the existing Canvas interactions, Markdown reader, and source editor.
+- Reuse `theme.rs`, `ui/brick.rs` and `ui/controls.rs`. Prefer GPUI Kit for standard controls when behavior and accessibility fit, with Brick styling in the shared helpers. Keep the existing Canvas interactions, Markdown reader, and source editor.
 
 ## Testing
 
@@ -41,4 +44,4 @@ Keep `#[test]` cases beside the code and integration tests in each crate’s `te
 
 ## Commits and pull requests
 
-Use imperative commit subjects like `Remove reading time from note headers and link previews`. In pull requests, summarize behavior changes, list checks run, link relevant issues, and include screenshots for visible UI changes.
+Use imperative commit subjects like `Remove reading time from note headers and link previews`. In pull requests, summarize behavior changes, list checks run and link relevant issues. For visible UI changes, complete the [Brick review](DESIGN.md#before-merging) and include screenshots.

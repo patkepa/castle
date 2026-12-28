@@ -1,15 +1,21 @@
-use gpui_kit::component::{
-    Sizable,
-    button::{Button, ButtonVariants},
+use gpui::Corners;
+
+use super::{
+    grid::{DAY_SHARE, day_base},
+    *,
+};
+use crate::ui::{
+    brick::{CORNER, INK, OUTER_CORNER, pointed},
+    controls::{focus_ring, stone_button},
 };
 
-use super::*;
-
-const NUMBER_HEIGHT: f32 = 32.;
-const ENTRY_HEIGHT: f32 = 22.;
-const DAY_BOTTOM: f32 = 4.;
+const NUMBER_HEIGHT: f32 = 34.;
+const ENTRY_HEIGHT: f32 = 23.;
+const DAY_BOTTOM: f32 = 3.;
 /// Room for the day's number and two lines, below which the month scrolls.
 const MIN_WEEK_HEIGHT: f32 = NUMBER_HEIGHT + 2. * ENTRY_HEIGHT + DAY_BOTTOM;
+/// How much deeper the days of other months lie.
+const OUTSIDE: f32 = -7.;
 
 /// How many entries a day lists in `room` lines. A day with more gives its
 /// last line to the count of the rest.
@@ -21,18 +27,25 @@ fn entries_shown(total: usize, room: usize) -> usize {
     }
 }
 
+/// The height of each of `weeks` that share the page with the gaps between
+/// them.
+fn week_height(page: f32, weeks: usize) -> f32 {
+    let gaps = GAP * weeks.saturating_sub(1) as f32;
+    ((page - gaps) / weeks.max(1) as f32)
+        .floor()
+        .max(MIN_WEEK_HEIGHT)
+}
+
 impl CastleApp {
     pub(super) fn render_month(
         &self,
         days: Vec<CalendarDay<'_>>,
         month: u32,
-        today: NaiveDate,
+        sheet: Sheet,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let weeks = days.len().div_ceil(7).max(1);
-        let height = (self.calendar.month_height / weeks as f32)
-            .floor()
-            .max(MIN_WEEK_HEIGHT);
+        let height = week_height(self.calendar.month_height, days.len().div_ceil(7));
+        let last = days.last().map(|day| day.date);
         let app = cx.weak_entity();
         div()
             .flex_1()
@@ -43,16 +56,14 @@ impl CastleApp {
             .child(
                 div()
                     .flex_none()
+                    .h(px(30.))
                     .grid()
                     .grid_cols(7)
-                    .children(WEEKDAYS.map(|label| {
-                        div()
-                            .px(px(10.))
-                            .py_2()
-                            .text_xs()
-                            .text_color(rgb(MUTED))
-                            .child(label)
-                    })),
+                    .gap(px(GAP))
+                    .items_center()
+                    .text_size(px(12.5))
+                    .text_color(rgb(MUTED))
+                    .children(WEEKDAYS.map(|label| div().px(px(11.)).child(label))),
             )
             .child(
                 div()
@@ -86,10 +97,19 @@ impl CastleApp {
                             .overflow_y_scroll()
                             .grid()
                             .grid_cols(7)
-                            .children(
-                                days.into_iter()
-                                    .map(|day| self.month_day(day, height, month, today, cx)),
-                            ),
+                            .gap(px(GAP))
+                            .children(days.into_iter().map(|day| {
+                                let corners = Corners {
+                                    bottom_right: if last == Some(day.date) {
+                                        OUTER_CORNER
+                                    } else {
+                                        CORNER
+                                    },
+                                    ..Corners::all(CORNER)
+                                };
+                                let outside = day.date.month() != month;
+                                self.month_day(day, height, outside, corners, sheet, cx)
+                            })),
                     )
                     .child(self.calendar_ink.overlay(View::Month)),
             )
@@ -100,15 +120,17 @@ impl CastleApp {
         &self,
         mut day: CalendarDay<'_>,
         height: f32,
-        month: u32,
-        today: NaiveDate,
+        outside: bool,
+        corners: Corners<Pixels>,
+        sheet: Sheet,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> Stateful<Div> {
         let date = day.date;
-        let (color, entry_color) = if date.month() == month {
-            (TEXT_SECONDARY, TEXT_SECONDARY)
+        let today = sheet.now.date();
+        let base = if outside {
+            OUTSIDE
         } else {
-            (OUTSIDE_MONTH, MUTED)
+            day_base(date, today)
         };
         let room = ((height - NUMBER_HEIGHT - DAY_BOTTOM) / ENTRY_HEIGHT) as usize;
         day.items.sort_by_key(|item| item.kind != ItemKind::Draft);
@@ -123,12 +145,19 @@ impl CastleApp {
             day.items.swap(shown - 1, shown + index);
         }
         div()
+            .id(SharedString::from(format!("month-cell-{date}")))
+            .group("month-cell")
             .relative()
             .min_w_0()
             .h(px(height))
             .overflow_hidden()
-            .border_t_1()
-            .border_color(rgb(LINE_SOFT))
+            .child(
+                self.brick
+                    .stone(None)
+                    .base(base)
+                    .share(DAY_SHARE)
+                    .corners(corners),
+            )
             .child(self.calendar_ink.region(View::Month, Strip::Cell, date))
             .child({
                 // Fills the day beneath its number and entries.
@@ -140,54 +169,36 @@ impl CastleApp {
                     .role(gpui::Role::Button)
                     .aria_label(format!("New event on {}", date.format("%A, %B %-d, %Y")))
                     .tab_index(0)
-                    .hover(|style| style.bg(rgb(PANEL)))
-                    .focus(|style| style.bg(rgb(HOVER)));
+                    .rounded(CORNER)
+                    .focus_visible(|style| style.shadow(focus_ring()))
+                    .child(pointed("month-cell", corners));
                 self.selects_spot(area, Spot::Day(date), cx)
             })
-            .child(
+            .child(self.month_number(date, outside, sheet, cx))
+            .children(day.items.into_iter().take(shown).map(|item| {
                 div()
-                    .h(px(NUMBER_HEIGHT))
-                    .px(px(6.))
-                    .flex()
-                    .items_center()
-                    .child(
-                        self.covers_spots(div()).child(
-                            Button::new(SharedString::from(format!("month-day-{date}")))
-                                .debug_selector(move || format!("month-day-{date}"))
-                                .ghost()
-                                .size(px(24.))
-                                .p_0()
-                                .rounded_full()
-                                .accessibility_label(date.format("%A, %B %-d, %Y").to_string())
-                                .child(day_number(date, date == today, color).size(px(24.)))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.open_calendar_day(date, cx);
-                                })),
-                        ),
-                    ),
-            )
-            .children(
-                day.items
-                    .into_iter()
-                    .take(shown)
-                    .map(|item| self.month_entry(item, date, entry_color, cx)),
-            )
+                    .px(px(GAP))
+                    .child(self.month_note(item, date, ENTRY_HEIGHT, sheet, cx))
+            }))
             .when(shown < total, |cell| {
+                let rest = total - shown;
                 cell.child(
-                    div().px(px(4.)).flex().child(
+                    div().px(px(GAP)).flex().child(
                         self.covers_spots(div()).child(
-                            Button::new(SharedString::from(format!("month-more-{date}")))
+                            stone_button(SharedString::from(format!("month-more-{date}")), cx)
                                 .debug_selector(move || format!("month-more-{date}"))
-                                .ghost()
-                                .xsmall()
-                                .h(px(ENTRY_HEIGHT - 2.))
-                                .px(px(6.))
-                                .text_color(rgb(MUTED))
-                                .label(format!("+{} more", total - shown))
+                                .h(px(ENTRY_HEIGHT - GAP))
+                                .px(px(7.))
                                 .accessibility_label(format!(
                                     "Show all {total} entries on {}",
                                     date.format("%A, %B %-d")
                                 ))
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .text_color(rgb(MUTED))
+                                        .child(format!("{rest} more")),
+                                )
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.open_calendar_day(date, cx);
                                 })),
@@ -197,48 +208,64 @@ impl CastleApp {
             })
     }
 
-    fn month_entry(
+    /// A day's number, which opens the day. The first of a month names it.
+    fn month_number(
         &self,
-        item: Item<'_>,
-        day: NaiveDate,
-        color: u32,
+        date: NaiveDate,
+        outside: bool,
+        sheet: Sheet,
         cx: &mut Context<Self>,
     ) -> Div {
-        let selected = self.touch_selected(&item);
-        let entry = self
-            .calendar_entry(item, day, cx)
-            .h(px(ENTRY_HEIGHT - 2.))
-            .px(px(6.))
+        let today = sheet.now.date();
+        let place = self.waiting_day(date, sheet);
+        let on_white = place.as_ref().is_some_and(|place| self.brick.is_on(place));
+        let color = match () {
+            () if on_white => INK,
+            () if date == today => TEXT,
+            () if outside => OUTSIDE_MONTH,
+            () if date < today => MUTED,
+            () => QUIET,
+        };
+        let name = match date.day() {
+            1 => date.format("%-d %b").to_string(),
+            day => day.to_string(),
+        };
+        div()
+            .relative()
+            .h(px(NUMBER_HEIGHT))
+            .px(px(5.))
             .flex()
             .items_center()
-            .gap(px(6.))
-            .text_xs()
-            .text_color(rgb(color))
-            .when(
-                item.kind == ItemKind::Draft || self.shows_event(&item),
-                |entry| entry.bg(rgb(ACTIVE)),
+            .child(
+                self.covers_spots(div())
+                    .relative()
+                    .children(place.map(|place| self.brick.spot(place, CORNER)))
+                    .child(
+                        stone_button(SharedString::from(format!("month-day-{date}")), cx)
+                            .debug_selector(move || format!("month-day-{date}"))
+                            .h(px(22.))
+                            .min_w(px(22.))
+                            .px(px(5.))
+                            .accessibility_label(date.format("%A, %B %-d, %Y").to_string())
+                            .child(
+                                div()
+                                    .figures()
+                                    .text_size(px(UI_SIZE))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(color))
+                                    .child(name),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_calendar_day(date, cx);
+                            })),
+                    ),
             )
-            .when(selected, |entry| entry.px(px(20.)).text_color(rgb(TEXT)))
-            .when(!selected, |entry| {
-                entry.child(
-                    div()
-                        .flex_none()
-                        .size(px(6.))
-                        .rounded_full()
-                        .bg(rgb(item.marker())),
-                )
-            })
-            .child(div().min_w_0().truncate().child(item.heading()));
-        div()
-            .h(px(ENTRY_HEIGHT))
-            .px(px(4.))
-            .child(self.calendar_entry_menu(entry, item, day, cx))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::entries_shown;
+    use super::*;
 
     #[test]
     fn a_full_day_gives_its_last_line_to_the_rest() {
@@ -246,5 +273,11 @@ mod tests {
         assert_eq!(entries_shown(3, 3), 3);
         assert_eq!(entries_shown(4, 3), 2);
         assert_eq!(entries_shown(9, 2), 1);
+    }
+
+    #[test]
+    fn weeks_and_the_gaps_between_them_fill_the_page() {
+        assert_eq!(week_height(712., 5), 140.);
+        assert_eq!(week_height(120., 5), MIN_WEEK_HEIGHT);
     }
 }

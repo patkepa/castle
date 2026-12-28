@@ -8,7 +8,9 @@ use gpui::{
     prelude::*, px, size,
 };
 
-use super::{CODE_SIZE, FILE_INSET, LINE_HEIGHT, Line, SIGN_WIDTH, gutter, language, row, scan};
+use super::{
+    CODE_SIZE, FILE_GAP, FILE_INSET, LINE_HEIGHT, Line, SIGN_WIDTH, gutter, language, row, scan,
+};
 
 pub(super) struct Rows {
     id: ElementId,
@@ -115,7 +117,7 @@ impl Patch {
                 Line::File(path) => {
                     measure(path, px(13.), width - padding * 2.)
                         + FILE_INSET * 2.
-                        + if top == px(0.) { px(1.) } else { px(2.) }
+                        + if top == px(0.) { px(0.) } else { FILE_GAP }
                 }
                 Line::Gap => line_height,
                 Line::Code(_, _, text)

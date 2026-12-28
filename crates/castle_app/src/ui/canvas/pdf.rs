@@ -4,7 +4,7 @@ mod pages;
 #[cfg(target_vendor = "apple")]
 mod render;
 
-use super::{CanvasText, CastleApp, OpenCanvas, view::control};
+use super::{CanvasText, CastleApp, OpenCanvas, frame::CARD_BORDER, view::control};
 use crate::{theme::*, ui::icons::icon};
 use castle_runtime::{AppSnapshot, CanvasNode, CanvasNodeKind};
 use gpui::{
@@ -50,11 +50,14 @@ impl Reading {
     fn new(board: &OpenCanvas, node: &CanvasNode, file: &str, total: f64) -> Self {
         let rect = board.rect_for(node);
         let zoom = board.viewport.zoom;
-        let width = (rect.width as f64 - 2.).max(1.);
-        let height = (rect.height as f64 - 2. - HEADER).max(1.);
+        let width = (rect.width as f64 - 2. * CARD_BORDER).max(1.);
+        let height = (rect.height as f64 - 2. * CARD_BORDER - HEADER).max(1.);
         let origin = board.scroll.bounds().origin
             + board.viewport.position(rect.x, rect.y)
-            + point(px(zoom as f32), px(((1. + HEADER) * zoom) as f32));
+            + point(
+                px((CARD_BORDER * zoom) as f32),
+                px(((CARD_BORDER + HEADER) * zoom) as f32),
+            );
         let bounds = Bounds::new(
             origin,
             size(px((width * zoom) as f32), px((height * zoom) as f32)),
@@ -263,7 +266,7 @@ pub(super) fn card(
                             .object_fit(ObjectFit::Fill),
                     ),
                     None => paper
-                        .text_color(rgb(PANEL))
+                        .text_color(rgb(MUTED))
                         .child(CanvasText::new("Page unavailable", zoom)),
                 },
                 None => paper.bg(rgb(0xe4e4e4)),
@@ -279,8 +282,8 @@ pub(super) fn card(
                         .styles(|s| {
                             s.track(|s| s.bg(rgba(0x0000000c).into()))
                                 .thumb(|s| s.bg(rgba(0x25252588)))
-                                .thumb_hover(|s| s.bg(rgb(ACCENT)))
-                                .thumb_active(|s| s.bg(rgb(ACCENT_HOVER)))
+                                .thumb_hover(|s| s.bg(rgba(0x000000aa)))
+                                .thumb_active(|s| s.bg(rgba(0x000000cc)))
                         }),
                 )
             },
@@ -330,7 +333,7 @@ fn header(
             div()
                 .flex_none()
                 .text_color(rgb(MUTED))
-                .child(CanvasText::new(format!("{number} / {count}"), zoom)),
+                .child(CanvasText::new(format!("{number} of {count}"), zoom)),
         );
     if count > 1 && interactive && reading.limit > 0. {
         for (id, label, glyph, target) in [

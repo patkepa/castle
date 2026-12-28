@@ -1,7 +1,4 @@
-use crate::{
-    theme::ACCENT_HOVER,
-    ui::map::{Coordinate, Marker, Precision},
-};
+use crate::ui::map::{Coordinate, Marker, Precision};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -56,7 +53,6 @@ pub(super) fn markers(data: &Value) -> Vec<Marker> {
                 id: pin["id"].as_str()?.to_owned(),
                 coordinate: coordinate(pin)?,
                 precision: Precision::Address,
-                color: ACCENT_HOVER,
                 count: 1,
             })
         })

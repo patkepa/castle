@@ -4,7 +4,7 @@ use gpui::{Context, Div, Entity, Focusable, Window, div, prelude::*, rgb};
 
 use gpui_kit::component::input::InputState;
 
-use super::{CastleApp, controls::button, note_editor::session::Leave};
+use super::{CastleApp, note_editor::session::Leave};
 use crate::{route::Route, theme::*};
 
 #[derive(Clone, Copy)]
@@ -138,17 +138,10 @@ impl CastleApp {
     pub(super) fn render_note_placement(
         &self,
         form: &NotePlacement,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .px_4()
-            .py_3()
-            .bg(rgb(NAV))
-            .border_b_1()
-            .border_color(rgb(LINE))
+        self.library_entry_panel()
             .child(div().text_sm().child(form.kind.field_label()))
             .when(form.busy, |panel| {
                 panel.child(div().text_sm().child("Saving…"))
@@ -161,31 +154,41 @@ impl CastleApp {
                         .items_center()
                         .gap_2()
                         .when(ready, |row| {
-                            row.child(
-                                self.library_entry_input(&form.input, form.kind.field_label()),
-                            )
+                            row.child(self.library_entry_input(
+                                &form.input,
+                                form.kind.field_label(),
+                                window,
+                                cx,
+                            ))
                         })
                         .when(!ready && form.error.is_none(), |row| {
                             row.child(div().text_sm().child("Reading source…"))
                         })
                         .child(
-                            button("cancel-note-placement", "Cancel").on_click(cx.listener(
-                                |this, _, window, cx| {
+                            self.library_entry_action("cancel-note-placement", "Cancel", false, cx)
+                                .on_click(cx.listener(|this, _, window, cx| {
                                     this.close_note_placement(window, cx);
-                                },
-                            )),
+                                })),
                         )
                         .when(ready, |row| {
-                            row.child(button("submit-note-placement", form.kind.label()).on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.submit_note_placement(window, cx);
-                                }),
-                            ))
+                            row.child(
+                                self.library_entry_action(
+                                    "submit-note-placement",
+                                    form.kind.label(),
+                                    true,
+                                    cx,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.submit_note_placement(window, cx);
+                                    },
+                                )),
+                            )
                         }),
                 )
             })
             .when_some(form.error.as_ref(), |panel, error| {
-                panel.child(div().text_color(rgb(MUTED)).text_sm().child(error.clone()))
+                panel.child(div().text_color(rgb(DANGER)).text_sm().child(error.clone()))
             })
     }
 

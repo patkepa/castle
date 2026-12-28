@@ -9,12 +9,17 @@ use std::collections::HashSet;
 use super::{transcript::highlight_code, view::caption};
 use crate::theme::*;
 
-pub(super) const ADDED: u32 = 0x8dd4a4;
-pub(super) const REMOVED: u32 = 0xf39898;
-const CODE_SIZE: Pixels = px(12.);
-const LINE_HEIGHT: Pixels = px(19.);
+/// New lines are lit and old ones have gone dark.
+pub(super) const ADDED: u32 = 0xf0f0f0;
+pub(super) const REMOVED: u32 = STILL;
+const ADDED_GROUND: u32 = 0x242424;
+const NUMBER: u32 = 0x575757;
+const CODE_SIZE: Pixels = px(11.5);
+pub(super) const LINE_HEIGHT: Pixels = px(21.);
 const SIGN_WIDTH: Pixels = px(24.);
-const FILE_INSET: Pixels = px(6.);
+const FILE_INSET: Pixels = px(7.);
+/// The room above another file.
+const FILE_GAP: Pixels = px(10.);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Change {
@@ -184,8 +189,8 @@ fn line_number(number: Option<usize>, width: Pixels) -> Div {
         .flex_none()
         .w(width)
         .text_right()
-        .text_color(rgb(MUTED))
-        .opacity(0.7)
+        .text_size(px(11.))
+        .text_color(rgb(NUMBER))
         .children(number.map(|number| number.to_string()))
 }
 
@@ -206,8 +211,8 @@ pub(super) fn source_line(
         .min_w_full()
         .h(LINE_HEIGHT)
         .whitespace_nowrap()
-        .text_color(rgb(TEXT_SECONDARY))
-        .when(marked, |line| line.bg(rgb(ACTIVE)))
+        .text_color(rgb(QUIET))
+        .when(marked, |line| line.bg(rgb(ADDED_GROUND)))
         .child(line_number(Some(number), gutter(count)))
         .child(
             div()
@@ -223,9 +228,7 @@ pub(in crate::ui) fn view(id: impl Into<ElementId>, patch: &str, named: bool) ->
         .text_size(CODE_SIZE)
         .line_height(LINE_HEIGHT)
         .font_family(CODE_FONT)
-        .rounded_md()
-        .border_1()
-        .border_color(rgb(LINE))
+        .rounded(px(4.))
         .bg(rgb(PANEL))
         .overflow_hidden()
         .child(rows::Rows::new(id.into(), patch, named))
@@ -235,43 +238,31 @@ fn row(line: &Line<SharedString>, extension: &str, gutter: Option<Pixels>, first
     match line {
         Line::File(path) => caption(path.to_owned())
             .px_3()
-            .py(FILE_INSET)
-            .bg(rgb(RAISED))
-            .when(!first, |row| row.border_t_1())
-            .border_b_1()
-            .border_color(rgb(LINE)),
-        Line::Gap => div()
-            .px_3()
-            .bg(rgb(RAISED))
-            .text_color(rgb(MUTED))
-            .child("⋯"),
+            .pt(FILE_INSET + if first { px(0.) } else { FILE_GAP })
+            .pb(FILE_INSET)
+            .font_family(UI_FONT)
+            .text_color(rgb(QUIET)),
+        Line::Gap => div().px_3().text_color(rgb(NUMBER)).child("⋯"),
         Line::Code(change, number, text) => {
-            let (sign, ink, background) = match change {
-                Change::Added => ("+", ADDED, 0x10251b),
-                Change::Removed => ("−", REMOVED, 0x32191a),
-                Change::None => (" ", MUTED, PANEL),
+            let (sign, ink, ground) = match change {
+                Change::Added => ("+", ADDED, Some(ADDED_GROUND)),
+                Change::Removed => ("−", REMOVED, None),
+                Change::None => (" ", QUIET, None),
+            };
+            // What is gone needs no colors.
+            let code = if *change == Change::Removed {
+                StyledText::new(text.clone())
+            } else {
+                highlighted(text, extension)
             };
             div()
                 .flex()
                 .min_h(LINE_HEIGHT)
-                .bg(rgb(background))
-                .text_color(rgb(TEXT_SECONDARY))
+                .when_some(ground, |row, ground| row.bg(rgb(ground)))
+                .text_color(rgb(ink))
                 .children(gutter.map(|width| line_number(*number, width)))
-                .child(
-                    div()
-                        .flex_none()
-                        .w(SIGN_WIDTH)
-                        .text_center()
-                        .text_color(rgb(ink))
-                        .child(sign),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .pr_3()
-                        .child(highlighted(text, extension)),
-                )
+                .child(div().flex_none().w(SIGN_WIDTH).text_center().child(sign))
+                .child(div().flex_1().min_w_0().pr_3().child(code))
         }
     }
 }

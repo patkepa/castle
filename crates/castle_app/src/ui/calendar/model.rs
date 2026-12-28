@@ -4,11 +4,8 @@ use std::collections::HashSet;
 use castle_runtime::{CalendarEvent, CalendarEventRecurrence, Task};
 use chrono::{Datelike, Days, Months, NaiveDate, NaiveDateTime, Timelike};
 
-use crate::theme::ACCENT;
-
 pub(super) const SLOT_MINUTES: u32 = 15;
 pub(super) const DAY_END: u32 = 24 * 60;
-const SCHEDULED_TASK: u32 = 0x6faa87;
 /// Stands in for the note of an event that has not been saved.
 pub(super) const DRAFT_ID: &str = "new-event";
 
@@ -59,14 +56,14 @@ impl View {
                 let end = start.checked_add_days(Days::new(6)).unwrap_or(date);
                 if start.year() != end.year() {
                     format!(
-                        "{} – {}",
+                        "{} to {}",
                         start.format("%-d %B %Y"),
                         end.format("%-d %B %Y")
                     )
                 } else if start.month() != end.month() {
-                    format!("{} – {}", start.format("%-d %B"), end.format("%-d %B %Y"))
+                    format!("{} to {}", start.format("%-d %B"), end.format("%-d %B %Y"))
                 } else {
-                    format!("{}–{}", start.day(), end.format("%-d %B %Y"))
+                    format!("{} to {}", start.day(), end.format("%-d %B %Y"))
                 }
             }
         }
@@ -115,6 +112,8 @@ pub(super) struct Item<'a> {
     pub(super) note_id: &'a str,
     pub(super) title: &'a str,
     pub(super) kind: ItemKind,
+    /// What it stands for, unless it is an event.
+    pub(super) task: Option<&'a Task>,
     pub(super) start: u32,
     pub(super) end: u32,
     // Midnight cuts through a multi-day event without creating a draggable edge.
@@ -150,12 +149,10 @@ impl<'a> Item<'a> {
         }
     }
 
-    pub(super) fn marker(&self) -> u32 {
-        if matches!(self.kind, ItemKind::Event | ItemKind::Draft) {
-            ACCENT
-        } else {
-            SCHEDULED_TASK
-        }
+    /// Whether it has come to its end.
+    pub(super) fn over(&self, day: NaiveDate, now: NaiveDateTime) -> bool {
+        let minute = now.hour() * 60 + now.minute();
+        day < now.date() || (day == now.date() && !self.all_day() && self.end <= minute)
     }
 
     pub(super) fn label(&self, day: NaiveDate) -> String {
@@ -277,6 +274,7 @@ fn visit_event<'a>(
                     note_id: &event.note_id,
                     title: &event.title,
                     kind,
+                    task: None,
                     start,
                     end: end.max(start + SLOT_MINUTES).min(DAY_END),
                     starts_here: day == start_date,
@@ -334,6 +332,7 @@ fn task_item(task: &Task, kind: ItemKind, start: u32, end: u32) -> Item<'_> {
         note_id: &task.note_id,
         title: &task.title,
         kind,
+        task: Some(task),
         start,
         end,
         starts_here: true,
@@ -573,6 +572,7 @@ mod tests {
             note_id: "",
             title: "",
             kind: ItemKind::Event,
+            task: None,
             start,
             end,
             starts_here: true,

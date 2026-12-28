@@ -1,37 +1,35 @@
+mod actions;
 mod canvas_tab;
 mod dock;
 mod documents;
 mod more_menu;
 mod navigation;
-mod orb;
 mod search;
 mod settings;
 mod stack;
 mod tab_bar;
 mod top_bar;
-pub(in crate::ui) use dock::{Dock, dock};
+use dock::{Dock, dock};
 pub(super) use more_menu::load_phone_navigation;
 pub(super) use navigation::{PhoneNavigation, PhoneTab};
 pub(super) use search::PhoneSearch;
-pub(in crate::ui) use top_bar::{TOP_BAR_HEIGHT, TopBar, icon_action, text_action};
+pub(in crate::ui) use top_bar::{TopBar, icon_action, text_action};
 
 use navigation::POP_FROM;
 use std::time::Duration;
 
 use super::{
     CastleApp,
+    brick::GAP,
     calendar::CalendarState,
     route_history::{Destination, Navigation},
 };
 use crate::{route::Route, theme::*};
 use gpui::{
-    AnimationExt, Context, Div, Pixels, SpringAnimation, SpringConfig, Window, div, prelude::*, px,
+    AnimationExt, Context, Div, SpringAnimation, SpringConfig, Window, div, prelude::*, px,
     relative, rgb,
 };
 
-/// How far scrolling content must reach past the tab bar floating over it,
-/// so its last row can scroll clear of the bar.
-pub(in crate::ui) const TAB_BAR_CLEARANCE: f32 = 96.;
 /// Slides a pushed or revealed screen into place without overshooting,
 /// like `UINavigationController`.
 const SCREEN_SLIDE: SpringConfig = SpringConfig::new(300.0, 34.6, 1.0);
@@ -43,23 +41,15 @@ const BENEATH_SHADE: f32 = 0.12;
 /// beneath is drawn only for this long.
 const SLIDE_DURATION: Duration = Duration::from_millis(600);
 
-/// The bottom padding that keeps a phone scroll view's last row clear of the
-/// tab bar floating over it; zero in landscape, where the bar stands at the
-/// side.
-pub(in crate::ui) fn tab_bar_clearance() -> Pixels {
-    px(if dock().is_side() {
-        0.
-    } else {
-        TAB_BAR_CLEARANCE
-    })
-}
-
 impl CastleApp {
     pub(super) fn select_phone_tab(&mut self, tab: PhoneTab, cx: &mut Context<Self>) {
         let Some(phone) = self.phone.as_mut() else {
             return;
         };
         let old = phone.active;
+        if old != tab {
+            phone.search_path = None;
+        }
         self.route = phone.select(tab);
         self.library_context = None;
         self.search_palette = None;
@@ -143,15 +133,42 @@ impl CastleApp {
         let keyboard = insets.ime.bottom > insets.safe_area.bottom;
         let dock = dock();
         dock::hold_still_when_turning();
-        // Turns the bar's and the orb's icons upright after the phone turns.
-        let turn = dock::icon_turn(dock, window);
-        let depth = self.phone_depth(tab);
+        // Turns the tab icons upright after the phone turns.
+        let turn = if cx.reduce_motion() {
+            0.
+        } else {
+            dock::icon_turn(dock, window)
+        };
+        let depth = self.screen_depth(tab);
         let (serial, from) = phone.screen.borrow_mut().advance((tab, depth));
         let screen = |layer: usize, window: &mut Window, cx: &mut Context<Self>| {
             let beneath = layer < depth;
             let content = match tab {
+                _ if beneath && self.returning_to_results() => self
+                    .render_phone_search(library, window, cx)
+                    .into_any_element(),
+                PhoneTab::Search if beneath => match self.phone_search_origin() {
+                    Some(PhoneTab::Todo) => self
+                        .render_phone_todo(library, false, window, cx)
+                        .into_any_element(),
+                    Some(PhoneTab::People) => self
+                        .render_phone_people(library, false, cx)
+                        .into_any_element(),
+                    Some(PhoneTab::Calendar) => self
+                        .render_phone_calendar(library, false, window, cx)
+                        .into_any_element(),
+                    _ => self
+                        .render_library(
+                            library,
+                            &phone.history(PhoneTab::Documents).current().route,
+                            &self.library_scroll,
+                            window,
+                            cx,
+                        )
+                        .into_any_element(),
+                },
                 PhoneTab::Todo => self
-                    .render_phone_todo(library, beneath, cx)
+                    .render_phone_todo(library, beneath, window, cx)
                     .into_any_element(),
                 PhoneTab::Calendar => self
                     .render_phone_calendar(library, beneath, window, cx)
@@ -162,7 +179,9 @@ impl CastleApp {
                 PhoneTab::Documents => self
                     .render_phone_documents(library, heading, window, cx)
                     .into_any_element(),
-                PhoneTab::Agents => self.render_remote_agents(beneath, cx).into_any_element(),
+                PhoneTab::Agents => self
+                    .render_remote_agents(beneath, window, cx)
+                    .into_any_element(),
                 PhoneTab::People => self
                     .render_phone_people(library, beneath, cx)
                     .into_any_element(),
@@ -174,10 +193,8 @@ impl CastleApp {
                     .into_any_element(),
                 PhoneTab::Settings => self.render_phone_settings(library, cx).into_any_element(),
             };
-            // Content runs to the bottom of the screen, under the floating
-            // tab bar. Screens that do not scroll stop above it instead. The
-            // screen beneath must not occlude: the stage hears the back
-            // swipe only while the finger is over its own hitbox.
+            // The previous screen can be visible during an edge swipe but
+            // cannot take the white, even when it contains the same item.
             div()
                 .id(("phone-layer", layer))
                 .absolute()
@@ -187,20 +204,12 @@ impl CastleApp {
                 .flex()
                 .flex_col()
                 .bg(rgb(CANVAS))
-                .when(
-                    !keyboard
-                        && !dock.is_side()
-                        && !(if beneath {
-                            self.phone_scrolls_under_tabs_beneath(tab)
-                        } else {
-                            self.phone_scrolls_under_tabs(tab)
-                        }),
-                    |screen| screen.pb(px(TAB_BAR_CLEARANCE)),
-                )
+                .when(beneath, |page| page.child(self.brick.passive_layer(true)))
                 .child(content)
+                .when(beneath, |page| page.child(self.brick.passive_layer(false)))
         };
         // The screen beneath shifts aside and darkens as the top one covers
-        // it, and comes back as the top one leaves, like UIKit's.
+        // it, and comes back as the top one leaves.
         let shade = |screen: gpui::Stateful<Div>, offset: f32| {
             screen.left(relative(offset)).child(
                 div()
@@ -221,7 +230,6 @@ impl CastleApp {
                 ),
                 screen(depth, window, cx)
                     .left(relative(progress))
-                    .shadow_lg()
                     .into_any_element(),
             ),
             (None, Some((pop, below))) => {
@@ -233,7 +241,6 @@ impl CastleApp {
                     ),
                     screen(depth, window, cx)
                         .left(relative(progress))
-                        .shadow_lg()
                         .into_any_element(),
                 )
             }
@@ -268,27 +275,27 @@ impl CastleApp {
                             screen
                                 .left(relative(offset))
                                 // A screen revealed without the one that
-                                // covered it brightens as it settles; a
-                                // pushed one casts a shadow over the one
-                                // beneath.
+                                // covered it brightens as it settles.
                                 .when(offset < 0., |screen| screen.opacity(1. + offset))
-                                .when(offset > 0., |screen| screen.shadow_lg())
                         },
                     )
                     .into_any_element();
                 (beneath, top)
             }
         };
-        // In landscape the bar's column keeps its strip of the screen's width
-        // clear, and the screen keeps its full height.
-        let gutter = |edge: Dock| px(if dock == edge { dock::GUTTER } else { 0. });
+        let quick_task = (tab == PhoneTab::Todo)
+            .then(|| self.render_phone_quick_task(library, window, cx))
+            .flatten();
+        let show_dock = !keyboard && quick_task.is_none();
+        let stable = phone.back_progress.is_none() && phone.popping.is_none();
+        let toast = (tab == PhoneTab::Todo && stable)
+            .then(|| self.render_phone_task_toast(window, cx))
+            .flatten();
         let stage = div()
             .id("phone-stage")
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .left(gutter(Dock::Left))
-            .right(gutter(Dock::Right))
+            .relative()
+            .flex_1()
+            .min_h_0()
             .overflow_hidden()
             .bg(rgb(BACKDROP))
             .children(beneath)
@@ -296,36 +303,48 @@ impl CastleApp {
             .when(depth > 0 && phone.popping.is_none(), |stage| {
                 stage.on_back_gesture(cx.listener(Self::phone_back_gesture))
             });
-        // Sit low, inside the home indicator's safe area, like iOS 26.
-        let bottom = (insets.safe_area.bottom - px(12.)).max(px(10.));
-        // Hidden while a swipe or a pop moves the screen it belongs to.
-        let orb = self
-            .phone_orb(tab, cx)
-            .filter(|_| phone.back_progress.is_none() && phone.popping.is_none())
-            .map(|orb| orb.turned(turn));
-        // Rises with the keyboard over the list, hiding the bar beneath it.
-        let quick_task = (tab == PhoneTab::Todo)
-            .then(|| self.render_phone_quick_task(library, window, cx))
-            .flatten();
-        let toast = (tab == PhoneTab::Todo)
-            .then(|| self.render_phone_task_toast(window, cx))
-            .flatten()
-            .filter(|_| phone.back_progress.is_none() && phone.popping.is_none());
-        div()
+        let side = |edge| {
+            px(if show_dock && dock == edge {
+                dock::GUTTER
+            } else {
+                GAP
+            })
+        };
+        let bottom = px(GAP);
+        let page = div()
             .relative()
             .size_full()
-            .child(stage)
-            .when(!keyboard && quick_task.is_none(), |page| {
-                // Beneath the "More" menu, whose backdrop dims it.
-                page.when_some(toast, |page, toast| {
-                    page.child(orb::place_beside(toast, dock, bottom))
-                })
-                .when_some(orb, |page, orb| page.child(orb::place(orb, dock, bottom)))
-                .when_some(phone.more, |page, menu| {
+            // The tabs offer their position first so a page selection wins.
+            .when(show_dock, |page| {
+                page.child(self.render_phone_tab_bar(phone, dock, turn, bottom, window, cx))
+            })
+            .child(
+                div()
+                    .absolute()
+                    .top(px(GAP))
+                    .left(side(Dock::Left))
+                    .right(side(Dock::Right))
+                    .bottom(if show_dock && !dock.is_side() {
+                        px(tab_bar::TAB_BAR_HEIGHT + GAP * 2.)
+                    } else {
+                        bottom
+                    })
+                    .flex()
+                    .flex_col()
+                    .gap(px(GAP))
+                    .child(stage)
+                    .when_some(toast, |page, toast| {
+                        page.child(div().id("phone-toast").flex_none().child(toast))
+                    })
+                    .when(show_dock && !dock.is_side(), |page| {
+                        page.children(self.phone_actions(tab, false, cx))
+                    }),
+            )
+            .when(show_dock, |page| {
+                page.when_some(phone.more, |page, menu| {
                     page.child(self.render_phone_more_menu(phone, menu, dock, bottom, cx))
                 })
-                .child(self.render_phone_tab_bar(phone, dock, turn, bottom, cx))
-            })
-            .children(quick_task)
+            });
+        page.children(quick_task)
     }
 }

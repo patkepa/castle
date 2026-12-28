@@ -3,10 +3,11 @@
 
 use std::{cell::Cell, rc::Rc};
 
-use gpui::{Anchor, AvailableSpace, Bounds, PathBuilder, Role, Window, canvas};
+use gpui::{Anchor, AvailableSpace, Bounds, Role, canvas};
 use gpui_kit::base::{Placement, Positioner};
 
 use super::*;
+use crate::ui::panel::afloat;
 
 pub(super) struct EventAnchor {
     pub(super) day: NaiveDate,
@@ -89,74 +90,27 @@ fn positioned_panel(
     label: &'static str,
 ) -> Positioner {
     let space = bounds.inset(px(10.));
-    let width = space.size.width.min(px(356.));
-    let height = space.size.height.min(px(568.));
+    let width = space.size.width.min(px(form::FORM_WIDTH));
+    let height = space.size.height.min(px(540.));
     // Keep the last anchor while the date or time is partially typed.
     // A link or toolbar action may have no visible entry to point at.
     let entry = target.filter(|rect| rect.intersects(&space));
     let position = match entry {
         Some(rect) => Positioner::side(rect)
             .placement(Placement::Right)
-            .offset(px(14.)),
+            .offset(px(GAP * 3.)),
         None => Positioner::corner(
             Anchor::TopCenter,
             space.center() - point(px(0.), height / 2.),
         ),
     };
-    let surface = div()
+    let surface = afloat(div())
         .id("calendar-event-popover")
         .debug_selector(|| "calendar-event-popover".into())
         .role(Role::Dialog)
         .aria_label(label)
         .tab_group()
         .w(width)
-        .h(height)
-        .rounded_xl()
-        .shadow_lg()
-        .child(
-            panel
-                .size_full()
-                .border_1()
-                .border_color(rgb(LINE))
-                .rounded_xl()
-                .overflow_hidden()
-                .bg(rgb(RAISED)),
-        )
-        .when_some(entry, |surface, rect| {
-            surface.child(
-                canvas(
-                    |_, _, _| {},
-                    move |bounds, _, window, _| paint_arrow(bounds, rect, window),
-                )
-                .absolute()
-                .inset_0(),
-            )
-        });
+        .child(panel.w_full().max_h(height));
     position.boundary(space).occlude().child(surface)
-}
-
-fn paint_arrow(panel: Bounds<Pixels>, entry: Bounds<Pixels>, window: &mut Window) {
-    let (x, direction) = if panel.left() >= entry.right() + px(10.) {
-        (panel.left() + px(1.), -1.)
-    } else if panel.right() <= entry.left() - px(10.) {
-        (panel.right() - px(1.), 1.)
-    } else {
-        return;
-    };
-    let inset = px(24.).min(panel.size.height / 2.);
-    let y = entry
-        .center()
-        .y
-        .clamp(panel.top() + inset, panel.bottom() - inset);
-    for (mut path, color) in [
-        (PathBuilder::fill(), RAISED),
-        (PathBuilder::stroke(px(1.)), LINE),
-    ] {
-        path.move_to(point(x, y - px(10.)));
-        path.line_to(point(x + px(11. * direction), y));
-        path.line_to(point(x, y + px(10.)));
-        if let Ok(path) = path.build() {
-            window.paint_path(path, rgb(color));
-        }
-    }
 }

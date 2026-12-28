@@ -23,17 +23,16 @@ const DOUBLE_TAP_INTERVAL: Duration = Duration::from_millis(300);
 const DOUBLE_TAP_SLOP: f32 = 40.;
 const DOUBLE_TAP_ZOOM: f32 = 2.;
 
-/// A node's center within the graph, and how close a touch must land to it.
+/// Where a node is within the graph.
 pub(super) struct NodeTarget {
     #[cfg(all(target_os = "ios", not(test)))]
     pub(super) id: SharedString,
-    pub(super) center: Point<Pixels>,
-    pub(super) reach: Pixels,
+    pub(super) bounds: Bounds<Pixels>,
 }
 
 impl NodeTarget {
     fn contains(&self, position: Point<Pixels>) -> bool {
-        distance(position, self.center) <= f32::from(self.reach) + NODE_REACH
+        self.bounds.dilate(px(NODE_REACH)).contains(&position)
     }
 }
 
@@ -199,8 +198,10 @@ impl CastleApp {
                                                 start,
                                                 target: DragTarget::Node {
                                                     id: node.id.to_string(),
-                                                    x: f32::from(node.center.x) / people.zoom,
-                                                    y: f32::from(node.center.y) / people.zoom,
+                                                    x: f32::from(node.bounds.center().x)
+                                                        / people.zoom,
+                                                    y: f32::from(node.bounds.center().y)
+                                                        / people.zoom,
                                                 },
                                             });
                                     }

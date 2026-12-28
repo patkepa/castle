@@ -22,7 +22,7 @@ use crate::{
 const SHOWN: Duration = Duration::from_secs(4);
 /// Long enough to read the message and reach for Undo.
 const SHOWN_WITH_UNDO: Duration = Duration::from_secs(6);
-const SURFACE: u32 = 0x2c2c2e;
+
 /// Rises into place quickly, without overshooting.
 const RISE: SpringConfig = SpringConfig::new(500.0, 44.7, 1.0);
 
@@ -147,11 +147,8 @@ impl CastleApp {
             .flex()
             .items_center()
             .gap_2()
-            .rounded(px(18.))
-            .bg(rgb(SURFACE))
-            .border_1()
-            .border_color(rgb(LINE))
-            .shadow_lg()
+            .relative()
+            .child(self.brick.stone(None).base(24.))
             .child(
                 div()
                     .min_w_0()
@@ -168,12 +165,15 @@ impl CastleApp {
                         .label("Undo")
                         .h(px(44.))
                         .px_3()
-                        .rounded_full()
+                        .rounded(crate::ui::brick::CORNER)
                         .text_color(rgb(ACCENT_HOVER))
                         .on_click(cx.listener(|this, _, _, cx| this.undo_task_toast(cx))),
                 )
             })
             .when(!undo, |card| card.pr_4());
+        if cx.reduce_motion() {
+            return Some(card.into_any_element());
+        }
         Some(
             card.with_spring(
                 ("phone-task-toast", serial as usize),

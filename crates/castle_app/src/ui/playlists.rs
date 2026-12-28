@@ -15,12 +15,13 @@ use castle_runtime::{
 };
 use gpui::{AnyElement, Context, Div, FontWeight, SharedString, Window, div, prelude::*, px, rgb};
 
-use gpui_kit::{base::Button as BaseButton, component::button::Button};
+use gpui_kit::base::Button as BaseButton;
 
 use super::{
     CastleApp,
     actions::OpenSelected,
-    controls::{outlined_button, switch},
+    brick::{self, Place},
+    controls::switch,
     markdown,
     media::{PlayableVideo, VideoKind, find_playable_videos},
     playback::{
@@ -244,26 +245,28 @@ impl CastleApp {
             && library.folders_in_directory(section, directory).is_empty();
         let default_entry = all[self.active_playlist_index(&folder, all)].id.clone();
         let toggle_folder = folder.clone();
-        let controls = playlist_button(
-            "toggle-playlist-view",
-            if queue_open {
-                "Browse notes"
-            } else {
-                "Playlist"
-            },
-            queue_open,
-        )
-        .aria_expanded(queue_open)
-        .on_click(cx.listener(move |this, _, _, cx| {
-            if this.playlists.enabled.remove(&toggle_folder) {
-                this.stop_other_playlist_playback(&toggle_folder, None, cx);
-                this.clear_playlist_poster_queue();
-                *this.playlists.queue.get_mut() = queue::QueueView::default();
-            } else {
-                this.set_playlist_entry(&toggle_folder, &default_entry, cx);
-            }
-            cx.notify();
-        }));
+        let controls = self
+            .page_button(
+                "toggle-playlist-view",
+                if queue_open {
+                    "Browse notes"
+                } else {
+                    "Playlist"
+                },
+                queue_open,
+                cx,
+            )
+            .aria_expanded(queue_open)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if this.playlists.enabled.remove(&toggle_folder) {
+                    this.stop_other_playlist_playback(&toggle_folder, None, cx);
+                    this.clear_playlist_poster_queue();
+                    *this.playlists.queue.get_mut() = queue::QueueView::default();
+                } else {
+                    this.set_playlist_entry(&toggle_folder, &default_entry, cx);
+                }
+                cx.notify();
+            }));
         let body = (queue_open || needs_video_grid).then(|| {
             let filtered_notes = filtered_notes.iter().copied().collect::<HashSet<_>>();
             let visible = all
@@ -278,8 +281,8 @@ impl CastleApp {
         });
         let controls = div()
             .flex()
-            .gap_3()
-            .pb_3()
+            .gap(px(brick::GAP))
+            .pb(px(brick::GAP))
             .child(controls)
             .into_any_element();
         Some((controls, body))
@@ -421,7 +424,7 @@ impl CastleApp {
                 div()
                     .flex()
                     .flex_wrap()
-                    .gap_3()
+                    .gap(px(brick::GAP))
                     .when(visible.is_empty(), |tiles| {
                         tiles.child(
                             div()
@@ -436,34 +439,35 @@ impl CastleApp {
                         let id = entry.id.clone();
                         let video = entry.video.clone();
                         let poster = self.render_playlist_poster(&entry.video, None, 112., cx);
-                        let tile = playlist_control(
-                            SharedString::from(format!("playlist-video-{}", entry.id)),
-                            &note.title,
-                            false,
-                        )
-                        .items_start()
-                        .justify_center()
-                        .w(px(224.))
-                        .min_h(px(100.))
-                        .child(poster)
-                        .child(div().mt_2().line_clamp(2).child(note.title.clone()))
-                        .child(
-                            div()
-                                .mt_2()
-                                .text_xs()
-                                .text_color(rgb(MUTED))
-                                .child(entry.video.kind.label()),
-                        )
-                        .children(
-                            self.playlists
-                                .state
-                                .videos
-                                .get(&entry.id)
-                                .map(progress_indicator),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.select_playlist_video(&folder, &id, &video, cx)
-                        }));
+                        let tile = self
+                            .playlist_control(
+                                SharedString::from(format!("playlist-video-{}", entry.id)),
+                                &note.title,
+                                None,
+                            )
+                            .items_start()
+                            .justify_center()
+                            .w(px(224.))
+                            .min_h(px(100.))
+                            .child(poster)
+                            .child(div().mt_2().line_clamp(2).child(note.title.clone()))
+                            .child(
+                                div()
+                                    .mt_2()
+                                    .text_xs()
+                                    .text_color(rgb(MUTED))
+                                    .child(entry.video.kind.label()),
+                            )
+                            .children(
+                                self.playlists
+                                    .state
+                                    .videos
+                                    .get(&entry.id)
+                                    .map(|progress| progress_indicator(progress, false)),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.select_playlist_video(&folder, &id, &video, cx)
+                            }));
                         self.playlist_note_context(tile, &note.id, cx)
                     })),
             )
@@ -516,10 +520,10 @@ impl CastleApp {
             .flex()
             .items_center()
             .flex_wrap()
-            .gap_2()
+            .gap(px(brick::GAP))
             .when(inline, |toolbar| {
                 toolbar.child(
-                    playlist_button(
+                    self.page_button(
                         "playlist-play-video",
                         if playback.is_some() {
                             "Reload video"
@@ -529,6 +533,7 @@ impl CastleApp {
                             "Play video"
                         },
                         true,
+                        cx,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.start_playlist_entry(&start_folder, &start_entry, &start_video, cx);
@@ -560,26 +565,24 @@ impl CastleApp {
                 },
             )
             .child(
-                playlist_button("playlist-open-source", "Open video source", true)
+                self.page_button("playlist-open-source", "Open video source", true, cx)
                     .on_click(cx.listener(move |_, _, _, cx| cx.open_url(open_url.as_str()))),
             )
             .when(inline, |toolbar| {
                 toolbar.child(
-                    playlist_button("playlist-fullscreen", "Fullscreen", false).on_click(
-                        cx.listener(|this, _, window, cx| {
+                    self.page_button("playlist-fullscreen", "Fullscreen", false, cx)
+                        .on_click(cx.listener(|this, _, window, cx| {
                             this.toggle_playlist_fullscreen(window, cx)
-                        }),
-                    ),
+                        })),
                 )
             })
             .when(!note_open, |toolbar| {
                 toolbar.child(
-                    playlist_button("playlist-open-note", "Note", false).on_click(cx.listener(
-                        move |this, _, _, cx| {
+                    self.page_button("playlist-open-note", "Note", false, cx)
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             this.playlists.note_panel = Some(note_folder.clone());
                             cx.notify();
-                        },
-                    )),
+                        })),
                 )
             })
             .children(
@@ -593,7 +596,7 @@ impl CastleApp {
                     let video = target.video.clone();
                     let target = target.id.clone();
                     let folder = folder.clone();
-                    Some(playlist_button(id, label, false).on_click(cx.listener(
+                    Some(self.page_button(id, label, false, cx).on_click(cx.listener(
                         move |this, _, _, cx| {
                             this.select_playlist_video(&folder, &target, &video, cx)
                         },
@@ -603,35 +606,38 @@ impl CastleApp {
         div()
             .id("library-playlist")
             .flex()
-            .gap_4()
+            .gap(px(brick::GAP))
             .flex_1()
             .min_h_0()
             .on_action(cx.listener(|_, _: &OpenSelected, _, cx| cx.stop_propagation()))
             .child(
                 div()
+                    .id("playlist-stage")
+                    .overflow_y_scroll()
+                    .min_h_0()
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .gap_3()
-                    .p_4()
-                    .rounded_sm()
-                    .bg(rgb(PANEL))
+                    .gap(px(brick::GAP))
                     .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(MUTED))
-                            .child(entry.video.kind.label()),
-                    )
-                    .child(
-                        div()
-                            .text_xl()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(note.title.clone()),
+                        self.brick
+                            .slab()
+                            .flex_none()
+                            .p(px(16.))
+                            .child(brick::aside(entry.video.kind.label()))
+                            .child(
+                                div()
+                                    .mt(px(4.))
+                                    .font_family(HEAD_FONT)
+                                    .text_size(px(22.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(note.title.clone()),
+                            ),
                     )
                     .children(poster)
                     .children(playback)
-                    .child(toolbar)
+                    .child(toolbar.flex_none())
                     .when(!note_open && !note.excerpt.is_empty(), |body| {
                         body.child(
                             div()
@@ -676,6 +682,8 @@ impl CastleApp {
             ),
         };
         let route = Route::Note(note_id.to_owned());
+        let place = Place::Note(note_id.to_owned().into());
+        let inks = self.brick.inks(&place);
         div()
             .id("playlist-note-panel")
             .w(px(360.))
@@ -685,31 +693,25 @@ impl CastleApp {
             .flex_col()
             .min_h_0()
             .overflow_hidden()
-            .border_1()
-            .border_color(rgb(LINE))
-            .bg(rgb(PANEL))
+            .gap(px(brick::GAP))
             .child(
-                div()
-                    .flex()
-                    .flex_none()
+                self.course()
                     .items_start()
-                    .justify_between()
-                    .gap_3()
-                    .p_3()
-                    .border_b_1()
-                    .border_color(rgb(LINE))
                     .child(
-                        div()
-                            .min_w_0()
+                        self.brick
+                            .slab_of(self.brick.stone(Some(place)))
+                            .min_w(px(92.))
+                            .flex_1()
+                            .p(px(12.))
                             .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(inks.title))
                             .child(title.to_owned()),
                     )
                     .child(
-                        playlist_button("playlist-close-note", "Close", false).on_click(
-                            cx.listener(|this, _, window, cx| {
+                        self.page_button("playlist-close-note", "Close", false, cx)
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 this.close_playlist_note_panel(window, cx);
-                            }),
-                        ),
+                            })),
                     ),
             )
             .child(
@@ -718,22 +720,15 @@ impl CastleApp {
                     .min_h_0()
                     .flex_1()
                     .overflow_y_scroll()
+                    .overflow_x_scroll()
                     .p_3()
                     .child(body),
             )
             .child(
-                div()
-                    .flex_none()
-                    .p_3()
-                    .border_t_1()
-                    .border_color(rgb(LINE))
-                    .child(
-                        playlist_button("playlist-full-note", "Open full note", false).on_click(
-                            cx.listener(move |this, _, window, cx| {
-                                this.follow_reader_route(route.clone(), None, window, cx);
-                            }),
-                        ),
-                    ),
+                self.page_button("playlist-full-note", "Open full note", false, cx)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.follow_reader_route(route.clone(), None, window, cx);
+                    })),
             )
             .into_any_element()
     }
@@ -754,7 +749,7 @@ fn should_save_progress(
     }
 }
 
-fn progress_indicator(progress: &PlaylistProgress) -> Div {
+fn progress_indicator(progress: &PlaylistProgress, lit: bool) -> Div {
     let caption = if progress.completed {
         "Watched".to_owned()
     } else if progress.duration_seconds == 0 {
@@ -772,45 +767,42 @@ fn progress_indicator(progress: &PlaylistProgress) -> Div {
         .flex_col()
         .gap_1()
         .text_xs()
-        .text_color(rgb(MUTED))
+        .text_color(rgb(if lit { brick::SOFT_INK } else { MUTED }))
         .child(caption)
         .when(progress.ratio() > 0., |bar| {
             bar.child(
-                div().w_full().h(px(3.)).bg(rgb(LINE)).child(
-                    div()
-                        .h_full()
-                        .w(gpui::relative(progress.ratio() as f32))
-                        .bg(rgb(ACCENT)),
-                ),
+                div()
+                    .w_full()
+                    .h(px(3.))
+                    .bg(rgb(if lit { 0xcccccc } else { LINE }))
+                    .child(
+                        div()
+                            .h_full()
+                            .w(gpui::relative(progress.ratio() as f32))
+                            .bg(rgb(if lit { brick::INK } else { ACCENT })),
+                    ),
             )
         })
 }
 
-fn playlist_button(id: &'static str, label: &'static str, highlighted: bool) -> Button {
-    outlined_button(id, highlighted)
-        .label(label)
-        .h(px(36.))
-        .px_3()
-        .border_color(rgb(LINE))
-        .bg(rgb(if highlighted { ACTIVE } else { PANEL }))
-}
-
-fn playlist_control(id: SharedString, title: &str, selected: bool) -> BaseButton {
-    BaseButton::new(id)
-        .accessibility_label(title.to_owned())
-        .flex_col()
-        .items_stretch()
-        .cursor_pointer()
-        .min_w_0()
-        .px_3()
-        .py_2()
-        .text_sm()
-        .rounded_sm()
-        .border_1()
-        .border_color(rgb(LINE))
-        .bg(rgb(if selected { ACTIVE } else { PANEL }))
-        .hover(|style| style.bg(rgb(ACTIVE)))
-        .focus(|style| style.border_color(rgb(ACCENT)))
+impl CastleApp {
+    fn playlist_control(&self, id: SharedString, title: &str, place: Option<Place>) -> BaseButton {
+        let lit = place.as_ref().is_some_and(|p| self.brick.is_on(p));
+        BaseButton::new(id)
+            .accessibility_label(title.to_owned())
+            .relative()
+            .flex_col()
+            .items_stretch()
+            .cursor_pointer()
+            .min_w_0()
+            .px(px(12.))
+            .py(px(10.))
+            .text_size(px(UI_SIZE))
+            .rounded(brick::CORNER)
+            .child(self.brick.stone(place))
+            .text_color(rgb(if lit { brick::INK } else { TEXT }))
+            .focus_visible(|style| style.shadow(crate::ui::controls::focus_ring()))
+    }
 }
 
 #[cfg(test)]

@@ -136,17 +136,24 @@ const LONG: &str = "Alex and **Sofia Rossi** walked `from` the [harbor](/x) step
     garden, café and all. ";
 
 #[gpui::test]
-fn the_body_caret_blinks_and_reappears_on_input(cx: &mut TestAppContext) {
+fn the_body_caret_stays_lit_until_selection_or_blur(cx: &mut TestAppContext) {
     use std::time::Duration;
 
     let (editor, cx) = open("Walk", cx);
     cx.run_until_parked();
     let visible = |cx: &mut VisualTestContext| {
         draw(cx);
-        cx.update(|window, _| {
+        cx.update(|window, cx| {
+            let at = editor.read(cx);
+            let line = at
+                .geometry_of(at.state.selection().head)
+                .unwrap()
+                .caret_height();
+            let scale = window.scale_factor();
             window.painted_quads().iter().any(|quad| {
-                quad.background == gpui::rgb(crate::theme::ACCENT).into()
-                    && quad.bounds.size.width == px(2.).scale(window.scale_factor())
+                quad.background == gpui::rgb(crate::ui::brick::WHITE).into()
+                    && quad.bounds.size.height == line.scale(scale)
+                    && quad.bounds.size.width > px(2.).scale(scale)
             })
         })
     };
@@ -157,19 +164,17 @@ fn the_body_caret_blinks_and_reappears_on_input(cx: &mut TestAppContext) {
 
     assert!(visible(cx));
     advance(500, cx);
-    assert!(!visible(cx));
-    advance(500, cx);
     assert!(visible(cx));
-    advance(500, cx);
-    assert!(!visible(cx));
+    advance(1_000, cx);
+    assert!(visible(cx));
     cx.simulate_input("A");
     assert!(visible(cx));
     advance(300, cx);
-    assert!(!visible(cx));
+    assert!(visible(cx));
     cx.simulate_keystrokes("left");
     assert!(visible(cx));
     advance(300, cx);
-    assert!(!visible(cx));
+    assert!(visible(cx));
     click(point_at(&editor, "Walk", cx), 1, Modifiers::default(), cx);
     assert!(visible(cx));
     cx.simulate_keystrokes("shift-right");
@@ -518,8 +523,15 @@ fn the_accent_popup_replaces_the_letter_before_the_caret(cx: &mut TestAppContext
 fn clicking_a_checkbox_ticks_it_and_keeps_the_caret(cx: &mut TestAppContext) {
     let (editor, cx) = open("- [ ] one\n- [ ] two\n", cx);
     place(&editor, "on|e", cx);
-    let two = point_at(&editor, "two", cx);
-    click(two - point(px(34.), px(0.)), 1, Modifiers::default(), cx);
+    // Click the center of the checkbox in the second list item's marker column.
+    let marker = editor.read_with(cx, |editor, _| {
+        let line = editor.geometry_of(find(editor, "two")).unwrap().bounds();
+        point(
+            line.left() - px(crate::ui::reading::ITEM_INDENT) + px(8.),
+            line.center().y,
+        )
+    });
+    click(marker, 1, Modifiers::default(), cx);
     assert_eq!(written(&editor, cx), "- [ ] one\n- [x] two\n");
     assert_eq!(shown(&editor, cx), "on|e");
     cx.simulate_input("x");
@@ -795,7 +807,7 @@ fn dropped_calendar_link_reopens_its_week_after_closing_the_tab(cx: &mut TestApp
     cx.simulate_click(close, Modifiers::default());
     library.settle(cx);
     assert!(cx.debug_bounds("document-tab-0").is_none());
-    let label = "21–27 December 2026";
+    let label = "21 to 27 December 2026";
     assert!(written(&editor, cx).contains("/calendar?date=2026-12-23&view=week"));
     click(point_at(&editor, label, cx), 1, Modifiers::default(), cx);
     library.settle(cx);

@@ -1,22 +1,18 @@
 //! Timings and transitions shared by Castle's views.
 
-use std::{
-    cell::Cell,
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use gpui::{
     Animation, AnimationExt, App, Bounds, Div, Pixels, SpringAnimation, SpringConfig, SpringState,
-    Window, canvas, div, ease_out_quint, fill, prelude::*, px, rgb,
+    Window, div, ease_out_quint, prelude::*, px, rgb,
 };
 
-use crate::theme::{ACCENT, ACTIVE, LINE};
+use super::brick::GAP;
+use crate::theme::ACCENT;
 
 /// Critically damped, so a panel never swings past its edge.
 pub(super) const PANEL_SLIDE: SpringConfig = SpringConfig::new(600., 49., 1.);
 pub(super) const POPOVER: SpringConfig = SpringConfig::new(1600., 80., 1.);
-const SELECTION: SpringConfig = SpringConfig::new(1225., 70., 1.);
 pub(super) const FADE: Duration = Duration::from_millis(150);
 pub(super) const TRAVEL: Duration = Duration::from_millis(280);
 pub(super) const HIGHLIGHT: Duration = Duration::from_millis(720);
@@ -98,16 +94,12 @@ pub(super) fn inspector_with_exit(
         move |slot, width| {
             slot.w(px(width.round()))
                 .when(width > 0. || content.is_some(), |slot| {
-                    let panel = div().absolute().top_0().bottom_0().left_0().flex();
+                    // The gap before the panel is part of its width.
+                    let panel = div().absolute().top_0().bottom_0().left(px(GAP)).flex();
                     slot.child(if let Some(content) = content {
                         panel.child(content)
                     } else {
-                        panel
-                            .w_full()
-                            .bg(rgb(background))
-                            .border_l_1()
-                            .border_color(rgb(LINE))
-                            .children(exit)
+                        panel.right_0().bg(rgb(background)).children(exit)
                     })
                 })
         },
@@ -171,11 +163,24 @@ impl Reveal {
         now: Instant,
     ) -> bool {
         let target = if open { 1. } else { 0. };
+        self.follow(config, target, 0.004, snap, now)
+    }
+
+    /// The same towards any `target`, for a height in pixels for example. It
+    /// has arrived when it is closer than `epsilon`.
+    pub(super) fn follow(
+        &mut self,
+        config: SpringConfig,
+        target: f32,
+        epsilon: f32,
+        snap: bool,
+        now: Instant,
+    ) -> bool {
         if let Some(drawn) = self.drawn_at {
             let elapsed = now.saturating_duration_since(drawn).as_secs_f32();
             self.spring = config.step(self.spring, target, elapsed);
         }
-        if snap || config.is_settled(self.spring, target, 0.004) {
+        if snap || config.is_settled(self.spring, target, epsilon) {
             self.spring = SpringState {
                 position: target,
                 velocity: 0.,
@@ -188,53 +193,22 @@ impl Reveal {
     }
 
     pub(super) fn shown(&self) -> f32 {
-        self.spring.position.clamp(0., 1.)
+        self.position().clamp(0., 1.)
+    }
+
+    pub(super) fn position(&self) -> f32 {
+        self.spring.position
     }
 }
 
-/// Paint a single moving background behind a row of buttons. Animate the
-/// index so resizing the window or switching to icons immediately uses the
-/// new button positions. The buttons themselves never leave their hit areas.
-pub(super) fn selection(id: &'static str, buttons: Div, selected: Option<usize>) -> Div {
-    selection_at(id, buttons, selected.map(|index| index as f32))
-}
-
-pub(super) fn selection_at(id: &'static str, buttons: Div, selected: Option<f32>) -> Div {
-    let Some(selected) = selected else {
-        return buttons;
-    };
-    let bounds = Rc::new(Cell::new(Vec::new()));
-    let measured = bounds.clone();
-    let buttons = buttons.on_children_prepainted(move |children, _, _| measured.set(children));
-    div()
-        .relative()
-        .flex()
-        .flex_none()
-        .child(div().absolute().inset_0().with_spring(
-            id,
-            SpringAnimation::new(SELECTION).to(selected),
-            move |layer, position| {
-                layer.child(
-                    canvas(
-                        |_, _, _| (),
-                        move |_, _, window, _| {
-                            if let Some(rect) = highlight(&bounds.take(), position) {
-                                window.paint_quad(fill(rect, rgb(ACTIVE)).corner_radii(px(6.)));
-                            }
-                        },
-                    )
-                    .size_full(),
-                )
-            },
-        ))
-        .child(buttons)
-}
-
-fn highlight(buttons: &[Bounds<Pixels>], position: f32) -> Option<Bounds<Pixels>> {
+/// The bounds of a button, or between two of them.
+pub(super) fn highlight(buttons: &[Bounds<Pixels>], position: f32) -> Option<Bounds<Pixels>> {
     let position = position.clamp(0., buttons.len().checked_sub(1)? as f32);
     let mut rect = buttons[position.floor() as usize];
     let next = buttons[position.ceil() as usize];
     rect.origin.x += (next.origin.x - rect.origin.x) * position.fract();
     rect.size.width += (next.size.width - rect.size.width) * position.fract();
+    rect.origin.y += (next.origin.y - rect.origin.y) * position.fract();
+    rect.size.height += (next.size.height - rect.size.height) * position.fract();
     Some(rect)
 }

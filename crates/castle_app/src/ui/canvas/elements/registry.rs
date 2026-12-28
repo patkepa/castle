@@ -37,7 +37,7 @@ const TOOLS: &[InsertSpec] = &[
     InsertSpec {
         tool: PlacementTool::Card(Text),
         label: "Text card",
-        icon: "document",
+        icon: "text",
         shortcut: Some(("t", "Text card (T)")),
         hint: "a text card",
         size: (280, 180),
@@ -46,7 +46,7 @@ const TOOLS: &[InsertSpec] = &[
     InsertSpec {
         tool: PlacementTool::Card(File),
         label: "Note…",
-        icon: "clipboard",
+        icon: "note",
         shortcut: Some(("f", "Note (F)")),
         hint: "a note card",
         size: (280, 180),
@@ -64,7 +64,7 @@ const TOOLS: &[InsertSpec] = &[
     InsertSpec {
         tool: PlacementTool::Task,
         label: "Task…",
-        icon: "tick-circle",
+        icon: "task",
         shortcut: Some(("k", "Task (K)")),
         hint: "a task",
         size: super::super::task_cards::TASK_CARD_SIZE,

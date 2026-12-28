@@ -1,8 +1,12 @@
 //! Presence never enters the library command queue. Both directions have a
 //! single replaceable slot so slow links don't accumulate pointer samples.
 use super::*;
+use crate::ui::{
+    brick::{GUEST, mark},
+    controls::{stone_button, words},
+};
 use castle_runtime::{CloudRequest, LivePeer, LiveView, PresencePage};
-use gpui::{App, Bounds, Pixels, Point, fill, point, size};
+use gpui::App;
 use std::time::{Duration, Instant};
 
 const SAMPLE_INTERVAL: Duration = Duration::from_micros(16_667);
@@ -298,8 +302,10 @@ impl CastleApp {
         } else {
             peers.iter().map(describe).collect::<Vec<_>>().join("\n")
         };
+        let cloud = &self.project_cloud;
+        let settled = !cloud.status.offline && !cloud.status.conflicts;
         let summary = match peers.as_slice() {
-            [] if self.project_cloud.status.offline => "Offline".into(),
+            [] if cloud.linked() => cloud.label().unwrap_or("Sync").into(),
             [] => "Sync".into(),
             [peer] if peer.label.chars().count() > 12 => {
                 format!("{}…", peer.label.chars().take(11).collect::<String>())
@@ -307,37 +313,19 @@ impl CastleApp {
             [peer] if (1..=12).contains(&peer.label.chars().count()) => peer.label.clone(),
             _ => format!("{} here", peers.len()),
         };
-        Button::new("live-peers")
-            .ghost()
+        stone_button("live-peers", cx)
             .accessibility_label(description.clone())
             .tooltip(description)
-            .h(px(if self.on_tablet() { 44. } else { 28. }))
-            .px_2()
-            .when(peers.is_empty(), |button| {
-                button.child(icon(
-                    "globe-network",
-                    16,
-                    if self.project_cloud.status.offline || self.project_cloud.status.conflicts {
-                        WAITING
-                    } else if self.project_cloud.linked() {
-                        ACCENT_HOVER
-                    } else {
-                        MUTED
-                    },
-                ))
+            .when(peers.is_empty() && cloud.linked(), |button| {
+                button.child(mark(!settled, QUIET))
             })
             .children(
                 peers
                     .iter()
                     .take(3)
-                    .map(|p| div().size(px(8.)).rounded_full().bg(rgb(peer_color(p)))),
+                    .map(|_| div().size(px(8.)).rounded(px(2.)).bg(rgb(GUEST))),
             )
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(rgb(TEXT))
-                    .child(summary),
-            )
+            .child(words(summary).text_color(rgb(if settled { MUTED } else { TEXT })))
             .on_click(cx.listener(|app, _, _, cx| app.show_cloud(cx)))
             .into_any_element()
     }
@@ -362,44 +350,4 @@ pub(super) fn describe(peer: &LivePeer) -> String {
         Some(kind) => format!("{} · {kind} · {}", peer.label, place(peer)),
         None => format!("{} · {}", peer.label, place(peer)),
     }
-}
-
-pub(in crate::ui) fn peer_color(peer: &LivePeer) -> u32 {
-    const COLORS: [u32; 6] = [0x73ddbd, 0x78baff, 0xffae76, 0xcda0ff, 0xff93ad, 0xe7d36e];
-    let hash = peer
-        .id
-        .bytes()
-        .fold(0usize, |n, b| n.wrapping_mul(31).wrapping_add(b as usize));
-    COLORS[hash % COLORS.len()]
-}
-
-/// Painted directly so a collaborator's name cannot intercept a tap.
-pub(in crate::ui) fn paint_label(
-    label: &str,
-    color: u32,
-    mut at: Point<Pixels>,
-    area: Bounds<Pixels>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let text = label.chars().take(20).collect::<String>();
-    let mut run = gpui::TextStyle::default().to_run(text.len());
-    run.color = rgb(CANVAS).into();
-    run.font.weight = FontWeight::SEMIBOLD;
-    let line = window
-        .text_system()
-        .shape_line(text.into(), px(11.), &[run], None);
-    let extent = size(line.width + px(12.), px(18.));
-    at.x = at.x.min(area.right() - extent.width).max(area.left());
-    at.y = at.y.min(area.bottom() - extent.height).max(area.top());
-    let bounds = Bounds::new(at, extent);
-    window.paint_quad(fill(bounds, rgb(color)).corner_radii(px(4.)));
-    let _ = line.paint(
-        at + point(px(6.), px(0.)),
-        px(18.),
-        gpui::TextAlign::Left,
-        None,
-        window,
-        cx,
-    );
 }

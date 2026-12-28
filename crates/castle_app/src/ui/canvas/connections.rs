@@ -1,6 +1,6 @@
 use super::{
     CastleApp, OpenCanvas,
-    edge_path::{EdgeCurve, Side},
+    edge_path::{EdgePath, Side},
     geometry::{Rect, canvas_coordinate},
 };
 use castle_runtime::{CanvasEdge, CanvasNode, CanvasNodeKind};
@@ -86,7 +86,7 @@ impl OpenCanvas {
         ))
     }
 
-    pub(super) fn wire_preview(&self) -> Option<(EdgeCurve, Option<&str>)> {
+    pub(super) fn wire_preview(&self) -> Option<(EdgePath, Option<&str>)> {
         let wire = match &self.connection {
             Connection::Drag(wire) => wire,
             // The wire stays while the menu asks what it means.
@@ -99,14 +99,14 @@ impl OpenCanvas {
                 let anchor = |id: &str, side: Side| {
                     find(id).map(|node| side.anchor(Rect::from(node), self.viewport))
                 };
-                let curve = EdgeCurve::between(
+                let path = EdgePath::between(
                     anchor(&source.id, source.side)?,
                     anchor(target, *side)?,
                     source.side,
                     *side,
                     self.viewport.zoom,
                 );
-                return Some((curve, Some(target.as_str())));
+                return Some((path, Some(target.as_str())));
             }
             _ => return None,
         };
@@ -125,7 +125,7 @@ impl OpenCanvas {
                 wire.source.side.opposite(),
             ));
         Some((
-            EdgeCurve::between(from, to, wire.source.side, to_side, self.viewport.zoom),
+            EdgePath::between(from, to, wire.source.side, to_side, self.viewport.zoom),
             target.map(|(node, _)| node.id.as_str()),
         ))
     }

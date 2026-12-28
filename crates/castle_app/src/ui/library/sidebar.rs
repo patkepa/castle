@@ -1,16 +1,17 @@
 use castle_runtime::{
     AppSnapshot, CatalogNote, SidebarNoteView, UpdateViewPreference, is_library_section,
 };
-use gpui::{Context, Div, SharedString, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FontWeight, SharedString, div, prelude::*, px, rgb};
 
 use crate::{
     route::Route,
-    theme::{ACCENT_HOVER, LINE_SOFT, MUTED, TEXT},
+    theme::{LINE_SOFT, MUTED, TEXT},
     ui::{
         CastleApp,
-        icons::{icon, motion},
+        brick::{Place, SOFT_INK, aside},
+        controls::toolbar_button,
+        icons::motion,
         library::title_case,
-        preferences::preference_button,
         sidebar::{sidebar_label, sidebar_message},
     },
 };
@@ -41,9 +42,19 @@ impl CastleApp {
             Route::Note(id) => library.note_by_id(id).map(|note| note.section.as_str()),
             _ => None,
         };
+        let home = self.route == Route::library_root();
+        let row = self.sidebar_row("sidebar-home", None, "Home", home);
+        let row = self
+            .first_sidebar_row(row, true, home)
+            .debug_selector(|| "sidebar-home".into())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.navigate(Route::library_root(), cx);
+            }));
         div()
+            .pt_3()
+            .child(self.lift_row(row))
             .child(sidebar_label("Collections"))
-            .children(library.sections.iter().enumerate().map(|(index, entry)| {
+            .children(library.sections.iter().map(|entry| {
                 let destination = Route::Library {
                     section: Some(entry.id.clone()),
                     directory: Vec::new(),
@@ -55,8 +66,13 @@ impl CastleApp {
                     entry.label.clone(),
                     selected,
                 );
-                let row = self.library_context_target(row, destination.clone(), true, cx);
-                self.first_sidebar_row(row, index == 0, selected)
+                let on_white = self
+                    .brick
+                    .is_on(&Place::Row(gpui::Element::id(&row).expect("sidebar row")));
+                let count = aside(entry.count.to_string()).when(selected && on_white, |count| {
+                    count.text_color(rgb(SOFT_INK))
+                });
+                self.library_context_target(row.child(count), destination.clone(), true, cx)
                     .debug_selector(|| format!("sidebar-section-{}", entry.id))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.navigate(destination.clone(), cx);
@@ -133,29 +149,35 @@ impl CastleApp {
         div()
             .border_t_1()
             .border_color(rgb(LINE_SOFT))
-            .child(crate::ui::motion::selection(
-                "sidebar-notes-selection",
-                div().px_2().pt_2().pb_1().flex().gap_1().children(
+            .child(
+                div().px_2().pt_2().pb_1().flex().children(
                     [
-                        (SidebarNoteView::Recent, "time", "Recent"),
-                        (SidebarNoteView::Pinned, "pin", "Pinned"),
+                        (SidebarNoteView::Recent, "Recent"),
+                        (SidebarNoteView::Pinned, "Pinned"),
                     ]
-                    .map(|(choice, icon_name, label)| {
+                    .map(|(choice, label)| {
                         let selected = choice == view;
-                        preference_button(
-                            label,
-                            icon(icon_name, 14, if selected { ACCENT_HOVER } else { MUTED }),
-                            label,
-                            selected,
-                        )
-                        .when(selected, |button| button.bg(gpui::transparent_black()))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.update_preference(UpdateViewPreference::SidebarNotes(choice), cx);
-                        }))
+                        toolbar_button(label)
+                            .debug_selector(move || label.into())
+                            .accessibility_label(label)
+                            .px(px(10.))
+                            .toggled(selected)
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(if selected { TEXT } else { MUTED }))
+                                    .child(label),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.update_preference(
+                                    UpdateViewPreference::SidebarNotes(choice),
+                                    cx,
+                                );
+                            }))
                     }),
                 ),
-                Some(usize::from(view == SidebarNoteView::Pinned)),
-            ))
+            )
             .child(list)
     }
 

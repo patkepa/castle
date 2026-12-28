@@ -5,19 +5,27 @@ mod motion;
 
 use castle_runtime::UpdateViewPreference;
 use gpui::{
-    AnyElement, Context, Div, FontWeight, Role, SharedString, Stateful, Window, div, prelude::*,
-    px, rgb, rgba,
+    AnyElement, Context, Corners, Div, FontWeight, Role, SharedString, Stateful, Window, div,
+    prelude::*, px, rgb, rgba,
 };
-use gpui_kit::component::{
-    Disableable,
-    button::{Button, ButtonVariants},
+use gpui_kit::{
+    base::{Checkbox, CheckboxIndicator},
+    component::{
+        Disableable,
+        button::{Button, ButtonVariants},
+    },
 };
 
 pub(super) use motion::SidebarMotion;
 
-use super::{CastleApp, actions, icons::motion as glyph};
+use super::{
+    CastleApp, actions,
+    brick::{self, Place},
+    icons::motion as glyph,
+};
 use crate::{route::Route, theme::*};
 
+/// The sidebar and the gap to its left.
 pub(super) const SIDEBAR_WIDTH: f32 = 240.;
 /// Below this width the sidebar opens over the page instead of beside it.
 const BESIDE_MIN_WIDTH: f32 = 800.;
@@ -162,9 +170,39 @@ impl CastleApp {
         let open = self.view_settings.narrow && self.sidebar_visible();
         if open {
             self.view_settings.sidebar_revealed = false;
+            self.view_settings.sidebar_return_focus = None;
             cx.notify();
         }
         open
+    }
+
+    /// Only a dismissal returns focus. Following a sidebar link leaves it
+    /// with the newly opened content instead.
+    pub(super) fn dismiss_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let previous = self.view_settings.sidebar_return_focus.take();
+        if !self.close_sidebar_overlay(cx) {
+            return false;
+        }
+        if let Some(focus) = previous {
+            window.focus(&focus, cx);
+        } else {
+            self.focus_shell(window, cx);
+        }
+        true
+    }
+
+    pub(super) fn toggle_sidebar_from_window(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.on_tablet() && self.view_settings.narrow {
+            if self.dismiss_sidebar(window, cx) {
+                return;
+            }
+            self.view_settings.sidebar_return_focus = window.focused(cx);
+        }
+        self.toggle_sidebar(cx);
     }
 
     pub(super) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
@@ -200,9 +238,9 @@ impl CastleApp {
             .debug_selector(|| "sidebar-toggle".into())
             .ghost()
             .flex_none()
-            .size(px(if self.on_tablet() { 44. } else { 30. }))
+            .size(px(if self.on_tablet() { 44. } else { 28. }))
             .p_0()
-            .rounded(px(6.))
+            .rounded(px(5.))
             .accessibility_label(label)
             .aria_expanded(visible)
             .tooltip(label)
@@ -211,7 +249,9 @@ impl CastleApp {
                 glyph::sidebar(self.view_settings.sidebar_motion.shown(), MUTED)
                     .when(!available, |glyph| glyph.opacity(0.4)),
             )
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
+            .on_click(
+                cx.listener(|this, _, window, cx| this.toggle_sidebar_from_window(window, cx)),
+            )
     }
 
     /// The sidebar beside the page. It slides off the left edge as the page
@@ -225,7 +265,14 @@ impl CastleApp {
                 .flex_none()
                 .w(px(self.sidebar_width()))
                 .overflow_hidden()
-                .child(div().absolute().top_0().bottom_0().right_0().child(sidebar)),
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom(px(brick::GAP))
+                        .right_0()
+                        .child(sidebar),
+                ),
         )
     }
 
@@ -250,8 +297,8 @@ impl CastleApp {
                             backdrop
                                 .occlude()
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    this.close_sidebar_overlay(cx);
-                                    this.focus_shell(window, cx);
+                                    this.dismiss_sidebar(window, cx);
+                                    cx.stop_propagation();
                                 }))
                         }),
                 )
@@ -259,8 +306,8 @@ impl CastleApp {
                     div()
                         .absolute()
                         .top_0()
-                        .bottom_0()
-                        .left(px((SIDEBAR_WIDTH * (shown - 1.)).round()))
+                        .bottom(px(brick::GAP))
+                        .left(px((SIDEBAR_WIDTH * (shown - 1.)).round() + brick::GAP))
                         .occlude()
                         .child(sidebar),
                 ),
@@ -308,15 +355,17 @@ impl CastleApp {
                 )
                 .track_focus(&self.focus_regions.sidebar)
                 .on_action(cx.listener(|_, _: &actions::OpenSelected, _, cx| cx.stop_propagation()))
-                .w(px(SIDEBAR_WIDTH))
+                .relative()
+                .w(px(SIDEBAR_WIDTH - brick::GAP))
                 .h_full()
                 .flex_none()
                 .flex()
                 .flex_col()
                 .overflow_hidden()
-                .bg(rgb(NAV))
-                .border_r_1()
-                .border_color(rgb(LINE_SOFT))
+                .child(self.brick.stone(None).back().corners(Corners {
+                    bottom_left: brick::OUTER_CORNER,
+                    ..Corners::all(brick::CORNER)
+                }))
                 .children(actions.map(|actions| actions.flex_none()))
                 .child(
                     div()
@@ -343,8 +392,12 @@ impl CastleApp {
         selected: bool,
     ) -> Stateful<Div> {
         let label = label.into();
+        let id = id.into();
+        let place = Place::Row(id.clone());
+        let on_white = selected && self.brick.is_on(&place);
         div()
             .id(id)
+            .relative()
             .role(Role::Button)
             .aria_label(label.clone())
             .tab_index(0)
@@ -356,18 +409,69 @@ impl CastleApp {
             .items_center()
             .gap_2()
             .min_h(self.metrics().sidebar_row)
-            .px_2()
-            .rounded_md()
+            .px(px(10.))
+            .rounded(px(7.))
             .cursor_pointer()
-            .text_size(px(13.))
-            .text_color(rgb(if selected { TEXT } else { MUTED }))
-            .when(selected, |row| row.bg(rgb(ACTIVE)))
+            .text_size(px(UI_SIZE))
+            .text_color(rgb(match (on_white, selected) {
+                (true, _) => brick::INK,
+                (_, true) => TEXT,
+                _ => QUIET,
+            }))
+            .when(selected, |row| row.child(self.brick.row(place)))
             .when(!selected, |row| {
-                row.hover(|style| style.bg(rgb(HOVER)).text_color(rgb(TEXT)))
+                row.hover(|style| style.bg(rgb(ROW_POINTED)).text_color(rgb(TEXT)))
             })
-            .focus(|style| style.bg(rgb(LINE)).text_color(rgb(TEXT)))
+            .when(!on_white, |row| {
+                row.focus_visible(|style| style.bg(rgb(LINE)).text_color(rgb(TEXT)))
+            })
             .children(glyph)
             .child(div().min_w_0().flex_1().truncate().child(label))
+    }
+
+    /// Shows or hides something on the page. The brick in front of its name is
+    /// whole while it is shown.
+    pub(super) fn sidebar_filter(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        label: impl Into<SharedString>,
+        count: Option<usize>,
+        shown: bool,
+    ) -> Checkbox {
+        let label = label.into();
+        let brick = CheckboxIndicator::new()
+            .checked(shown)
+            .flex_none()
+            .size(px(11.))
+            .rounded(px(2.5))
+            .border(px(1.5))
+            .border_color(rgb(if shown { QUIET } else { FAINT }))
+            .when(shown, |brick| brick.bg(rgb(QUIET)));
+        Checkbox::new(id)
+            .accessibility_label(label.clone())
+            .checked(shown)
+            .flex()
+            .items_center()
+            .gap(px(11.))
+            .min_h(self.metrics().sidebar_row)
+            .px(px(10.))
+            .rounded(px(7.))
+            .cursor_pointer()
+            .text_size(px(UI_SIZE))
+            .text_color(rgb(if shown { QUIET } else { STILL }))
+            .hover(|row| row.bg(rgb(ROW_POINTED)).text_color(rgb(TEXT)))
+            .focus_visible(|row| row.bg(rgb(LINE)).text_color(rgb(TEXT)))
+            .child(brick)
+            .child(div().min_w_0().flex_1().truncate().child(label))
+            .when_some(count, |row, count| {
+                row.child(
+                    div()
+                        .figures()
+                        .flex_none()
+                        .text_color(rgb(if shown { MUTED } else { FAINT }))
+                        .child(count.to_string()),
+                )
+            })
     }
 
     /// Makes a row the fallback for F6 when the sidebar has no selection.
@@ -388,21 +492,21 @@ pub(super) fn sidebar_label(label: impl Into<SharedString>) -> Div {
     div()
         .min_h(px(28.))
         .mt_3()
-        .px_2()
+        .px(px(10.))
         .flex()
         .items_center()
         .justify_between()
-        .text_size(px(11.))
+        .text_size(px(12.5))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(rgb(0x858d99))
+        .text_color(rgb(MUTED))
         .child(label.into())
 }
 
 pub(super) fn sidebar_message(message: impl Into<SharedString>) -> Div {
     div()
-        .px_2()
+        .px(px(10.))
         .py_1()
-        .text_xs()
+        .text_size(px(13.))
         .text_color(rgb(MUTED))
         .child(message.into())
 }

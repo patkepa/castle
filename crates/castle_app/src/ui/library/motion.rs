@@ -1,7 +1,10 @@
 use super::{CastleApp, ViewMode};
-use crate::ui::motion::{PANEL_SLIDE, Reveal, destination_tint};
+use crate::ui::{
+    brick::GAP,
+    motion::{PANEL_SLIDE, Reveal, destination_tint},
+};
 use gpui::{Context, Div, Pixels, Rgba, Window, prelude::*, px, relative};
-use std::time::Instant;
+use std::{ops::Range, time::Instant};
 
 #[derive(Default)]
 pub(in crate::ui) struct LibraryMotion {
@@ -53,26 +56,49 @@ impl CastleApp {
             .and(self.library_motion.pin_tint)
     }
 
-    pub(super) fn tile_height(&self) -> Pixels {
+    fn tile_height(&self) -> Pixels {
         let grid = self.library_motion.grid.shown();
-        px(self.library_row_height(1) * (1. - grid) + self.library_row_height(3) * grid)
+        let (row, stone) = (
+            self.library_row_height(1) - 2.,
+            self.library_row_height(3) - GAP,
+        );
+        px(row * (1. - grid) + stone * grid)
     }
 
     /// The uniform list still lays out and virtualizes the destination
     /// rows. Move each visible tile from its slot in the other layout.
-    pub(super) fn moving_tile(&self, tile: Div, index: usize, columns: usize) -> Div {
-        let Some(previous_scroll) = self.library_motion.previous_scroll else {
+    /// `course` has the weights of the stones in its row of the grid.
+    pub(super) fn moving_tile(
+        &self,
+        tile: Div,
+        index: usize,
+        columns: usize,
+        course: impl FnOnce(Range<usize>) -> Vec<f32>,
+    ) -> Div {
+        if self.on_phone() {
             return tile;
+        }
+        let Some(previous_scroll) = self.library_motion.previous_scroll else {
+            return tile.h(self.tile_height());
         };
         let grid = self.library_motion.grid.shown();
         let remaining = if columns == 3 { 1. - grid } else { grid };
         let old = if columns == 3 { 1 } else { 3 };
+        let first = index / 3 * 3;
+        let course = course(first..first + 3);
+        let whole = course.iter().sum::<f32>();
+        let width = course[index - first] / whole;
+        let left = course[..index - first].iter().sum::<f32>() / whole;
         let old_y = (index / old) as f32 * self.library_row_height(old);
         let new_y = (index / columns) as f32 * self.library_row_height(columns);
         let offset = self.library_scroll.0.borrow().base_handle.offset().y;
         let dy = px(old_y - new_y) + previous_scroll - offset;
-        let ratio = columns as f32 / old as f32;
-        let dx = (index % old) as f32 * ratio - (index % columns) as f32;
+        // Both are measured in the width of the tile's new slot.
+        let (ratio, dx) = if columns == 3 {
+            (1. / width, -left / width)
+        } else {
+            (width, left)
+        };
         // Keep the grid cell in place, moving only its contents.
         gpui::div().relative().w_full().min_w_0().child(
             tile.absolute()

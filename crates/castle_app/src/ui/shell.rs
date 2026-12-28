@@ -1,5 +1,6 @@
 use gpui::{
-    Context, MouseButton, NavigationDirection, Render, Window, deferred, div, prelude::*, px, rgb,
+    BoxShadow, Context, FontWeight, MouseButton, NavigationDirection, Render, Window, deferred,
+    div, prelude::*, px, rgb,
 };
 
 use super::{
@@ -12,23 +13,28 @@ use super::{
         MarkdownHelp, Minimize, NewItem, NewNote, NewProject, OpenFile, OpenSettings,
         SaveProjectCopy, SwitchLibrary, Zoom,
     },
+    brick,
     file_dialog::ProjectSave,
     library_creation::EntryKind,
     motion,
+    panel::edge,
     route_history::HistoryDirection,
 };
-use crate::theme::{CANVAS, LINE, NAV, TEXT};
+use crate::theme::{CANVAS, TEXT, UI_FONT, UI_LINE, UI_SIZE};
 
 impl Render for CastleApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let start = brick::SHOWS_FRAME_TIMES.then(std::time::Instant::now);
         #[cfg(target_os = "macos")]
         super::keyboard_focus::install(window, cx);
         #[cfg(target_os = "ios")]
-        if self.on_tablet() {
+        {
             unsafe extern "C" {
                 fn castle_reduce_motion() -> bool;
             }
-            self.install_pencil_dictation(window, cx);
+            if self.on_tablet() {
+                self.install_pencil_dictation(window, cx);
+            }
             // UIKit settings can change while the scene is backgrounded.
             cx.set_reduce_motion(unsafe { castle_reduce_motion() });
         }
@@ -69,7 +75,7 @@ impl Render for CastleApp {
         self.animate_sidebar(window, cx);
         self.animate_library(window, cx);
         self.animate_tasks(window, cx);
-        let search = self.render_search_palette(window, cx);
+        self.animate_search(window, cx);
         let feedback = self.library_context_feedback.clone().or_else(|| {
             self.library_state.checkpoint_pending().then(|| {
                 "Changes saved. Keep the project and its journal together while Castle retries the checkpoint.".into()
@@ -92,10 +98,28 @@ impl Render for CastleApp {
             self.hide_provider_player();
         }
         let fullscreen = self.prepare_playlist_fullscreen(window, cx);
+        let has_bar = fullscreen.is_none() && self.phone.is_none();
+        if fullscreen.is_none() {
+            let offline = !self.library_chooser_visible && self.project_cloud.offline();
+            self.brick.update_light(offline, window, cx);
+        }
+        let search = self.search_layer(has_bar, window, cx);
+        // How high the white has to fly when something covers the page.
+        // An on-page search palette carries its own flight. Otherwise the
+        // phone orders its offers from the dock up through the front layer.
+        let flight = if self.on_phone() && fullscreen.is_none() && search.is_none() {
+            Some(95)
+        } else if !has_bar {
+            None
+        } else if search.is_some() {
+            Some(3)
+        } else {
+            self.view_settings.covers_page().then_some(95)
+        };
         if self.on_tablet() {
             #[cfg(target_os = "ios")]
             if fullscreen.is_none() {
-                super::tablet::native::listen(window, cx);
+                super::tablet::native::listen(self.top_bar_height(), window, cx);
             }
             self.animate_app_swipe(fullscreen.is_some(), window, cx);
         }
@@ -158,7 +182,12 @@ impl Render for CastleApp {
                     && !this.library_chooser_visible
                     && this.search_palette.is_none()
                 {
-                    this.open_settings_modal(window, cx);
+                    if this.phone_shows_tabs() {
+                        this.select_phone_tab(super::phone::PhoneTab::Settings, cx);
+                        this.focus_shell(window, cx);
+                    } else {
+                        this.open_settings_modal(window, cx);
+                    }
                 }
             }))
             .on_action(cx.listener(|this, _: &NewProject, _, cx| {
@@ -195,12 +224,12 @@ impl Render for CastleApp {
             .on_action(cx.listener(Self::focus_search))
             .on_action(cx.listener(Self::toggle_search_palette))
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
-                // The phone has no sidebar: its top bar's menu orb opens
+                // The phone has no sidebar: its top bar's menu button opens
                 // the tab menu instead.
                 if this.on_phone() {
                     this.toggle_phone_menu_from_top(window, cx);
                 } else {
-                    this.toggle_sidebar(cx);
+                    this.toggle_sidebar_from_window(window, cx);
                 }
             }))
             .on_action(cx.listener(Self::open_search_result))
@@ -271,33 +300,19 @@ impl Render for CastleApp {
             .flex()
             .overflow_hidden()
             .bg(rgb(CANVAS))
-            .font_family(".SystemUIFont")
-            .text_size(gpui::px(14.0))
+            .font_family(UI_FONT)
+            .text_size(px(UI_SIZE))
+            .line_height(px(UI_LINE))
             .text_color(rgb(TEXT));
         #[cfg(target_os = "ios")]
         let shell = {
             let insets = window.insets();
             let effective = insets.effective();
-            // The phone's tab bar floats in the home indicator's area, and
-            // content scrolls beneath it to the bottom of the screen. In
-            // landscape the bar stands on the side the phone's bottom faces,
-            // inside that side's safe area.
-            let tabs = self.phone_shows_tabs();
-            let dock = super::phone::dock();
-            let docked = |edge| tabs && dock == edge;
-            let bottom = if docked(super::phone::Dock::Bottom)
-                && insets.ime.bottom <= insets.safe_area.bottom
-            {
-                gpui::px(0.)
-            } else {
-                effective.bottom
-            };
-            let side = |edge, inset| if docked(edge) { gpui::px(0.) } else { inset };
             shell
                 .pt(effective.top)
-                .pr(side(super::phone::Dock::Right, effective.right))
-                .pb(bottom)
-                .pl(side(super::phone::Dock::Left, effective.left))
+                .pr(effective.right)
+                .pb(effective.bottom)
+                .pl(effective.left)
         };
         #[cfg(target_os = "macos")]
         let shell = shell.children(self.controller_cursor(window));
@@ -326,11 +341,15 @@ impl Render for CastleApp {
                                 window,
                                 cx,
                             ))
+                            // Over the bar and the page, but under everything
+                            // that can cover them.
+                            .when(flight.is_none(), |row| row.child(self.brick.flight()))
                             .when(self.view_settings.narrow, |row| {
                                 row.children(self.render_sidebar_overlay(cx))
                             })
                             .map(|body| self.tablet_body(body, cx))
-                            .map(|body| self.app_swipe_body(body)),
+                            .map(|body| self.app_swipe_body(body))
+                            .children(self.search_dimming().map(deferred)),
                     ),
             ),
         }
@@ -339,22 +358,34 @@ impl Render for CastleApp {
             // Keep the outside click that dismisses the popover off the page underneath.
             shell.child(self.settings_overlay(window, cx))
         })
+        // The white goes to the search or the settings and back over the page.
+        .when_some(flight, |shell, priority| {
+            shell.child(deferred(self.brick.flight()).with_priority(priority))
+        })
         .when_some(toast, |shell, (message, shown)| {
+            // A stone that comes up from below the window.
+            let depth = BoxShadow::new(px(0.), px(14.), rgb(brick::GROUND).into());
             shell.child(deferred(
                 div()
                     .absolute()
-                    .bottom(px(6. + 10. * shown))
+                    .bottom(px(20. - 28. * (1. - shown)))
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
                     .opacity(shown)
-                    .debug_selector(|| "feedback-toast".into())
-                    .max_w(gpui::relative(0.9))
-                    .right_4()
-                    .p_3()
-                    .text_sm()
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(rgb(LINE))
-                    .bg(rgb(NAV))
-                    .child(message),
+                    .child(
+                        div()
+                            .debug_selector(|| "feedback-toast".into())
+                            .max_w(gpui::relative(0.9))
+                            .px(px(16.))
+                            .py(px(10.))
+                            .rounded(px(7.))
+                            .bg(rgb(brick::HELD))
+                            .shadow(vec![edge(), depth.blur_radius(px(40.))])
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(message),
+                    ),
             ))
         })
         .when_some(self.library_context.as_ref(), |shell, menu| {
@@ -364,5 +395,6 @@ impl Render for CastleApp {
             self.dictation_overlay(window, cx)
                 .map(|view| deferred(view).with_priority(100)),
         )
+        .children(start.map(|start| self.brick.frame_times(start)))
     }
 }

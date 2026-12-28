@@ -32,6 +32,7 @@ default in `CONFIGURATION.local.md` following the [configuration guide](CONFIGUR
 See the [app guide](crates/castle_app/README.md) for signing, simulators and
 iPhone and iPad installation. The [architecture](ARCHITECTURE.md) and
 [CLI guide](crates/README.md) describe the Rust workspace.
+For all UI work, follow [Brick, Castle’s design standard](DESIGN.md).
 
 ## Tasks
 

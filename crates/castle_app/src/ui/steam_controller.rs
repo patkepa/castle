@@ -333,7 +333,7 @@ impl CastleApp {
                     cx.listener(|app, _, window, cx| app.refresh_controller(window, cx)),
                 ))
             })
-            .child(div().my_1().h(px(1.)).bg(rgb(crate::theme::LINE)))
+            .child(super::panel::joint())
             .children(bindings.map(|(control, action)| {
                 div()
                     .flex()

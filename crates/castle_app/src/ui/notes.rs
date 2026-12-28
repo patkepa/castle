@@ -1,23 +1,28 @@
+mod aside;
 pub(super) mod footnotes;
 
 use std::{path::PathBuf, time::Duration};
 
-use castle_runtime::{AppSnapshot, CatalogNote, NoteContent, github_slug};
+use castle_runtime::{AppSnapshot, CatalogNote, github_slug};
 use gpui::{
-    Anchor, AnyElement, App, Context, Div, FocusHandle, FontWeight, Pixels, ScrollAnchor,
-    ScrollHandle, SharedString, Stateful, Task, Window, anchored, canvas, deferred, div, point,
-    prelude::*, px, rgb,
+    Anchor, AnyElement, App, Context, Corners, Div, FocusHandle, FontWeight, ScrollAnchor,
+    ScrollHandle, SharedString, Stateful, Styled, Task, Window, anchored, canvas, deferred, div,
+    point, prelude::*, px, rgb, rgba,
 };
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 
 use self::footnotes::FootnoteNavigation;
 use super::{
     CastleApp,
+    brick::{self, Inks},
     canvas::CanvasText,
+    form_factor::Metrics,
     markdown::{self, Block, Inline, LinkPosition, ListItem, TableAlignment},
     markdown_help,
     media::{NoteAssetKind, markdown_image::local_markdown_image, web_url},
+    panel::afloat,
     playback::{NATIVE_PLAYBACK_AVAILABLE, PlaybackOwner},
+    reading,
 };
 use crate::{route::Route, theme::*};
 
@@ -31,29 +36,24 @@ impl TableAlignment {
     }
 }
 
-/// The narrowest page that fits the outline beside a note.
-const OUTLINE_MIN_WIDTH: f32 = 760.;
-
-pub(super) const LIST_MARGIN: f32 = 12.;
-pub(super) const LIST_ITEM_GAP: f32 = 4.;
-pub(super) const BULLET_INDENT: f32 = 16.;
-
-/// Center the bullet in the first part of the hanging indent.
-pub(super) fn bullet_column(indent: Pixels) -> Div {
-    div()
-        .flex_none()
-        .w(indent)
-        .pr(indent * 0.25)
-        .text_center()
-        .text_color(rgb(MUTED))
+/// The font and size of a note's title.
+pub(super) fn title_font<E: Styled>(title: E, metrics: &Metrics) -> E {
+    title
+        .font_family(TITLE_FONT)
+        .font_weight(FontWeight::BOLD)
+        .text_size(metrics.note_title_size)
+        .line_height(metrics.note_title_line_height)
 }
+
+/// The narrowest page that fits a panel beside a note.
+const PANEL_MIN_WIDTH: f32 = 760.;
 
 pub(super) fn horizontal_rule() -> Div {
     div()
         .debug_selector(|| "note-horizontal-rule".into())
         .w_full()
         .h(px(1.))
-        .bg(rgb(MUTED).opacity(0.4))
+        .bg(rgb(LINE))
 }
 
 struct MentionTarget<'a> {
@@ -67,11 +67,26 @@ struct ReaderLayout<'a> {
     after_list: bool,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct InlineNavigation<'a> {
     mention: Option<&'a MentionTarget<'a>>,
     footnotes: Option<&'a FootnoteNavigation>,
     highlight: Option<(LinkPosition, gpui::Rgba)>,
+    /// Text in a panel, which has the size of the text around it.
+    small: bool,
+    inks: Inks,
+}
+
+impl Default for InlineNavigation<'_> {
+    fn default() -> Self {
+        Self {
+            mention: None,
+            footnotes: None,
+            highlight: None,
+            small: false,
+            inks: Inks::ON_STONE,
+        }
+    }
 }
 
 impl CastleApp {
@@ -87,9 +102,13 @@ impl CastleApp {
             return editor;
         }
         let Some(note) = reader_note(library, note_id) else {
-            return self
-                .render_deleted_note(note_id, cx)
-                .unwrap_or_else(|| div().p_8().child("Note not found").into_any_element());
+            return self.render_deleted_note(note_id, cx).unwrap_or_else(|| {
+                self.render_missing(
+                    "This note isn’t here",
+                    "It may have been moved, renamed or put in the Trash.",
+                    cx,
+                )
+            });
         };
         let content = if note.content_path == markdown_help::CONTENT_PATH {
             Some(&markdown_help::DOCUMENT.1)
@@ -102,80 +121,14 @@ impl CastleApp {
                 .child("Note content is unavailable")
                 .into_any_element();
         };
-        let outline = !content.headings.is_empty();
-        let has_aside = outline || !content.backlinks.is_empty();
-        let beside =
-            !self.on_phone() && window.viewport_size().width >= px(760. + self.sidebar_width());
+        // Without room beside the note, the notes that link to it go below it.
+        // The phone shows neither.
+        let beside = !self.on_phone() && self.page_width(window) >= PANEL_MIN_WIDTH;
+        let panel = beside
+            .then(|| self.note_panel(library, note_id, content, window, cx))
+            .flatten();
         if let Some(editor) = self.render_open_note(library, note, heading, beside, cx) {
-            if !beside || !has_aside {
-                return editor;
-            }
-            let count = outline_rows(content, outline);
-            let state = window.use_keyed_state(
-                SharedString::from(format!("editor-outline-{note_id}")),
-                cx,
-                |_, _| {
-                    gpui::ListState::new(count, gpui::ListAlignment::Top, px(120.))
-                        .with_uniform_item_height(px(30.))
-                },
-            );
-            let state = state.read(cx).clone();
-            if state.item_count() != count {
-                let top = state.logical_scroll_top();
-                state.reset_with_uniform_height(count, px(30.));
-                state.scroll_to(top);
-            }
-            let library = self
-                .library_state
-                .snapshot()
-                .expect("open note has a library")
-                .clone();
-            let id = note_id.to_owned();
-            let items = gpui::list(
-                state,
-                cx.processor(move |this, index: usize, _, cx| {
-                    let Some(content) = library.note_content(&id) else {
-                        return div().into_any_element();
-                    };
-                    let row = this.outline_row(&library, content, outline, index, cx);
-                    let row = div()
-                        .border_l_1()
-                        .border_color(rgb(LINE))
-                        .px_5()
-                        .when(index == 0, |row| row.pt_5())
-                        .when(index + 1 == count, |row| row.pb_5())
-                        .child(row);
-                    div()
-                        .when(index == 0, |row| row.pt_12())
-                        .child(row)
-                        .into_any_element()
-                }),
-            )
-            .size_full();
-            let aside = div()
-                .id("editor-outline")
-                .debug_selector(|| "note-outline".into())
-                .h_full()
-                .flex_none()
-                .w(px(280.))
-                .mr_8();
-            return div()
-                .w_full()
-                .h_full()
-                .min_w_0()
-                .flex_1()
-                .flex()
-                .justify_center()
-                .child(
-                    div()
-                        .min_w_0()
-                        .flex_1()
-                        .max_w(px(1120.))
-                        .flex()
-                        .child(div().flex_1().min_w_0().child(editor))
-                        .child(aside.child(items)),
-                )
-                .into_any_element();
+            return self.note_page(editor, panel, window, cx);
         }
 
         let mut article = div()
@@ -186,11 +139,13 @@ impl CastleApp {
                     self.library_context_target(article, Route::Note(note.id.clone()), false, cx)
                 },
             )
+            .w_full()
             .min_w_0()
-            .max_w(px(780.0))
-            .flex_1()
+            .max_w(super::note_editor::PAGE_WIDTH)
+            .mx_auto()
             .px(self.metrics().reader_inset_x)
-            .py(self.metrics().reader_inset_y)
+            .pt(self.metrics().reader_inset_y)
+            .pb(px(140.))
             .child(self.note_header(note))
             .children(self.render_note_playback(note_id, None, cx))
             .when_some(self.note_media_error.as_ref(), |article, error| {
@@ -238,6 +193,7 @@ impl CastleApp {
             highlight: tint.as_ref().and_then(|(anchor, color)| {
                 LinkPosition::from_anchor(anchor).map(|position| (position, *color))
             }),
+            ..InlineNavigation::default()
         };
         let mut after_list = false;
         for (index, mut block) in blocks.into_iter().enumerate() {
@@ -281,53 +237,74 @@ impl CastleApp {
             after_list = is_list;
         }
 
-        // Without room beside the note, its connections go below it. The phone
-        // shows neither.
-        let outline_beside =
-            has_aside && !self.on_phone() && self.page_width(window) >= OUTLINE_MIN_WIDTH;
-        let outline_below = !self.on_phone() && !outline_beside && !content.backlinks.is_empty();
+        let backlinks = (!beside)
+            .then(|| self.note_backlinks(library, content, cx))
+            .flatten();
         let reader = div()
             .id(SharedString::from(format!("note-reader-{note_id}")))
             .min_h_0()
             .flex_1()
             .overflow_y_scroll()
             .track_scroll(&self.note_scroll)
-            .bg(rgb(CANVAS))
-            .pb(self.scroll_clearance())
-            .child(
-                div()
-                    .max_w(px(if outline_beside { 1120. } else { 780. }))
-                    .mx_auto()
-                    .flex()
-                    .map(|layout| {
-                        if outline_below {
-                            layout.flex_col()
-                        } else {
-                            layout.items_start()
-                        }
-                    })
-                    .child(article)
-                    .when(outline_beside || outline_below, |layout| {
-                        layout.child(self.note_outline(library, content, outline_beside, cx))
-                    }),
-            );
-        div()
+            .child(article.children(backlinks));
+        let page = div()
             .relative()
+            .size_full()
             .flex()
             .flex_col()
-            .flex_1()
             .min_h_0()
             .min_w_0()
-            .child(reader)
+            .child(reader);
+        self.note_page(page.into_any_element(), panel, window, cx)
+    }
+
+    /// A note on its own stone, with a panel beside it.
+    fn note_page(
+        &self,
+        note: AnyElement,
+        panel: Option<Div>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let note = div()
+            .relative()
+            .size_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(note)
+            .children(self.note_ink_tools(window, cx));
+
+        let corners = Corners {
+            bottom_right: match panel {
+                Some(_) => brick::CORNER,
+                None => brick::OUTER_CORNER,
+            },
+            ..Corners::all(brick::CORNER)
+        };
+        let paper = self.brick.stone(None).base(-2.).share(0.08);
+        let paper = self
+            .brick
+            .slab_of(paper.corners(corners))
+            .h_full()
+            .flex_1()
+            .min_w_0()
+            .child(note);
+        div()
+            .w_full()
+            .min_w_0()
+            .min_h_0()
+            .flex_1()
+            .flex()
+            .gap(px(brick::GAP))
+            .child(paper)
+            .children(panel)
             .into_any_element()
     }
 
-    pub(super) fn note_header(&self, note: &CatalogNote) -> impl IntoElement {
-        div().pb_7().border_b_1().border_color(rgb(LINE)).child(
-            div()
-                .text_size(self.metrics().note_title_size)
-                .line_height(self.metrics().note_title_line_height)
-                .font_weight(FontWeight::BOLD)
+    pub(super) fn note_header(&self, note: &CatalogNote) -> Div {
+        div().child(
+            title_font(div(), self.metrics())
                 .text_color(rgb(TEXT))
                 .child(note.title.clone()),
         )
@@ -368,42 +345,42 @@ impl CastleApp {
         match block {
             Block::Heading {
                 level, id, parts, ..
-            } => div()
-                .id(SharedString::from(format!("heading-{id}-{index}")))
-                .anchor_scroll(layout.heading)
-                .mt(px(if level == 1 { 38.0 } else { 28.0 }))
-                .mb_3()
-                .text_size(px(match level {
-                    1 => 32.0,
-                    2 => 26.0,
-                    3 => 21.0,
-                    _ => 17.0,
-                }))
-                .line_height(px(match level {
-                    1 => 38.0,
-                    2 => 32.0,
-                    _ => 26.0,
-                }))
-                .font_weight(FontWeight::BOLD)
-                .text_color(rgb(TEXT))
-                .child(
-                    self.inline_row(parts, source_id, layout.inline, cx)
-                        .text_color(rgb(TEXT)),
-                )
-                .into_any_element(),
+            } => {
+                let heading = reading::heading(level);
+                div()
+                    .id(SharedString::from(format!("heading-{id}-{index}")))
+                    .anchor_scroll(layout.heading)
+                    .mt(px(heading.above))
+                    .mb(px(heading.below - reading::PARAGRAPH_GAP))
+                    .font_family(HEAD_FONT)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(heading.size))
+                    .line_height(px(heading.line))
+                    .child(
+                        self.inline_row(parts, source_id, layout.inline, cx)
+                            .text_color(rgb(TEXT)),
+                    )
+                    .into_any_element()
+            }
             Block::Paragraph(parts) => self
                 .inline_row(parts, source_id, layout.inline, cx)
-                .mt(px(if layout.after_list { LIST_MARGIN } else { 20. }))
-                .text_base()
-                .line_height(px(28.0))
+                .mt(px(if layout.after_list {
+                    reading::LIST_GAP
+                } else {
+                    reading::PARAGRAPH_GAP
+                }))
+                .text_size(px(reading::BODY.0))
+                .line_height(px(reading::BODY.1))
                 .into_any_element(),
             Block::Quote(blocks) => div()
-                .mt_6()
-                .pl_5()
-                .py_2()
-                .border_l_2()
-                .border_color(rgb(ACCENT))
-                .text_color(rgb(TEXT_SECONDARY))
+                .my(px(reading::BLOCK_GAP))
+                .px(px(reading::QUOTE_INSET))
+                .py(px(reading::QUOTE_PADDING))
+                .rounded(reading::INSET_CORNER)
+                .bg(rgb(reading::INSET))
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(reading::QUOTE.0))
+                .line_height(px(reading::QUOTE.1))
                 .children(self.render_markdown_children(
                     blocks,
                     source_id,
@@ -414,34 +391,33 @@ impl CastleApp {
                 .into_any_element(),
             Block::List { start, items } => self
                 .render_markdown_list(items, start, source_id, library, layout.inline, cx)
-                .mt(px(LIST_MARGIN))
+                .mt(px(reading::PARAGRAPH_GAP))
                 .into_any_element(),
             Block::Code { language, code } => div()
-                .mt_6()
-                .border_1()
-                .border_color(rgb(LINE))
-                .bg(rgb(PANEL))
+                .relative()
+                .my(px(reading::BLOCK_GAP))
+                .px(px(18.))
+                .py(px(14.))
+                .rounded(reading::INSET_CORNER)
+                .bg(rgb(reading::INSET))
+                .font_family(CODE_FONT)
+                .text_size(px(reading::CODE.0))
+                .line_height(px(reading::CODE.1))
+                .text_color(rgb(TEXT_SECONDARY))
+                .child(code)
                 .when(!language.is_empty(), |block| {
                     block.child(
                         div()
-                            .px_4()
-                            .py_2()
-                            .border_b_1()
-                            .border_color(rgb(LINE))
-                            .text_size(px(9.0))
-                            .text_color(rgb(MUTED))
-                            .child(language.to_uppercase()),
+                            .absolute()
+                            .top(px(6.))
+                            .right(px(12.))
+                            .font_family(UI_FONT)
+                            .text_size(px(12.))
+                            .line_height(px(18.))
+                            .text_color(rgb(STILL))
+                            .child(language),
                     )
                 })
-                .child(
-                    div()
-                        .p_5()
-                        .font_family(CODE_FONT)
-                        .text_sm()
-                        .line_height(px(22.0))
-                        .text_color(rgb(TEXT_SECONDARY))
-                        .child(code),
-                )
                 .into_any_element(),
             Block::Table {
                 alignments,
@@ -449,10 +425,10 @@ impl CastleApp {
                 rows,
             } => {
                 let mut table = div()
-                    .mt_6()
-                    .border_t_1()
-                    .border_l_1()
-                    .border_color(rgb(LINE));
+                    .mt(px(reading::LIST_GAP))
+                    .mb(px(reading::BLOCK_GAP))
+                    .text_size(px(reading::TABLE.0))
+                    .line_height(px(reading::TABLE.1));
                 for (index, row) in std::iter::once(headers).chain(rows).enumerate() {
                     table = table.child(self.table_row(
                         row,
@@ -474,7 +450,9 @@ impl CastleApp {
                 })
                 .into_any_element()
             }
-            Block::Rule => horizontal_rule().mt_5().into_any_element(),
+            Block::Rule => horizontal_rule()
+                .my(px(reading::RULE_GAP))
+                .into_any_element(),
         }
     }
 
@@ -655,29 +633,34 @@ impl CastleApp {
         inline: InlineNavigation<'_>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let mut list = div().flex().flex_col().gap(px(LIST_ITEM_GAP));
+        let mut list = div().flex().flex_col().gap(px(reading::ITEM_GAP));
+        let (size, line) = if inline.small {
+            (UI_SIZE, UI_LINE)
+        } else {
+            reading::BODY
+        };
         for (item_index, item) in items.into_iter().enumerate() {
+            let (indent, line) = (px(reading::ITEM_INDENT), px(line));
             let marker = if start.is_none() && item.checked.is_none() {
-                bullet_column(px(BULLET_INDENT))
+                reading::bullet_column(indent, line, true)
             } else {
+                let label = markdown::list_marker_label(start, item_index, item.checked);
                 div()
-                    .w(px(22.))
-                    .mr_3()
+                    .min_w(indent)
+                    .pr(px(3.))
                     .flex_none()
-                    .text_color(rgb(ACCENT_HOVER))
+                    .text_color(rgb(MUTED))
+                    .figures()
+                    .child(label)
             };
             list = list.child(
                 div()
                     .id(("list-item", item_index))
                     .flex()
                     .items_start()
-                    .text_base()
-                    .line_height(px(26.0))
-                    .child(marker.child(markdown::list_marker_label(
-                        start,
-                        item_index,
-                        item.checked,
-                    )))
+                    .text_size(px(size))
+                    .line_height(line)
+                    .child(marker)
                     .child(div().min_w_0().flex_1().flex().flex_col().gap_1().children(
                         self.render_markdown_children(item.blocks, source_id, library, inline, cx),
                     )),
@@ -694,11 +677,11 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> Div {
         let body = div()
-            .text_sm()
-            .line_height(px(20.))
+            .text_size(px(UI_SIZE))
+            .line_height(px(UI_LINE))
             .flex()
             .flex_col()
-            .gap_1();
+            .gap(px(8.));
         let Some(library) = self.library_state.snapshot() else {
             return body.child(description.to_owned());
         };
@@ -706,7 +689,10 @@ impl CastleApp {
             markdown::parse(description),
             note_id,
             library,
-            InlineNavigation::default(),
+            InlineNavigation {
+                small: true,
+                ..InlineNavigation::default()
+            },
             cx,
         ))
     }
@@ -760,19 +746,25 @@ impl CastleApp {
         inline: InlineNavigation<'_>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let mut row = div().id(("reader-table-row", index)).flex();
+        let mut row = div()
+            .id(("reader-table-row", index))
+            .flex()
+            .gap(px(reading::CELL_GAP))
+            .when(index > 1, |row| row.mt(px(reading::CELL_GAP)));
         for (column, cell) in cells.into_iter().enumerate() {
             row = row.child(
                 div()
                     .id(("reader-table-cell", column))
                     .min_w(px(120.0))
                     .flex_1()
-                    .p_3()
-                    .border_r_1()
-                    .border_b_1()
-                    .border_color(rgb(LINE))
-                    .bg(rgb(if index == 0 { PANEL } else { CANVAS }))
-                    .when(index == 0, |cell| cell.font_weight(FontWeight::BOLD))
+                    .px(px(12.))
+                    .map(|cell| {
+                        if index == 0 {
+                            cell.pt(px(3.)).pb(px(5.)).font_weight(FontWeight::MEDIUM)
+                        } else {
+                            cell.py(px(9.)).rounded(px(3.)).bg(rgb(reading::INSET))
+                        }
+                    })
                     .child(
                         alignments[column]
                             .layout_cell(self.inline_row(cell, source_id, inline, cx)),
@@ -798,7 +790,7 @@ impl CastleApp {
         parts: Vec<Inline>,
         source_id: &str,
         footnotes: Option<&FootnoteNavigation>,
-        zoom: f64,
+        (zoom, inks): (f64, Inks),
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         self.render_inline_row(
@@ -808,11 +800,11 @@ impl CastleApp {
             InlineNavigation {
                 mention: None,
                 footnotes,
-                highlight: None,
+                inks,
+                ..InlineNavigation::default()
             },
             cx,
         )
-        .text_color(rgb(TEXT_SECONDARY))
     }
 
     fn render_inline_row(
@@ -825,6 +817,7 @@ impl CastleApp {
     ) -> gpui::Div {
         let inside_canvas = canvas_zoom.is_some();
         let zoom = canvas_zoom.unwrap_or(1.);
+        let inks = inline.inks;
         if inside_canvas && let [Inline::Text(text)] = parts.as_slice() {
             return div()
                 .min_w_0()
@@ -860,7 +853,7 @@ impl CastleApp {
                         .id(("strong", index))
                         .min_w_0()
                         .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(TEXT))
+                        .text_color(rgb(inks.title))
                         .child(self.render_inline_row(parts, source_id, canvas_zoom, inline, cx)),
                 ),
                 Inline::Emphasis(parts) => {
@@ -905,10 +898,21 @@ impl CastleApp {
                     div()
                         .mx_1()
                         .px_1()
-                        .bg(rgb(PANEL))
+                        .rounded(px(3.))
+                        .bg(rgba(if inks == Inks::ON_WHITE {
+                            inks.ground
+                        } else {
+                            reading::CODE_GROUND
+                        }))
                         .font_family(CODE_FONT)
-                        .text_sm()
-                        .text_color(rgb(TEXT))
+                        .text_size(px(if inside_canvas {
+                            12. * zoom as f32
+                        } else if inline.small {
+                            12.
+                        } else {
+                            14.
+                        }))
+                        .text_color(rgb(inks.title))
                         .child(if inside_canvas {
                             CanvasText::new(text, zoom).into_any_element()
                         } else {
@@ -932,7 +936,7 @@ impl CastleApp {
                         .snapshot()
                         .and_then(|library| reader_note(library, &note_id));
                     let id = format!("internal-link-{index}-{note_id}");
-                    let link = markdown_link(id.clone(), inside_canvas)
+                    let link = markdown_link(id.clone(), inside_canvas, inks)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if inside_canvas {
                                 cx.stop_propagation();
@@ -974,11 +978,14 @@ impl CastleApp {
                         label,
                         source_id,
                         canvas_zoom,
-                        InlineNavigation::default(),
+                        InlineNavigation {
+                            inks,
+                            ..InlineNavigation::default()
+                        },
                         cx,
                     );
                     let source_id = source_id.to_owned();
-                    let link = markdown_link(id.clone(), inside_canvas)
+                    let link = markdown_link(id.clone(), inside_canvas, inks)
                         .when_some(
                             inline
                                 .highlight
@@ -1084,192 +1091,6 @@ impl CastleApp {
             ReaderLink::Unresolved => {}
         }
     }
-
-    fn note_outline(
-        &self,
-        library: &AppSnapshot,
-        content: &NoteContent,
-        beside: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let aside = div()
-            .debug_selector(|| "note-outline".into())
-            .flex_none()
-            .border_color(rgb(LINE))
-            .map(|aside| {
-                if beside {
-                    aside.w(px(280.0)).mt_12().mr_8().p_5().border_l_1()
-                } else {
-                    aside
-                        .mx(self.metrics().reader_inset_x)
-                        .mb_12()
-                        .pt_5()
-                        .border_t_1()
-                }
-            });
-
-        let show_outline = beside && !content.headings.is_empty();
-        aside.children(
-            (0..outline_rows(content, show_outline))
-                .map(|index| self.outline_row(library, content, show_outline, index, cx)),
-        )
-    }
-
-    fn outline_row(
-        &self,
-        library: &AppSnapshot,
-        content: &NoteContent,
-        show_outline: bool,
-        index: usize,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        if show_outline && index == 0 {
-            return self.outline_label("On this page").into_any_element();
-        }
-        if show_outline && let Some(heading) = content.headings.get(index - 1) {
-            let heading_id = heading.id.clone();
-            let route = Route::Note(content.id.clone());
-            return div()
-                .id(SharedString::from(format!("outline-{}", heading.id)))
-                .tab_index(0)
-                .mt_2()
-                .ml(px((heading.depth.saturating_sub(1) * 10) as f32))
-                .truncate()
-                .text_xs()
-                .text_color(rgb(TEXT_SECONDARY))
-                .cursor_pointer()
-                .hover(|style| style.text_color(rgb(TEXT)))
-                .focus(|style| style.text_color(rgb(TEXT)))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.follow_reader_route(route.clone(), Some(heading_id.clone()), window, cx);
-                }))
-                .child(heading.label.clone())
-                .into_any_element();
-        }
-
-        let headings = if show_outline {
-            content.headings.len() + 1
-        } else {
-            0
-        };
-        self.connection_row(library, content, index - headings, cx)
-    }
-
-    pub(super) fn connection_row(
-        &self,
-        library: &AppSnapshot,
-        content: &NoteContent,
-        index: usize,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        if index == 0 {
-            return div()
-                .pt_6()
-                .pb_1()
-                .child(self.outline_label(format!("Connections ({})", content.backlinks.len())))
-                .into_any_element();
-        }
-        let backlink = &content.backlinks[index - 1];
-        let Some(note) = library.note_by_id(&backlink.source_note_id) else {
-            return div().into_any_element();
-        };
-        let route = Route::Note(note.id.clone());
-        let id = note.id.clone();
-        let expanded = self.expanded_backlink.as_ref() == Some(&id);
-        let count = backlink.occurrences.len();
-        let title = markdown_link("source-note".into(), false)
-            .min_w_0()
-            .flex_1()
-            .truncate()
-            .text_size(px(13.))
-            .font_weight(FontWeight::MEDIUM)
-            .on_click(cx.listener({
-                let route = route.clone();
-                move |this, _, window, cx| this.follow_reader_route(route.clone(), None, window, cx)
-            }))
-            .child(note.title.clone());
-        let toggle = super::controls::toolbar_button(SharedString::from(format!("mentions-{id}")))
-            .size(px(26.))
-            .p_0()
-            .accessibility_label(format!(
-                "{} mentions in {}",
-                if expanded { "Hide" } else { "Show" },
-                note.title
-            ))
-            .aria_expanded(expanded)
-            .child(super::icons::motion::disclosure(expanded, 14, MUTED))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.expanded_backlink = (!expanded).then(|| id.clone());
-                if let Some(open) = &this.open_note {
-                    open.refresh_connections(cx);
-                }
-                cx.notify();
-            }));
-        let mut group = div()
-            .id(SharedString::from(format!("backlink-{}", note.id)))
-            .child(
-                div()
-                    .flex()
-                    .gap_1()
-                    .items_center()
-                    .min_h(px(30.))
-                    .child(title)
-                    .when(count > 1, |row| {
-                        row.child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(MUTED))
-                                .child(count.to_string()),
-                        )
-                    })
-                    .when(count > 0, |row| row.child(toggle)),
-            );
-        if expanded {
-            for (index, occurrence) in backlink.occurrences.iter().enumerate() {
-                let anchor = occurrence.anchor_id.clone();
-                let route = route.clone();
-                let excerpt = super::preview::plain_preview(&occurrence.context);
-                group = group.child(
-                    markdown_link(anchor.clone(), false)
-                        .mb_2()
-                        .text_xs()
-                        .text_color(rgb(TEXT_SECONDARY))
-                        .line_clamp(4)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.follow_reader_route(
-                                route.clone(),
-                                Some(anchor.clone()),
-                                window,
-                                cx,
-                            );
-                        }))
-                        .child(if excerpt.is_empty() {
-                            format!("Mention {}", index + 1)
-                        } else {
-                            excerpt
-                        }),
-                );
-            }
-        }
-        group.into_any_element()
-    }
-
-    fn outline_label(&self, label: impl Into<SharedString>) -> impl IntoElement {
-        div()
-            .text_xs()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(rgb(MUTED))
-            .child(label.into())
-    }
-}
-
-fn outline_rows(content: &NoteContent, show_outline: bool) -> usize {
-    let headings = if show_outline {
-        content.headings.len() + 1
-    } else {
-        0
-    };
-    headings + content.backlinks.len() + usize::from(!content.backlinks.is_empty())
 }
 
 pub(super) fn reader_note<'a>(library: &'a AppSnapshot, note_id: &str) -> Option<&'a CatalogNote> {
@@ -1390,14 +1211,20 @@ fn asset_route(source_file: &str, raw: &str) -> Option<String> {
     (!segments.is_empty()).then(|| format!("/{}", segments.join("/")))
 }
 
-fn markdown_link(id: String, inside_canvas: bool) -> gpui::Stateful<gpui::Div> {
+fn markdown_link(id: String, inside_canvas: bool, inks: Inks) -> gpui::Stateful<gpui::Div> {
+    let line = if inks == Inks::ON_WHITE {
+        0xb5b5b5
+    } else {
+        reading::LINK_LINE
+    };
     div()
         .id(SharedString::from(id))
         .tab_index(0)
         .cursor_pointer()
-        .text_color(rgb(ACCENT_HOVER))
-        .hover(|style| style.text_color(rgb(TEXT)))
-        .focus(|style| style.text_color(rgb(TEXT)))
+        .underline()
+        .text_decoration_color(rgb(line))
+        .hover(|style| style.text_color(rgb(inks.title)))
+        .focus_visible(|style| style.text_color(rgb(inks.title)).bg(rgba(inks.pointed)))
         .when(inside_canvas, |link| {
             link.on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
         })
@@ -1574,41 +1401,36 @@ struct NoteLinkPreview {
 
 impl NoteLinkPreview {
     fn card(&self) -> Div {
-        div()
+        afloat(div())
             .w(px(300.))
             .flex()
             .flex_col()
-            .gap_2()
-            .p_3()
-            .rounded_md()
-            .border_1()
-            .border_color(rgb(LINE))
-            .bg(rgb(PANEL))
-            .shadow_md()
-            .text_sm()
-            .text_color(rgb(TEXT))
+            .gap(px(6.))
+            .px(px(16.))
+            .py(px(14.))
+            .text_size(px(UI_SIZE))
+            .line_height(px(UI_LINE))
+            .text_color(rgb(QUIET))
             .child(
                 div()
-                    .text_xs()
-                    .text_color(rgb(MUTED))
-                    .child(self.section_label.clone()),
-            )
-            .child(
-                div()
+                    .font_family(HEAD_FONT)
                     .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(15.))
+                    .line_height(px(21.))
+                    .text_color(rgb(TEXT))
                     .child(self.title.clone()),
             )
             .child(
                 div()
                     .line_clamp(6)
-                    .text_color(rgb(TEXT_SECONDARY))
+                    .text_ellipsis()
                     .child(self.excerpt.clone()),
             )
             .child(
                 div()
-                    .text_xs()
-                    .text_color(rgb(ACCENT_HOVER))
-                    .child("Open note"),
+                    .mt(px(2.))
+                    .text_color(rgb(MUTED))
+                    .child(self.section_label.clone()),
             )
     }
 }

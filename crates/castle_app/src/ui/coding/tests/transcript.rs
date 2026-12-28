@@ -518,7 +518,8 @@ fn an_expanded_patch_scrolls_with_the_chat_and_reflows_when_resized(cx: &mut gpu
     );
     assert_eq!(wrapped.bottom(), next.top());
     let scroll = app.update(cx, |app, _| app.coding.current().transcript.list.clone());
-    scroll.scroll_by(px(9500.));
+    // The first line wraps, so this is a little above line 490.
+    scroll.scroll_by(patch::LINE_HEIGHT * 490.);
     app.update(cx, |_, cx| cx.notify());
     cx.run_until_parked();
     assert!(cx.debug_bounds("code-patch-line-0").is_none());
@@ -538,19 +539,9 @@ fn web_links_in_an_answer_open_in_the_browser(cx: &mut gpui::TestAppContext) {
     begin(&app, cx);
     let answer = "[The Rust reference on tokens](https://doc.rust-lang.org/reference/tokens.html)";
     update(&app, cx, vec![say("a", answer), Update::Finished(None)]);
-    let (copy, turn) = (
-        cx.debug_bounds("code-copy-0").unwrap(),
-        app.update(cx, |app, _| {
-            app.coding
-                .current()
-                .transcript
-                .list
-                .bounds_for_item(0)
-                .unwrap()
-        }),
-    );
+    let copy = cx.debug_bounds("code-copy-0").unwrap();
     // The answer is the line above its actions.
-    let line = gpui::point(turn.left() + px(30.), copy.top() - px(18.));
+    let line = gpui::point(copy.left() + px(30.), copy.top() - px(18.));
     cx.simulate_click(line, Modifiers::default());
     cx.run_until_parked();
     assert_eq!(

@@ -25,7 +25,8 @@ use super::form::quick::date_choices;
 use crate::{
     theme::*,
     ui::{
-        CastleApp,
+        CastleApp, brick,
+        controls::stone_button,
         haptics::{self, Impact},
         icons::icon,
     },
@@ -41,7 +42,7 @@ const ACTION: f32 = 76.;
 const ACTIONS: f32 = 2. * ACTION;
 /// Past this the row follows the finger rightward more and more slowly.
 const LEAD: f32 = 120.;
-/// Settles a released row like UIKit, without bouncing past its rest.
+/// Settles a released row without overshooting.
 const SETTLE: SpringConfig = SpringConfig::new(420.0, 41.0, 1.0);
 const IDLE: u32 = 0x3a3a3c;
 const DATE: u32 = 0x5e5ce6;
@@ -290,9 +291,6 @@ impl CastleApp {
         };
         let armed = swipe.map(|swipe| swipe.armed);
         let row = row.relative().w_full();
-        let row = row.when(self.on_tablet() && !self.task_selected(&id), |row| {
-            row.bg(rgb(CANVAS))
-        });
         let row = match swipe {
             Some(swipe) if swipe.dragging => row.left(px(offset(swipe.travel))).into_any_element(),
             Some(swipe) => row
@@ -318,6 +316,7 @@ impl CastleApp {
             }))
             .when(leading, |track| {
                 track.child(leading_action(
+                    self.on_tablet(),
                     task.status == TaskStatus::Done,
                     armed == Some(Release::Complete),
                 ))
@@ -336,20 +335,30 @@ impl CastleApp {
             .inset_0()
             .flex()
             .justify_end()
-            .bg(rgb(DELETE));
+            .bg(rgb(if self.on_tablet() {
+                brick::GROUND
+            } else {
+                DELETE
+            }));
         if deleting {
             return layer
                 .items_center()
                 .pr_6()
-                .child(action_label("trash", "Delete"));
+                .child(action_label("trash", "Delete", TEXT));
         }
         if self.on_tablet() {
+            let layer = layer.gap(px(brick::GAP));
+            let slot = || {
+                self.brick
+                    .slab()
+                    .w(px(ACTION - brick::GAP))
+                    .h_full()
+                    .flex_none()
+            };
             // While the row springs shut, paint the colors underneath it but
             // remove the covered buttons from hit testing and VoiceOver.
             if !self.swipe_open_for(&task.id) {
-                return layer
-                    .child(div().w(px(ACTION)).h_full().bg(rgb(DATE)))
-                    .child(div().w(px(ACTION)).h_full());
+                return layer.child(slot()).child(slot());
             }
             let edit = task.id.clone();
             let trash = task.id.clone();
@@ -357,32 +366,40 @@ impl CastleApp {
             let label = if confirm { "Confirm" } else { "Trash" };
             return layer
                 .child(
-                    action_button("swipe-edit", DATE, cx)
-                        .accessibility_label(format!("Edit {}", task.title))
-                        .child(action_label("edit", "Edit"))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.close_task_swipe(cx);
-                            this.open_task_form(Some(&edit), window, cx);
-                        })),
+                    slot().child(
+                        stone_button("swipe-edit", cx)
+                            .px_0()
+                            .w_full()
+                            .accessibility_label(format!("Edit {}", task.title))
+                            .child(action_label("edit", "Edit", TEXT))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.close_task_swipe(cx);
+                                this.open_task_form(Some(&edit), window, cx);
+                            })),
+                    ),
                 )
                 .child(
-                    action_button("swipe-trash", DELETE, cx)
-                        .debug_selector(|| "swipe-trash".into())
-                        .accessibility_label(format!("{label} {}", task.title))
-                        .child(action_label("trash", label))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.request_delete_task(trash.clone(), cx);
-                            if confirm {
-                                this.close_task_swipe(cx);
-                            }
-                        })),
+                    slot().child(
+                        stone_button("swipe-trash", cx)
+                            .px_0()
+                            .w_full()
+                            .debug_selector(|| "swipe-trash".into())
+                            .accessibility_label(format!("{label} {}", task.title))
+                            .child(action_label("trash", label, DANGER))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.request_delete_task(trash.clone(), cx);
+                                if confirm {
+                                    this.close_task_swipe(cx);
+                                }
+                            })),
+                    ),
                 );
         }
         let delete = {
             let id = task.id.clone();
             action_button("phone-swipe-delete", DELETE, cx)
                 .accessibility_label(format!("Delete {}", task.title))
-                .child(action_label("trash", "Delete"))
+                .child(action_label("trash", "Delete", TEXT))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.close_task_swipe(cx);
                     this.request_delete_task(id.clone(), cx);
@@ -397,7 +414,7 @@ impl CastleApp {
         let id = task.id.clone();
         action_button("phone-swipe-date", DATE, cx)
             .accessibility_label(format!("Change the date of {}", task.title))
-            .child(action_label("calendar", "Date"))
+            .child(action_label("calendar", "Date", TEXT))
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                 let today = Local::now().date_naive();
                 let menu = date_choices(today).into_iter().fold(
@@ -434,22 +451,28 @@ impl CastleApp {
 }
 
 /// Uncovered by a swipe to the right: grey until letting go would act.
-fn leading_action(done: bool, armed: bool) -> Div {
+fn leading_action(tablet: bool, done: bool, armed: bool) -> Div {
+    let color = match (tablet, armed) {
+        (true, true) => BUTTON_HOVER,
+        (true, false) => RAISED,
+        (false, true) => ACCENT,
+        (false, false) => IDLE,
+    };
     div()
         .absolute()
         .inset_0()
         .flex()
         .items_center()
         .pl_6()
-        .bg(rgb(if armed { ACCENT } else { IDLE }))
+        .bg(rgb(color))
         .child(if done {
-            action_label("undo", "Reopen")
+            action_label("undo", "Reopen", TEXT)
         } else {
-            action_label("tick", "Done")
+            action_label("tick", "Done", TEXT)
         })
 }
 
-fn action_label(name: &'static str, label: &'static str) -> Div {
+fn action_label(name: &'static str, label: &'static str, ink: u32) -> Div {
     div()
         .flex()
         .flex_col()
@@ -457,8 +480,8 @@ fn action_label(name: &'static str, label: &'static str) -> Div {
         .gap_0p5()
         .text_xs()
         .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(rgb(TEXT))
-        .child(icon(name, 20, TEXT))
+        .text_color(rgb(ink))
+        .child(icon(name, 20, ink))
         .child(label)
 }
 

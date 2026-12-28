@@ -1,16 +1,21 @@
 mod model;
 
-use super::{CastleApp, muted, parse_color, people_button};
+use super::{CastleApp, PROFILE_WIDTH, profile::web_address};
 use crate::{
     route::Route,
     theme::*,
-    ui::map::{Coordinate, MapView, Marker, Precision},
+    ui::{
+        brick::GAP,
+        controls::{choice_button, panel_button},
+        map::{Coordinate, MapView, Marker, Precision},
+        panel::{PANEL_INSET, section_heading},
+        sentence::count,
+    },
 };
 use castle_runtime::{AppSnapshot, RelationshipView, SessionEpoch};
-use gpui::{AnyElement, Context, Div, Entity, FontWeight, SharedString, div, prelude::*, px, rgb};
+use gpui::{Context, Div, Entity, SharedString, Stateful, div, prelude::*, px, rgb};
 use model::{Location, map_locations};
 use std::{cell::RefCell, collections::HashSet};
-use url::Url;
 
 #[derive(Default)]
 pub(super) struct MapState {
@@ -46,14 +51,17 @@ impl CastleApp {
             .filter(|_| self.people.shows_map())
     }
 
-    pub(super) fn render_people_map(
+    /// The map, with its places brought up to date with the library.
+    fn people_map(
         &self,
         library: &AppSnapshot,
         view: &RelationshipView,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> Entity<MapView> {
         let map = self.people.map.surface.get_or_init(|| {
-            let surface = cx.new(|cx| MapView::new(self.launcher.cache_root(), cx));
+            let brick = self.brick.clone();
+            let surface =
+                cx.new(|cx| MapView::new(self.launcher.cache_root(), cx).with_brick(brick));
             cx.subscribe(&surface, |_, _, _: &crate::ui::map::MarkerSelected, cx| {
                 cx.notify()
             })
@@ -64,220 +72,229 @@ impl CastleApp {
         let mut data = self.people.map.data.borrow_mut();
         if data.as_ref().is_none_or(|data| data.key != key) {
             let locations = map_locations(view);
-            let people_count = locations
-                .iter()
-                .flat_map(|location| &location.placements)
-                .map(|placement| &placement.person_id)
-                .collect::<HashSet<_>>()
-                .len();
-            let cities = locations
-                .iter()
-                .filter(|location| location.precision == Precision::City)
-                .count();
-            let addresses = locations.len() - cities;
-            let summary = format!(
-                "{people_count} {} · {addresses} {} · {cities} {}",
-                if people_count == 1 {
-                    "person"
-                } else {
-                    "people"
-                },
-                if addresses == 1 {
-                    "address"
-                } else {
-                    "addresses"
-                },
-                if cities == 1 {
-                    "city zone"
-                } else {
-                    "city zones"
-                },
-            );
-
             let markers = locations
                 .iter()
                 .map(|location| Marker {
                     id: location.id.clone(),
                     coordinate: location.coordinate,
                     precision: location.precision,
-                    color: parse_color(&location.color),
                     count: location.people_count(),
                 })
                 .collect();
             map.update(cx, |map, cx| map.set_markers(markers, cx));
             *data = Some(MapData {
                 key,
+                summary: summary(&locations),
                 locations,
-                summary,
             });
         }
-        let data = data.as_ref().unwrap();
-        let locations = &data.locations;
+        map.clone()
+    }
+
+    pub(super) fn people_map_summary(
+        &self,
+        library: &AppSnapshot,
+        view: &RelationshipView,
+        cx: &mut Context<Self>,
+    ) -> String {
+        self.people_map(library, view, cx);
+        let data = self.people.map.data.borrow();
+        data.as_ref()
+            .map_or_else(String::new, |data| data.summary.clone())
+    }
+
+    pub(super) fn render_people_map(
+        &self,
+        library: &AppSnapshot,
+        view: &RelationshipView,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let map = self.people_map(library, view, cx);
+        let data = self.people.map.data.borrow();
+        let locations = data.as_ref().map_or(&[][..], |data| &data.locations);
         let selected = map
             .read(cx)
             .selected()
             .and_then(|id| locations.iter().find(|location| location.id == id));
-        let pane = div().flex().flex_col().flex_1().min_h_0();
-        #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
-        let pane = {
-            let owner = cx.weak_entity();
-            pane.child(
-                gpui::canvas(
-                    move |_, window, cx| super::super::canvas::listen_magnify(owner, window, cx),
-                    |_, _, _, _| {},
-                )
-                .absolute(),
-            )
-        };
-        pane.child(
-            div()
-                .px_4()
-                .py_2()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .border_b_1()
-                .border_color(rgb(LINE))
-                .child(muted(data.summary.clone()))
-                .child(muted("● Exact address    ◯ City only")),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_1()
-                .min_h_0()
-                .min_w_0()
-                .child(map.clone())
-                .child(self.render_map_locations(locations, selected, cx)),
-        )
-    }
-
-    fn render_map_locations(
-        &self,
-        locations: &[Location],
-        selected: Option<&Location>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let mut sidebar = div()
+        let list = div()
             .id("people-map-locations")
-            .w(px(288.))
-            .flex_none()
+            .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .px(px(PANEL_INSET))
+            .pb(px(24.));
+        let list = match selected {
+            Some(location) => list.child(self.map_location(location, locations, cx)),
+            None => list
+                .pt(px(4.))
+                .child(section_heading("Places"))
+                .when(locations.is_empty(), |list| {
+                    list.child(
+                        div()
+                            .text_color(rgb(MUTED))
+                            .child("Nobody has a place on the map yet. Run the location sync to add coordinates to person notes."),
+                    )
+                })
+                .children(locations.iter().map(|location| self.map_row(location, cx))),
+        };
+        div()
             .flex()
-            .flex_col()
-            .gap_3()
-            .p_4()
-            .border_l_1()
-            .border_color(rgb(LINE))
-            .bg(rgb(NAV));
-        if let Some(location) = selected {
-            sidebar = sidebar
-                .child(
-                    people_button("people-map-show-all", "All locations", false).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.people
-                                .map
-                                .surface
-                                .get()
-                                .unwrap()
-                                .update(cx, |map, cx| map.select(None, cx));
-                            cx.notify();
-                        }),
-                    ),
-                )
-                .child(
-                    div()
-                        .text_lg()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(location.address.clone()),
-                )
-                .child(muted(if location.precision == Precision::City {
-                    "City area · exact address unknown"
-                } else {
-                    "Exact address"
-                }))
-                .child(self.location_zoom(location, "Zoom to location", cx))
-                .when_some(
-                    Url::parse(&location.maps_url)
-                        .ok()
-                        .filter(|url| matches!(url.scheme(), "http" | "https")),
-                    |sidebar, url| {
-                        sidebar.child(
-                            people_button("people-map-open-maps", "Open in Maps", false).on_click(
-                                cx.listener(move |_, _, _, cx| cx.open_url(url.as_str())),
-                            ),
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .gap(px(GAP))
+            .map(|pane| {
+                #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
+                let pane = {
+                    let owner = cx.weak_entity();
+                    pane.child(
+                        gpui::canvas(
+                            move |_, window, cx| {
+                                super::super::canvas::listen_magnify(owner, window, cx)
+                            },
+                            |_, _, _, _| {},
                         )
-                    },
-                )
-                .children(location.placements.iter().map(|placement| {
-                    let id = placement.note_id.clone();
-                    let other = locations
-                        .iter()
-                        .filter(|candidate| candidate.id != location.id)
-                        .filter(|candidate| {
-                            candidate
-                                .placements
-                                .iter()
-                                .any(|other| other.person_id == placement.person_id)
-                        });
-                    div()
-                        .id(SharedString::from(format!(
-                            "people-map-placement-{}",
-                            placement.id
-                        )))
-                        .p_2()
-                        .rounded_sm()
-                        .bg(rgb(PANEL))
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(
-                            people_button(
-                                SharedString::from(format!("people-map-note-{}", placement.id)),
-                                placement.name.clone(),
-                                false,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    this.navigate(Route::Note(id.clone()), cx);
-                                    this.focus_shell(window, cx);
-                                },
-                            )),
-                        )
-                        .child(muted(placement.label.clone()))
-                        .children(other.map(|other| self.location_zoom(other, &other.address, cx)))
-                }));
-        } else {
-            sidebar = sidebar.child(div().font_weight(FontWeight::SEMIBOLD).child("Locations"))
-                .when(locations.is_empty(), |pane| pane.child(muted("No mapped locations. Run the location sync to add coordinates to person notes.")))
-                .children(locations.iter().map(|location| self.location_zoom(location, &location.address, cx)));
-        }
-        sidebar.into_any_element()
+                        .absolute(),
+                    )
+                };
+                pane.child(map)
+            })
+            .child(
+                self.side_panel()
+                    .w(px(PROFILE_WIDTH - GAP))
+                    .flex_none()
+                    .child(list),
+            )
     }
 
-    fn location_zoom(
+    /// One place, and everyone who can be found there.
+    fn map_location(
         &self,
         location: &Location,
-        title: &str,
+        locations: &[Location],
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Div {
+        let show_all = panel_button("people-map-show-all", "cross", "All places", cx).on_click(
+            cx.listener(|this, _, _, cx| {
+                if let Some(map) = this.people.map.surface.get() {
+                    map.update(cx, |map, cx| map.select(None, cx));
+                }
+                cx.notify();
+            }),
+        );
+        let precision = match location.precision {
+            Precision::City => "Somewhere in the city",
+            _ => "Exact address",
+        };
         let id = location.id.clone();
-        people_button(
-            SharedString::from(format!("people-map-show-{id}")),
-            title.to_owned(),
-            false,
-        )
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.people
-                .map
-                .surface
-                .get()
-                .unwrap()
-                .update(cx, |map, cx| map.focus_marker(&id, cx));
-            cx.notify();
-        }))
-        .into_any_element()
+        let zoom = choice_button("people-map-zoom", "Zoom in", true, cx)
+            .on_click(cx.listener(move |this, _, _, cx| this.show_on_map(&id, cx)));
+        let open = web_address(&location.maps_url).map(|address| {
+            choice_button("people-map-open-maps", "Open in Maps", true, cx)
+                .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&address)))
+        });
+        let button = |button: gpui_kit::component::button::Button| {
+            div()
+                .h(px(30.))
+                .rounded(px(6.))
+                .bg(rgb(BUTTON))
+                .child(button.px(px(12.)).rounded(px(6.)))
+        };
+        div()
+            .pt(px(20.))
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .mr(px(10. - PANEL_INSET))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_family(HEAD_FONT)
+                            .text_size(px(21.))
+                            .line_height(px(27.))
+                            .child(location.address.clone()),
+                    )
+                    .child(show_all),
+            )
+            .child(div().mt(px(6.)).text_color(rgb(MUTED)).child(precision))
+            .child(
+                div()
+                    .mt(px(14.))
+                    .flex()
+                    .gap(px(6.))
+                    .child(button(zoom))
+                    .children(open.map(button)),
+            )
+            .child(section_heading("People here"))
+            .children(location.placements.iter().map(|placement| {
+                let id = placement.note_id.clone();
+                let elsewhere = locations.iter().filter(|other| {
+                    let mut people = other.placements.iter();
+                    other.id != location.id
+                        && people.any(|other| other.person_id == placement.person_id)
+                });
+                let row = self
+                    .link_row(
+                        format!("people-map-note-{}", placement.id),
+                        placement.name.clone(),
+                        placement.label.clone(),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.navigate(Route::Note(id.clone()), cx);
+                        this.focus_shell(window, cx);
+                    }));
+                let others = elsewhere.map(|other| self.map_row(other, cx).pl(px(24.)));
+                let others = others.collect::<Vec<_>>();
+                div().child(row).children(others)
+            }))
     }
+
+    fn map_row(&self, location: &Location, cx: &mut Context<Self>) -> Stateful<Div> {
+        let id = location.id.clone();
+        let people = location.people_count();
+        self.link_row(
+            SharedString::from(format!("people-map-show-{id}")),
+            location.address.clone(),
+            count(people as i64, "1 person", "people"),
+        )
+        .on_click(cx.listener(move |this, _, _, cx| this.show_on_map(&id, cx)))
+    }
+
+    fn show_on_map(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(map) = self.people.map.surface.get() {
+            map.update(cx, |map, cx| map.focus_marker(id, cx));
+        }
+        cx.notify();
+    }
+}
+
+/// "10 people at 3 addresses and in 5 cities"
+fn summary(locations: &[Location]) -> String {
+    let people = locations
+        .iter()
+        .flat_map(|location| &location.placements)
+        .map(|placement| &placement.person_id)
+        .collect::<HashSet<_>>();
+    let cities = locations
+        .iter()
+        .filter(|location| location.precision == Precision::City)
+        .count();
+    let addresses = locations.len() - cities;
+    let mut places = Vec::new();
+    if addresses > 0 {
+        places.push(format!(
+            "at {}",
+            count(addresses as i64, "1 address", "addresses")
+        ));
+    }
+    if cities > 0 {
+        places.push(format!("in {}", count(cities as i64, "1 city", "cities")));
+    }
+    if places.is_empty() {
+        return "Nobody is on the map".into();
+    }
+    let people = count(people.len() as i64, "1 person", "people");
+    format!("{people} {}", places.join(" and "))
 }

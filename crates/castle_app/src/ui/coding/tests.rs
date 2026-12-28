@@ -196,12 +196,8 @@ fn usage_stays_below_scrolling_threads_and_updates_while_hovered(cx: &mut gpui::
     let search = cx.debug_bounds("code-search").unwrap();
     let new = cx.debug_bounds("code-new").unwrap();
     assert!(search.left() >= sidebar.left() && new.right() <= sidebar.right());
-    assert!(search.right() <= new.left() && search.center().y == new.center().y);
-    assert_eq!(
-        search.center().y,
-        cx.debug_bounds("code-changes").unwrap().center().y
-    );
-    assert!(new.bottom() <= cx.debug_bounds("code-thread-0").unwrap().top());
+    assert!(new.bottom() <= search.top() && new.left() == search.left());
+    assert!(search.bottom() <= cx.debug_bounds("code-thread-0").unwrap().top());
     let usage = cx.debug_bounds("code-usage").unwrap();
     assert!(sidebar.bottom() - usage.bottom() < px(16.));
     assert!(scroll.max_offset().y > px(0.));

@@ -159,7 +159,7 @@ pub(super) fn card(
     let label = if controls {
         "Drag here to move".to_owned()
     } else {
-        format!("3D  ·  {}  ·  Drag to rotate", name.replace('_', " "))
+        format!("{}. Drag to rotate.", name.replace('_', " "))
     };
     let bar = div()
         .h(px(footer))
@@ -167,16 +167,16 @@ pub(super) fn card(
         .flex()
         .items_center()
         .gap_1()
-        .px_2()
-        .bg(rgb(NAV))
+        .px(px(10.))
+        .bg(rgb(PANEL))
         .overflow_hidden()
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_xs()
-                .text_color(rgb(MUTED))
+                .text_size(px(12.))
+                .text_color(rgb(QUIET))
                 .child(label),
         )
         .when(controls, |bar| {

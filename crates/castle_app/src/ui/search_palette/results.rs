@@ -6,70 +6,71 @@ use castle_runtime::{
 
 use gpui::SharedString;
 
-use super::super::library::title_case;
 use super::commands::PaletteAction;
-use crate::route::{Route, folder_path};
+use crate::{
+    route::{Route, folder_path},
+    ui::{
+        library::title_case,
+        sentence::{self, day},
+        tasks::readable_status,
+    },
+};
 
 const CONTENT_LIMIT: usize = 12;
 
-/// Label, description, aliases, path and icon.
-const PAGES: [(&str, &str, &str, &str, &str); 7] = [
+/// Label, description, aliases and path.
+const PAGES: [(&str, &str, &str, &str); 7] = [
     (
         "Library",
         "Browse collections, notes and folders",
         "notes folders browse",
         "/library",
-        "folder-open",
     ),
     (
         "People",
         "Relationships and contacts",
         "relationships contacts graph",
         "/relationship-graph",
-        "graph",
     ),
     (
         "Tasks",
         "Task list and board",
         "todos to do actions",
         "/tasks",
-        "tick-circle",
     ),
     (
         "Calendar",
         "Schedule and events",
         "schedule events dates",
         "/calendar",
-        "calendar",
     ),
     (
         "Sheets",
         "Browse OpenDocument spreadsheets in the library",
         "spreadsheet ods open document table",
         "/browse/sheets",
-        "th",
     ),
     (
         "Canvas",
         "Connect notes, tasks, and ideas on a board",
         "whiteboard mind map cards drawing canvas",
         "/canvas",
-        "grid-view",
     ),
     (
         "Agents",
         "Work on a local project with Codex or Claude",
         "code agent ai coding codex claude developer threads chat worktree",
         "/code",
-        "diagram-tree",
     ),
 ];
 
 #[derive(Clone)]
 pub(super) struct ResultRow {
     pub(super) label: String,
+    /// What is in it or where it is, after the label.
     pub(super) detail: String,
-    pub(super) icon: SharedString,
+    /// What it is, at the end of the row.
+    pub(super) about: SharedString,
     pub(super) target: PaletteTarget,
 }
 
@@ -87,38 +88,54 @@ impl ResultRow {
         matches!(self.target, PaletteTarget::Action(_))
     }
 
+    /// The words around the label, for people who can't see the row.
+    pub(super) fn description(&self) -> String {
+        [self.about.as_str(), &self.detail]
+            .into_iter()
+            .filter(|words| !words.is_empty())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
     fn note(library: &AppSnapshot, note: &CatalogNote, excerpt: &str) -> Self {
         // The global index includes the Markdown behind each app's records.
-        let (icon, target) = match note.section.as_str() {
-            "tasks" => ("tick-circle", PaletteTarget::Task(note.id.clone())),
-            "people" => ("person", PaletteTarget::Person(note.id.clone())),
-            "events" => (
-                "calendar",
-                PaletteTarget::Route(Route::Calendar {
-                    date: library
-                        .calendar_events
-                        .iter()
-                        .find(|event| event.note_id == note.id)
-                        .and_then(|event| event.date.parse().ok()),
-                    event: Some(note.id.clone()),
-                }),
-            ),
+        let (about, target) = match note.section.as_str() {
+            "tasks" => {
+                let task = library.tasks.iter().find(|task| task.note_id == note.id);
+                (
+                    task.map_or("Task", |task| readable_status(task.status))
+                        .into(),
+                    PaletteTarget::Task(note.id.clone()),
+                )
+            }
+            "people" => ("Person".into(), PaletteTarget::Person(note.id.clone())),
+            "events" => {
+                let date = library
+                    .calendar_events
+                    .iter()
+                    .find(|event| event.note_id == note.id)
+                    .and_then(|event| event.date.parse().ok());
+                let today = chrono::Local::now().date_naive();
+                (
+                    date.map_or_else(
+                        || "Event".into(),
+                        |date| format!("Event {}", day(date, today)).into(),
+                    ),
+                    PaletteTarget::Route(Route::Calendar {
+                        date,
+                        event: Some(note.id.clone()),
+                    }),
+                )
+            }
             _ => (
-                "document",
+                note.section_label.clone().into(),
                 PaletteTarget::Route(Route::Note(note.id.clone())),
             ),
         };
-        let excerpt = crate::ui::preview::plain_preview(excerpt);
         Self {
             label: note.title.clone(),
-            detail: if castle_runtime::is_library_section(&note.section) {
-                excerpt
-            } else if excerpt.is_empty() {
-                note.section_label.clone()
-            } else {
-                format!("{} · {excerpt}", note.section_label)
-            },
-            icon: icon.into(),
+            detail: crate::ui::preview::plain_preview(excerpt),
+            about,
             target,
         }
     }
@@ -154,7 +171,7 @@ pub(super) fn find(client: &LibraryClient, library: &AppSnapshot, query: &str) -
     }
     let mut pages = PAGES
         .into_iter()
-        .filter_map(|(label, description, aliases, path, icon)| {
+        .filter_map(|(label, description, aliases, path)| {
             let searchable = normalize_search_text(&format!("{label} {description} {aliases}"));
             matches(&searchable, &tokens).then(|| {
                 (
@@ -162,7 +179,7 @@ pub(super) fn find(client: &LibraryClient, library: &AppSnapshot, query: &str) -
                     ResultRow {
                         label: label.to_owned(),
                         detail: description.to_owned(),
-                        icon: icon.into(),
+                        about: "Page".into(),
                         target: PaletteTarget::Route(Route::from_path(path, |_| None)),
                     },
                 )
@@ -219,7 +236,6 @@ fn folder_rows(library: &AppSnapshot, search: Option<(&str, &[&str])>) -> Vec<Re
         (
             section.id.as_str(),
             section.label.as_str(),
-            section.icon.as_str(),
             &[][..],
             section.count,
         )
@@ -233,24 +249,26 @@ fn folder_rows(library: &AppSnapshot, search: Option<(&str, &[&str])>) -> Vec<Re
             Some((
                 folder.section_id.as_str(),
                 label,
-                "folder-close",
                 folder.directory.as_slice(),
                 folder.note_count,
             ))
         });
     let mut results = sections
         .chain(folders)
-        .filter_map(|(section, section_label, icon, directory, count)| {
+        .filter_map(|(section, section_label, directory, count)| {
             let label = directory
                 .last()
                 .map_or_else(|| section_label.to_owned(), |segment| title_case(segment));
+            // The folders around it, from the outermost one in.
             let trail = std::iter::once(section_label.to_owned())
                 .chain(directory.iter().map(|segment| title_case(segment)))
+                .take(directory.len())
                 .collect::<Vec<_>>()
                 .join(" / ");
             let score = if let Some((query, tokens)) = search {
                 let name = directory.last().map_or(section, String::as_str);
-                if !matches(&normalize_search_text(&format!("{trail} {name}")), tokens) {
+                let searchable = normalize_search_text(&format!("{trail} {label} {name}"));
+                if !matches(&searchable, tokens) {
                     return None;
                 }
                 label_score(&label, query, tokens).max(label_score(name, query, tokens))
@@ -263,11 +281,8 @@ fn folder_rows(library: &AppSnapshot, search: Option<(&str, &[&str])>) -> Vec<Re
                 directory.len(),
                 ResultRow {
                     label,
-                    detail: format!(
-                        "{trail} · {count} {}",
-                        if count == 1 { "note" } else { "notes" }
-                    ),
-                    icon: icon.to_owned().into(),
+                    detail: trail,
+                    about: sentence::count(count as i64, "1 note", "notes").into(),
                     target: PaletteTarget::Route(route),
                 },
             ))

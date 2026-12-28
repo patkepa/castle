@@ -23,6 +23,8 @@ struct Body {
     position: Vector,
     velocity: Vector,
     radius: f32,
+    /// Half of the room its stone needs. No other stone may be in it.
+    room: Vector,
     center_weight: f32,
 }
 
@@ -37,7 +39,7 @@ impl Simulation {
     pub fn reconcile<'a>(
         &mut self,
         size: (f32, f32),
-        nodes: impl Iterator<Item = &'a RelationshipNode> + Clone,
+        nodes: impl Iterator<Item = (&'a RelationshipNode, (f32, f32))> + Clone,
         edges: impl Iterator<Item = (usize, usize, Edge)>,
     ) {
         let springs = edges
@@ -64,8 +66,8 @@ impl Simulation {
             && self
                 .bodies
                 .iter()
-                .map(|body| &body.id)
-                .eq(nodes.clone().map(|node| &node.id))
+                .map(|body| (&body.id, (body.room.x, body.room.y)))
+                .eq(nodes.clone().map(|(node, room)| (&node.id, room)))
         {
             return;
         }
@@ -77,31 +79,32 @@ impl Simulation {
             .collect::<HashMap<_, _>>();
         self.index.clear();
         let center = self.bounds * 0.5;
-        for node in nodes {
+        for (node, room) in nodes {
             let slot = self.bodies.len();
             self.index.insert(node.id.clone(), slot);
-            self.bodies
-                .push(previous.remove(&node.id).unwrap_or_else(|| {
-                    let root = node.kind == RelationshipNodeKind::Root;
-                    let hash = node
-                        .id
-                        .encode_utf16()
-                        .fold(0i32, |hash, ch| {
-                            hash.wrapping_mul(31).wrapping_add(i32::from(ch))
-                        })
-                        .unsigned_abs();
-                    let x = center.x + (node.x - center.x) * 0.78 + ((hash % 17) as f32 - 8.) * 1.6;
-                    let y = center.y
-                        + (node.y - center.y) * 0.86
-                        + (((hash >> 4) % 17) as f32 - 8.) * 1.6;
-                    Body {
-                        id: node.id.clone(),
-                        position: if root { center } else { Vector::new(x, y) },
-                        velocity: Vector::default(),
-                        radius: node_radius(node.kind),
-                        center_weight: if root { 4.8 } else { 1. },
-                    }
-                }));
+            let mut body = previous.remove(&node.id).unwrap_or_else(|| {
+                let root = node.kind == RelationshipNodeKind::Root;
+                let hash = node
+                    .id
+                    .encode_utf16()
+                    .fold(0i32, |hash, ch| {
+                        hash.wrapping_mul(31).wrapping_add(i32::from(ch))
+                    })
+                    .unsigned_abs();
+                let x = center.x + (node.x - center.x) * 0.78 + ((hash % 17) as f32 - 8.) * 1.6;
+                let y =
+                    center.y + (node.y - center.y) * 0.86 + (((hash >> 4) % 17) as f32 - 8.) * 1.6;
+                Body {
+                    id: node.id.clone(),
+                    position: if root { center } else { Vector::new(x, y) },
+                    velocity: Vector::default(),
+                    radius: node_radius(node.kind),
+                    room: Vector::default(),
+                    center_weight: if root { 4.8 } else { 1. },
+                }
+            });
+            body.room = Vector::new(room.0, room.1);
+            self.bodies.push(body);
         }
         self.force.resize(self.bodies.len(), Vector::default());
         self.reheat();
@@ -186,8 +189,13 @@ impl Simulation {
             self.force[spring.source] += acceleration;
             self.force[spring.target] += acceleration * -1.;
         }
-        for (body, force) in self.bodies.iter_mut().zip(&self.force) {
-            if fixed(&body.id).is_some() {
+        let held = self
+            .bodies
+            .iter()
+            .map(|body| fixed(&body.id).is_some())
+            .collect::<Vec<_>>();
+        for ((body, force), held) in self.bodies.iter_mut().zip(&self.force).zip(&held) {
+            if *held {
                 continue;
             }
             body.velocity = (body.velocity + *force * self.energy) * 0.84;
@@ -199,7 +207,46 @@ impl Simulation {
                 point.y.clamp(radius, self.bounds.y - radius),
             );
         }
+        self.make_room(&held);
         self.energy *= 0.987;
+    }
+
+    /// Moves stones apart that lie on each other, the shorter way out. Each
+    /// step takes them half of the way, so they glide.
+    fn make_room(&mut self, held: &[bool]) {
+        let left = |body: &Body| body.position.x - body.room.x;
+        let mut order = (0..self.bodies.len()).collect::<Vec<_>>();
+        order.sort_by(|&a, &b| left(&self.bodies[a]).total_cmp(&left(&self.bodies[b])));
+        for (rank, &a) in order.iter().enumerate() {
+            for &b in &order[rank + 1..] {
+                let (first, second) = (&self.bodies[a], &self.bodies[b]);
+                if left(second) >= first.position.x + first.room.x {
+                    break;
+                }
+                let apart = second.position - first.position;
+                let lack = Vector::new(
+                    first.room.x + second.room.x - apart.x.abs(),
+                    first.room.y + second.room.y - apart.y.abs(),
+                );
+                if lack.x <= 0. || lack.y <= 0. {
+                    continue;
+                }
+                let way = |apart: f32| if apart < 0. { -0.5 } else { 0.5 };
+                let push = if lack.x < lack.y {
+                    Vector::new(lack.x * way(apart.x), 0.)
+                } else {
+                    Vector::new(0., lack.y * way(apart.y))
+                };
+                let (first, second) = match (held[a], held[b]) {
+                    (true, true) => continue,
+                    (true, false) => (0., 1.),
+                    (false, true) => (-1., 0.),
+                    (false, false) => (-0.5, 0.5),
+                };
+                self.bodies[a].position += push * first;
+                self.bodies[b].position += push * second;
+            }
+        }
     }
 }
 
@@ -405,6 +452,7 @@ mod tests {
                 position: Vector::new(x, y),
                 velocity: Vector::default(),
                 radius: 8.,
+                room: Vector::default(),
                 center_weight: 1.,
             })
             .collect::<Vec<_>>();
@@ -442,6 +490,30 @@ mod tests {
         assert_eq!(layout.position("1"), Some(settled));
         layout.reheat();
         assert!(layout.active());
+    }
+
+    #[test]
+    fn stones_end_up_beside_each_other() {
+        let mut layout = simulation(&[(600., 400.), (610., 404.), (590., 398.), (640., 400.)]);
+        for body in &mut layout.bodies {
+            body.room = Vector::new(80., 25.);
+        }
+        let pins = HashMap::from([("0".to_owned(), (600., 400.))]);
+        while layout.active() {
+            layout.step(&pins, None);
+        }
+        assert_eq!(layout.position("0"), Some((600., 400.)));
+        for (index, first) in layout.bodies.iter().enumerate() {
+            for second in &layout.bodies[index + 1..] {
+                let apart = second.position - first.position;
+                assert!(
+                    apart.x.abs() > 159. || apart.y.abs() > 49.,
+                    "{} and {} lie on each other",
+                    first.id,
+                    second.id
+                );
+            }
+        }
     }
 
     #[test]

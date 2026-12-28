@@ -4,7 +4,7 @@ use super::{
     CastleApp, OpenCanvas,
     geometry::{Handle, Rect, display},
 };
-use crate::theme::*;
+use crate::ui::brick::{GROUND, WHITE};
 use castle_runtime::CanvasNode;
 use gpui::{
     AnyElement, Bounds, BoxShadow, Context, MouseButton, MouseDownEvent, Pixels, Point,
@@ -127,21 +127,22 @@ impl CastleApp {
                     .when(corner, |area| {
                         // Lit under the pointer, and for as long as it is held.
                         let lit = |knob: StyleRefinement| {
-                            knob.bg(rgb(ACCENT_HOVER)).shadow(vec![BoxShadow {
-                                color: rgba(ACCENT_HOVER << 8 | 0x59).into(),
+                            knob.shadow(vec![BoxShadow {
+                                color: rgba(WHITE << 8 | 0x66).into(),
                                 offset: point(px(0.), px(0.)),
                                 blur_radius: px(0.),
                                 spread_radius: px(3.),
                                 inset: false,
                             }])
                         };
+                        // The black around it shows on the white card too.
                         let mut square = div()
                             .absolute()
                             .size(px(knob))
-                            .rounded(px(2.))
+                            .rounded(px(2.5))
                             .border(px(1.5))
-                            .border_color(rgb(ACCENT))
-                            .bg(rgb(TEXT));
+                            .border_color(rgb(GROUND))
+                            .bg(rgb(WHITE));
                         if held == Some(handle) {
                             let style = square.style();
                             *style = lit(std::mem::take(style));

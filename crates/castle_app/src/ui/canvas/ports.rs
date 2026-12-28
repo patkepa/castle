@@ -1,7 +1,7 @@
 //! The points arrows are drawn from. Each side of a card has one, just
 //! outside its middle, and only the one the pointer comes close to is shown.
 use super::{CastleApp, OpenCanvas, connections::Source, edge_path::Side, geometry::Rect};
-use crate::theme::*;
+use crate::{theme::*, ui::brick::WHITE};
 use castle_runtime::CanvasNodeKind;
 use gpui::{
     AnyElement, Context, MouseButton, MouseDownEvent, Pixels, Point, div, prelude::*, px, rgb,
@@ -129,14 +129,12 @@ impl CastleApp {
                 .justify_center()
                 .cursor_crosshair()
                 .child(
+                    // A small brick, ready to be pulled out.
                     div()
                         .size(dot)
-                        .rounded_full()
-                        .border_1()
-                        .border_color(rgb(TEXT))
-                        .bg(rgb(ACCENT_HOVER))
-                        .opacity(0.7)
-                        .group_hover("canvas-port", |point| point.opacity(1.)),
+                        .rounded(dot * 0.25)
+                        .bg(rgb(ACCENT))
+                        .group_hover("canvas-port", |point| point.bg(rgb(WHITE))),
                 )
                 .on_mouse_down(
                     MouseButton::Left,

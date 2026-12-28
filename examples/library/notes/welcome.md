@@ -24,7 +24,7 @@ the same ideas appear in the Canvas workspace.
 
 | Explore | What it demonstrates |
 | --- | --- |
-| [[wiki/graph_field_guide|Graph field guide]] | Relationship colors, groups, departments, and direct links |
+| [[wiki/graph_field_guide|Graph field guide]] | Relationships, groups, departments, and direct links |
 | [[projects/neighborhood_atlas/neighborhood_atlas|Neighborhood Atlas]] | A project connected to people, tasks, events, and research |
 | [[notes/research/third_places|Why third places matter]] | A link-rich research note with citations and backlinks |
 | [[journal/2026-08-27_field_day|Field day journal]] | A dated narrative with an original field illustration |

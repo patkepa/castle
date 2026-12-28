@@ -7,7 +7,7 @@ use gpui::{
     canvas, div, point, prelude::*, px, rgb, size,
 };
 
-use super::{CastleApp, TASK_STATUSES, TaskEdit, card_drag::CardDrag};
+use super::{CastleApp, TASK_STATUSES, TaskEdit, browser::ROW_GAP, card_drag::CardDrag};
 use crate::ui::tablet::hold::{self, Target};
 use crate::{
     theme::*,
@@ -53,8 +53,9 @@ impl Render for TaskDragPreview {
         div()
             .relative()
             .w(self.width)
-            .font_family(".SystemUIFont")
-            .text_size(px(14.))
+            .font_family(UI_FONT)
+            .text_size(px(UI_SIZE))
+            .line_height(px(UI_LINE))
             .text_color(rgb(TEXT))
             .child(face.debug_selector(|| "task-drag-preview".into()).w_full())
             .when_some(line, |preview, line| {
@@ -81,12 +82,13 @@ fn drop_line_probe(line: DropLine, edge: TaskDropEdge) -> impl IntoElement {
                 return;
             }
             let thickness = px(2.);
-            let top = match edge {
+            // In the middle of the gap, with which every slot ends.
+            let end = match edge {
                 TaskDropEdge::Before => bounds.top(),
-                TaskDropEdge::After => bounds.bottom() - thickness,
+                TaskDropEdge::After => bounds.bottom(),
             };
             line.set(Some(Bounds::new(
-                point(bounds.left(), top),
+                point(bounds.left(), end - (px(ROW_GAP) + thickness) / 2.),
                 size(bounds.size.width, thickness),
             )));
         },
@@ -135,7 +137,7 @@ impl CastleApp {
             let measured = ScrollHandle::new();
             element = element.track_scroll(&measured).on_drag(
                 dragged,
-                move |dragged: &DraggedTask, grab, window, cx| {
+                move |dragged: &DraggedTask, grab, _, cx| {
                     let bounds = measured.bounds();
                     let task = Rc::new(task.clone());
                     let preview = cx.new(|_| TaskDragPreview {
@@ -154,7 +156,6 @@ impl CastleApp {
                                 bounds,
                                 grab,
                                 dragged.revision.clone(),
-                                window,
                             ));
                         }
                         app.tasks.drag = Some(preview.downgrade());
@@ -169,12 +170,22 @@ impl CastleApp {
         if matches!(face, TaskFace::Card(_)) {
             return element;
         }
-        let dragged = self.dragged_task(cx);
-        let lifted = dragged == Some(task.id.as_str());
-        let accepts = dragged.is_some() && !lifted;
-        element
-            .when(lifted, |element| element.opacity(0.4))
-            .relative()
+        let lifted = self.dragged_task(cx) == Some(task.id.as_str());
+        element.when(lifted, |element| element.opacity(0.4))
+    }
+
+    /// Takes drops before and after a list row. Its slot includes the gap below
+    /// it, so there is always a place to drop.
+    pub(super) fn task_drop_zones(
+        &self,
+        slot: Stateful<Div>,
+        task: &Task,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let accepts = self
+            .dragged_task(cx)
+            .is_some_and(|dragged| dragged != task.id);
+        slot.relative()
             .children([TaskDropEdge::Before, TaskDropEdge::After].map(|edge| {
                 let upper = edge == TaskDropEdge::Before;
                 div()

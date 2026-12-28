@@ -1,12 +1,12 @@
 use super::*;
 use crate::ui::{
+    brick::{self, Place},
     coding::{patch, transcript},
-    controls::primary_action,
-    phone::TopBar,
+    controls::{choice_button, words},
 };
 use castle_runtime::agents::Line;
-use gpui::Div;
-use gpui_kit::component::{Selectable, input::Textarea};
+use gpui::{App, Div};
+use gpui_kit::component::{Disableable, Selectable, input::Textarea};
 
 fn caption(text: impl Into<SharedString>) -> Div {
     div().text_sm().text_color(rgb(MUTED)).child(text.into())
@@ -21,19 +21,40 @@ fn row() -> Div {
 }
 
 impl CastleApp {
+    fn remote_sky(&self) -> Div {
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .child(self.brick.keep(false))
+    }
+
+    fn remote_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        danger: bool,
+        cx: &App,
+    ) -> Button {
+        choice_button(id, label, true, cx)
+            .bg(rgb(RAISED))
+            .when(danger, |button| button.text_color(rgb(DANGER)))
+    }
+
     pub(in crate::ui) fn remote_threads(&self, cx: &mut Context<Self>) -> Div {
         let remote = &self.remote_agents;
-        let mut list = column().gap_1();
+        let mut list = column().gap(px(brick::GAP));
         let Some(view) = &remote.snapshot else {
             return list;
         };
         if view.access != Access::View && !view.agents.is_empty() {
             list = list.child(
-                Button::new("remote-new")
-                    .label("New thread")
-                    .debug_selector(|| "remote-new".into())
-                    .h(px(44.))
-                    .on_click(cx.listener(|app, _, _, cx| app.new_remote_thread(cx))),
+                self.on_stone(
+                    choice_button("remote-new", "New thread", true, cx)
+                        .debug_selector(|| "remote-new".into())
+                        .w_full()
+                        .on_click(cx.listener(|app, _, _, cx| app.new_remote_thread(cx))),
+                ),
             );
         }
         if view.threads.is_empty() {
@@ -42,50 +63,69 @@ impl CastleApp {
         for (index, thread) in view.threads.iter().enumerate() {
             let id = thread.id.clone();
             let selected = matches!(&remote.page, Page::Thread(key) if key == &id);
-            let ink = match thread.status.as_str() {
-                "Working" => ACCENT_HOVER,
-                "Needs input" => WAITING,
-                "Failed" => DANGER,
-                _ => MUTED,
-            };
-            list = list.child(
-                column()
-                    .id(("remote-thread", index))
-                    .debug_selector(move || format!("remote-thread-{index}"))
-                    .gap_1()
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .when(selected, |row| row.bg(rgb(ACTIVE)))
-                    .hover(|row| row.bg(rgb(HOVER)))
-                    .active(|row| row.bg(rgb(ACTIVE)))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        app.open_remote(Page::Thread(id.clone()), cx)
-                    }))
-                    .child(div().truncate().child(thread.title.clone()))
-                    .child(
-                        row()
-                            .justify_between()
-                            .child(caption(thread.agent.clone()))
-                            .child(caption(thread.status.clone()).text_color(rgb(ink))),
-                    ),
-            );
+            let place = Place::Row(SharedString::from(format!("remote-{id}")).into());
+            let lit = selected && self.brick.is_on(&place);
+            let ink = if lit { brick::SOFT_INK } else { QUIET };
+            let name = thread.title.clone();
+            let tile = column()
+                .id(("remote-thread", index))
+                .debug_selector(move || format!("remote-thread-{index}"))
+                .relative()
+                .gap(px(4.))
+                .px(px(12.))
+                .py(px(10.))
+                .role(gpui::Role::Button)
+                .tab_index(0)
+                .aria_label(format!("{name}, {}", thread.status))
+                .child(
+                    self.brick
+                        .stone(selected.then_some(place))
+                        .base(if selected { brick::SELECTED } else { 0. }),
+                )
+                .child(
+                    words(name)
+                        .truncate()
+                        .text_color(rgb(if lit { brick::INK } else { TEXT })),
+                )
+                .child(
+                    row()
+                        .gap(px(6.))
+                        .text_size(px(12.))
+                        .text_color(rgb(ink))
+                        .child(brick::mark(thread.status == "Working", ink))
+                        .child(
+                            div()
+                                .truncate()
+                                .child(format!("{} · {}", thread.agent, thread.status)),
+                        ),
+                )
+                .cursor_pointer()
+                .focus_visible(|row| row.shadow(crate::ui::controls::focus_ring()))
+                .on_click(
+                    cx.listener(move |app, _, _, cx| app.open_remote(Page::Thread(id.clone()), cx)),
+                );
+            list = list.child(self.lift_row(tile));
         }
         list
     }
 
-    pub(in crate::ui) fn render_remote_agents(&self, beneath: bool, cx: &mut Context<Self>) -> Div {
+    pub(in crate::ui) fn render_remote_agents(
+        &self,
+        beneath: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let remote = &self.remote_agents;
         let list = beneath || !remote.in_thread();
+
         let mut page = column()
             .size_full()
             .min_h_0()
-            .gap_0()
+            .gap(px(brick::GAP))
             .bg(rgb(CANVAS))
             .debug_selector(|| "remote-agents".into());
         if self.on_phone() {
-            let mut bar = TopBar::new();
+            let mut bar = self.phone_bar("Agents", cx);
             if !list {
                 bar = bar.back("Threads", cx.listener(|app, _, _, cx| app.remote_back(cx)));
             }
@@ -114,6 +154,8 @@ impl CastleApp {
                 Connection::Live => ("Opening thread…", ""),
             };
             let mut content = column()
+                .relative()
+                .child(self.brick.stone(None))
                 .p_4()
                 .child(
                     div()
@@ -130,7 +172,7 @@ impl CastleApp {
                         .on_click(cx.listener(|app, _, _, cx| app.show_cloud(cx))),
                 );
             }
-            return page.child(content);
+            return page.child(content).child(self.remote_sky());
         };
         let access = match view.access {
             Access::View => "View only",
@@ -147,14 +189,15 @@ impl CastleApp {
             _ => "Agents",
         };
         let mut header = row()
-            .px_4()
-            .py_2()
             .flex_none()
-            .border_b_1()
-            .border_color(rgb(LINE_SOFT));
+            .relative()
+            .flex_wrap()
+            .gap(px(brick::GAP))
+            .child(self.brick.stone(None));
         if !self.on_phone() && !list {
             header = header.child(
                 icon_button("remote-back", "chevron-left", "Threads", false)
+                    .size(px(44.))
                     .on_click(cx.listener(|app, _, _, cx| app.remote_back(cx))),
             );
         }
@@ -169,25 +212,32 @@ impl CastleApp {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(name.to_owned()),
                 )
-                .child(caption(description).truncate()),
+                .child(caption(description).truncate())
+                .min_w(px(130.))
+                .px(px(12.))
+                .py(px(8.)),
         );
         if !list && let Some(t) = remote.selected() {
             if t.has_changes {
                 header = header.child(
-                    Button::new("remote-changes")
-                        .label(if remote.changes { "Chat" } else { "Changes" })
-                        .h(px(44.))
-                        .debug_selector(|| "remote-changes".into())
-                        .on_click(cx.listener(|app, _, _, cx| {
-                            let remote = &mut app.remote_agents;
-                            remote.changes = !remote.changes;
-                            remote.watch = None;
-                            remote.scroll = ScrollHandle::new();
-                            if !remote.changes {
-                                remote.scroll.scroll_to_bottom();
-                            }
-                            cx.notify();
-                        })),
+                    self.remote_button(
+                        "remote-changes",
+                        if remote.changes { "Chat" } else { "Changes" },
+                        false,
+                        cx,
+                    )
+                    .h(px(44.))
+                    .debug_selector(|| "remote-changes".into())
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        let remote = &mut app.remote_agents;
+                        remote.changes = !remote.changes;
+                        remote.watch = None;
+                        remote.scroll = ScrollHandle::new();
+                        if !remote.changes {
+                            remote.scroll.scroll_to_bottom();
+                        }
+                        cx.notify();
+                    })),
                 );
             }
             if t.can_stop && view.access != Access::View {
@@ -196,9 +246,7 @@ impl CastleApp {
                     turn: t.turn.clone(),
                 };
                 header = header.child(
-                    Button::new("remote-stop")
-                        .danger()
-                        .label("Stop")
+                    self.remote_button("remote-stop", "Stop", true, cx)
                         .h(px(44.))
                         .debug_selector(|| "remote-stop".into())
                         .disabled(remote.command.is_some())
@@ -223,6 +271,8 @@ impl CastleApp {
                     column()
                         .p_4()
                         .child(caption("Choose a thread in the sidebar."))
+                        .child(self.remote_sky())
+                        .flex_1()
                         .when(view.agents.is_empty(), |body| {
                             body.child(caption("Sign in to an agent on your Mac."))
                         }),
@@ -234,23 +284,20 @@ impl CastleApp {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .p_3()
                     .child(self.remote_threads(cx)),
             );
         }
         if let Page::New(agent) = &remote.page {
-            let mut choices = row().flex_wrap();
+            let mut choices = row().flex_wrap().gap(px(brick::GAP));
             for (index, name) in view.agents.iter().enumerate() {
                 let name = name.clone();
-                choices = choices.child(
-                    Button::new(("remote-agent", index))
-                        .h(px(44.))
-                        .label(name.clone())
-                        .selected(&name == agent)
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            app.open_remote(Page::New(name.clone()), cx)
-                        })),
-                );
+                let selected = &name == agent;
+                let button = choice_button(("remote-agent", index), name.clone(), selected, cx)
+                    .selected(&name == agent)
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.open_remote(Page::New(name.clone()), cx)
+                    }));
+                choices = choices.child(self.on_choice(button, selected));
             }
             page = page.child(
                 column()
@@ -260,9 +307,10 @@ impl CastleApp {
                     .child(choices)
                     .child(caption(
                         "Your message runs on the Mac with the selected agent’s permissions.",
-                    )),
+                    ))
+                    .child(self.remote_sky()),
             );
-            return self.remote_composer(page, view.agents.contains(agent), false, cx);
+            return self.remote_composer(page, view.agents.contains(agent), false, window, cx);
         }
         let Some(t) = remote.selected() else {
             return page.child(caption("Opening thread…").p_4());
@@ -284,12 +332,46 @@ impl CastleApp {
                 content = content.child(match message {
                     Line::User(text) => transcript::prompt(text.clone()),
                     Line::Agent(text) => div().text_base().line_height(px(24.)).child(text.clone()),
-                    Line::Step(text) => caption(text.clone()),
+                    Line::Step(text) => self
+                        .brick
+                        .slab()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .px(px(14.))
+                        .py(px(10.))
+                        .child(brick::mark(false, MUTED))
+                        .child(words(text.clone()).text_color(rgb(QUIET))),
+
                     Line::Error(text) => caption(text.clone()).text_color(rgb(DANGER)),
                 });
             }
             if let Some(info) = view.threads.iter().find(|info| info.id == t.id) {
-                content = content.child(caption(format!("{} · {}", info.agent, info.status)));
+                let status = caption(format!("{} · {}", info.agent, info.status));
+                let running = info.status == "Working";
+                let draft = remote.draft_key().and_then(|key| remote.drafts.get(&key));
+                let empty = draft.is_none_or(|input| {
+                    input.read(cx).value().trim().is_empty()
+                        && !input.focus_handle(cx).is_focused(window)
+                });
+                let work = running && empty && t.pending.is_none();
+                let inks = self.brick.inks(&Place::Work);
+                content = content.child(
+                    row()
+                        .child(
+                            div()
+                                .relative()
+                                .size(px(28.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .when(work, |mark| {
+                                    mark.child(self.brick.spot(Place::Work, brick::CORNER))
+                                })
+                                .child(brick::mark(running, inks.title)),
+                        )
+                        .child(status),
+                );
             }
             if let Some(pending) = &t.pending {
                 content = content.child(self.remote_request(t, pending, view.access, cx));
@@ -307,9 +389,9 @@ impl CastleApp {
         if !changes && view.access != Access::View {
             match &t.pending {
                 Some(Pending::Question { .. }) => {
-                    return self.remote_composer(page, true, true, cx);
+                    return self.remote_composer(page, true, true, window, cx);
                 }
-                None => return self.remote_composer(page, t.can_send, false, cx),
+                None => return self.remote_composer(page, t.can_send, false, window, cx),
                 _ => {}
             }
         }
@@ -324,10 +406,9 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> Div {
         let mut body = column()
-            .rounded_lg()
-            .border_1()
-            .border_color(rgb(LINE))
-            .bg(rgb(PANEL))
+            .relative()
+            .child(self.brick.stone(None).base(12.))
+            .gap(px(10.))
             .p_3();
         let busy = self.remote_agents.command.is_some();
         match pending {
@@ -358,8 +439,7 @@ impl CastleApp {
                         allow,
                     };
                     buttons = buttons.child(
-                        Button::new(id)
-                            .label(label)
+                        self.remote_button(id, label, false, cx)
                             .h(px(44.))
                             .debug_selector(move || id.into())
                             .disabled(busy)
@@ -405,39 +485,59 @@ impl CastleApp {
         }
     }
 
-    fn remote_composer(&self, page: Div, ready: bool, answer: bool, cx: &mut Context<Self>) -> Div {
+    fn remote_composer(
+        &self,
+        page: Div,
+        ready: bool,
+        answer: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let remote = &self.remote_agents;
         let Some(input) = remote.draft_key().and_then(|key| remote.drafts.get(&key)) else {
             return page;
         };
         let disabled =
             !ready || remote.command.is_some() || input.read(cx).value().trim().is_empty();
+        let field = Textarea::new(input)
+            .aria_label(if answer {
+                "Answer the agent"
+            } else {
+                "Message the agent"
+            })
+            .accessibility_id("remote-draft")
+            .appearance(false)
+            .bordered(false)
+            .w_full()
+            .text_size(px(15.))
+            .line_height(px(22.));
+        let composer = self
+            .brick
+            .slab()
+            .flex_1()
+            .min_w_0()
+            .p(px(10.))
+            .max_h(px(134.))
+            .id("remote-composer")
+            .overflow_y_scroll()
+            .child(field)
+            .children(self.brick.cursor(input, 19., window, cx));
+        let send = choice_button(
+            "remote-send",
+            if answer { "Answer" } else { "Send" },
+            !disabled,
+            cx,
+        )
+        .debug_selector(|| "remote-send".into())
+        .disabled(disabled)
+        .on_click(cx.listener(|app, _, _, cx| app.submit_remote(cx)));
         page.child(
             row()
                 .flex_none()
                 .items_end()
-                .p_3()
-                .border_t_1()
-                .border_color(rgb(LINE_SOFT))
-                .child(
-                    div().min_w_0().flex_1().child(
-                        Textarea::new(input)
-                            .aria_label(if answer {
-                                "Answer the agent"
-                            } else {
-                                "Message the agent"
-                            })
-                            .accessibility_id("remote-draft")
-                            .w_full()
-                            .text_base(),
-                    ),
-                )
-                .child(
-                    primary_action("remote-send", if answer { "Answer" } else { "Send" }, cx)
-                        .h(px(44.))
-                        .disabled(disabled)
-                        .on_click(cx.listener(|app, _, _, cx| app.submit_remote(cx))),
-                ),
+                .gap(px(brick::GAP))
+                .child(composer)
+                .child(self.on_choice(send, !disabled)),
         )
     }
 }

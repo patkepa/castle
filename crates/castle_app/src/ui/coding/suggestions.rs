@@ -437,7 +437,7 @@ impl CastleApp {
                             .accessibility_label(description.clone())
                             .tooltip(description)
                             .selected(i == selected)
-                            .when(i == selected, |b| b.bg(rgb(ACTIVE)))
+                            .when(i == selected, |b| b.bg(rgb(BUTTON)))
                             .child(
                                 row()
                                     .w_full()

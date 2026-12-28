@@ -6,7 +6,10 @@ use gpui::{AppContext, Entity, VisualTestContext, px};
 use gpui_kit::test::{TestQueryExt, TestWindowExt};
 
 use super::ViewMode;
-use crate::{route::Route, ui::CastleApp};
+use crate::{
+    route::Route,
+    ui::{CastleApp, brick::GAP},
+};
 
 pub(in crate::ui) fn open<'a>(
     cx: &'a mut gpui::TestAppContext,
@@ -398,14 +401,14 @@ fn library_browsing_recents_and_pins_skip_task_sources(cx: &mut gpui::TestAppCon
                 assert_eq!(library.tasks[0].id, "task_pack");
                 assert_eq!(
                     app.selectable_library_routes(cx),
-                    [Route::browse("notes", vec![])]
+                    [Route::Note("notes/trip".into())]
                 );
                 cx.notify();
             });
             window.render_frame(cx);
         });
-        assert!(cx.debug_bounds("section-tile-notes").is_some());
-        assert!(cx.debug_bounds("section-tile-tasks").is_none());
+        assert!(cx.debug_bounds("sidebar-section-notes").is_some());
+        assert!(cx.debug_bounds("sidebar-section-tasks").is_none());
         assert!(cx.debug_bounds("sidebar-note-notes/trip").is_some());
         assert!(cx.debug_bounds("sidebar-note-task_pack").is_none());
         assert!(cx.debug_bounds("pinned-folder-/browse/notes").is_some());
@@ -457,7 +460,7 @@ fn sidebar_notes_keep_their_place_at_the_bottom(cx: &mut gpui::TestAppContext) {
             cx.debug_bounds("sidebar-notes").unwrap(),
         ));
     }
-    assert_eq!(places[0].1.bottom(), px(1000.));
+    assert_eq!(places[0].1.bottom(), px(1000. - GAP));
     assert!(places.iter().all(|place| *place == places[0]), "{places:?}");
 
     // F6 scrolls the list itself to an open note further down.
@@ -570,12 +573,8 @@ fn library_tiles_match_their_row_height(cx: &mut gpui::TestAppContext) {
     }
     let (app, cx, session) = open(cx, temp.path());
 
-    for (mode, section) in [
-        (ViewMode::Grid, None),
-        (ViewMode::Grid, Some("notes".to_owned())),
-        (ViewMode::List, None),
-        (ViewMode::List, Some("notes".to_owned())),
-    ] {
+    // What separates two rows is part of their height.
+    for (mode, columns, gap) in [(ViewMode::Grid, 3, GAP), (ViewMode::List, 1, 2.)] {
         cx.update(|window, cx| {
             app.update(cx, |app, cx| {
                 let mut preferences = app.library_state.preferences().clone();
@@ -585,37 +584,18 @@ fn library_tiles_match_their_row_height(cx: &mut gpui::TestAppContext) {
                         epoch: session.epoch(),
                         preferences: Ok(preferences),
                     });
-                app.route = Route::Library {
-                    section: section.clone(),
-                    directory: Vec::new(),
-                };
+                app.route = Route::browse("notes", vec![]);
                 cx.notify();
             });
             window.render_frame(cx);
         });
-        let ids = app.read_with(cx, |app, _| {
-            let library = app.library_state.snapshot().unwrap();
-            if section.is_some() {
-                let notes = library.notes.iter();
-                notes.map(|note| format!("note-tile-{}", note.id)).collect()
-            } else {
-                let sections = library.sections.iter();
-                sections
-                    .map(|section| format!("section-tile-{}", section.id))
-                    .collect::<Vec<_>>()
-            }
-        });
-        let tiles = ids
-            .into_iter()
-            .map(|id| cx.debug_bounds(Box::leak(id.into_boxed_str())).unwrap())
-            .collect::<Vec<_>>();
-        assert!(!tiles.is_empty());
-        let columns = if mode == ViewMode::Grid { 3 } else { 1 };
-        let row_height = app.read_with(cx, |app, _| px(app.library_row_height(columns)));
-        for (index, tile) in tiles.iter().enumerate() {
+        let row_height = app.read_with(cx, |app, _| px(app.library_row_height(columns) - gap));
+        for index in 0..7 {
+            let id = format!("note-tile-notes/note_{index}").into_boxed_str();
             assert_eq!(
-                tile.size.height, row_height,
-                "{mode:?} {section:?} tile {index} must fill its row exactly"
+                cx.debug_bounds(Box::leak(id)).unwrap().size.height,
+                row_height,
+                "{mode:?} tile {index} must fill its row exactly"
             );
         }
     }
@@ -626,7 +606,7 @@ fn library_tiles_match_their_row_height(cx: &mut gpui::TestAppContext) {
     let list = app.read_with(cx, |app, _| {
         app.library_scroll.0.borrow().base_handle.bounds()
     });
-    assert_eq!(list.bottom(), px(400.));
+    assert_eq!(list.bottom(), px(400. - GAP));
     session.shutdown();
 }
 
@@ -729,21 +709,17 @@ fn add_and_context_menus_create_folders_in_the_target_directory(cx: &mut gpui::T
     show_change(cx);
     assert!(root.join("archive").is_dir());
     assert!(!root.join("notes/archive").exists());
-    assert!(cx.debug_bounds("section-tile-archive").is_some());
     assert!(cx.debug_bounds("sidebar-section-archive").is_some());
+    // The home page only shows notes, so a new collection opens at once.
     let archive = Route::browse("archive", vec![]);
-    app.read_with(cx, |app, cx| {
-        assert_eq!(app.route, Route::library_root());
-        assert_eq!(app.selected_library_route(cx), Some(archive.clone()));
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.route, archive);
         assert!(app.removable_folder(&archive).is_some());
         assert!(
             app.removable_folder(&Route::browse("notes", vec![]))
                 .is_none()
         );
     });
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
-    assert_eq!(app.read_with(cx, |app, _| app.route.clone()), archive);
 
     app.update(cx, |app, cx| {
         app.navigate(Route::browse("notes", vec!["trips".into()]), cx)

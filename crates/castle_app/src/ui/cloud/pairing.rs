@@ -421,27 +421,39 @@ impl CastleApp {
         };
         let host_id = || {
             div()
-                .text_color(rgb(TEXT_SECONDARY))
-                .text_sm()
+                .figures()
+                .text_color(rgb(MUTED))
                 .child(server_label(pair.link.endpoint()))
         };
-        let mut view = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(div().text_2xl().font_weight(FontWeight::BOLD).child(title));
+        let mut view = page().child(
+            div()
+                .font_family(TITLE_FONT)
+                .text_size(px(28.))
+                .line_height(px(34.))
+                .text_color(rgb(TEXT))
+                .child(title),
+        );
+        let mut buttons = actions();
         match (peer, &pair.status) {
             (None, _) => {
                 view = view
                     .child("Check that this Iroh ID matches the other screen. Pairing gives this device access to all projects on the account.")
-                    .child(host_id())
-                    .child(Button::new("cloud-request-pairing").primary().label("Continue")
-                        .disabled(panel.busy).on_click(cx.listener(|app, _, _, cx| app.begin_pairing(cx))));
+                    .child(host_id());
+                buttons = buttons.child(
+                    compact_button("cloud-request-pairing", "Continue", true)
+                        .disabled(panel.busy)
+                        .on_click(cx.listener(|app, _, _, cx| app.begin_pairing(cx))),
+                );
             }
             (Some(Peer::Host { qr, project, .. }), PairingStatus::Waiting) => {
                 view = view
                     .child("Scan with Camera on your iPhone or iPad, then open Castle.")
-                    .child(gpui::img(qr.clone()).size(px(264.)).flex_none());
+                    .child(
+                        gpui::img(qr.clone())
+                            .size(px(264.))
+                            .flex_none()
+                            .rounded(px(brick::GAP)),
+                    );
                 if let Some(project) = panel
                     .projects
                     .iter()
@@ -457,14 +469,20 @@ impl CastleApp {
             (_, PairingStatus::Confirm { code, device }) => {
                 view = view.child(
                     div()
-                        .text_3xl()
-                        .font_weight(FontWeight::BOLD)
+                        .figures()
+                        .font_family(TITLE_FONT)
+                        .text_size(px(44.))
+                        .line_height(px(52.))
+                        .text_color(rgb(TEXT))
                         .child(code.clone()),
                 );
                 if host {
-                    view = view.child(format!("Does the code on your {device} match? Approving gives it access to your entire Castle account."))
-                        .child(Button::new("cloud-approve").primary().label("Codes match · Approve")
-                            .disabled(panel.busy).on_click(cx.listener(|app, _, _, cx| app.approve_pairing(cx))));
+                    view = view.child(format!("Does the code on your {device} match? Approving gives it access to your entire Castle account."));
+                    buttons = buttons.child(
+                        compact_button("cloud-approve", "Codes match, approve", true)
+                            .disabled(panel.busy)
+                            .on_click(cx.listener(|app, _, _, cx| app.approve_pairing(cx))),
+                    );
                 } else {
                     view = view.child("Confirm these digits on the device that showed the QR code. Keep Castle open.");
                 }
@@ -472,25 +490,22 @@ impl CastleApp {
             _ => view = view.child("Requesting a code…"),
         }
         if host {
-            view = view.child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(TEXT_SECONDARY))
-                    .child(format!(
-                        "Expires in {}:{:02}",
-                        pair.remaining / 60,
-                        pair.remaining % 60
-                    )),
-            );
+            view = view.child(div().figures().text_color(rgb(MUTED)).child(format!(
+                "Expires in {}:{:02}",
+                pair.remaining / 60,
+                pair.remaining % 60
+            )));
         }
-        view.child(panel.message.clone())
-            .child(
-                Button::new("cloud-cancel-pairing")
-                    .label("Cancel")
-                    .disabled(panel.busy && host)
-                    .on_click(cx.listener(|app, _, _, cx| app.cancel_pairing(cx))),
-            )
-            .into_any_element()
+        buttons = buttons.child(
+            compact_button("cloud-cancel-pairing", "Cancel", false)
+                .disabled(panel.busy && host)
+                .on_click(cx.listener(|app, _, _, cx| app.cancel_pairing(cx))),
+        );
+        view.when(!panel.message.is_empty(), |view| {
+            view.child(div().text_color(rgb(TEXT)).child(panel.message.clone()))
+        })
+        .child(buttons)
+        .into_any_element()
     }
 }
 

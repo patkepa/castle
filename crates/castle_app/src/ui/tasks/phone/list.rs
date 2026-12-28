@@ -1,7 +1,4 @@
-//! The iPhone task list: a large title for the chosen list, a row of chips
-//! that switches between lists, and the tasks in dated sections. Completed
-//! tasks fold into one row at the end until it is opened.
-
+//! The current group stays above a virtualized list of dated sections.
 use std::collections::HashMap;
 
 use castle_runtime::{AppSnapshot, Task, TaskStatus, compare_task_order};
@@ -18,7 +15,11 @@ use super::super::{
 };
 use crate::{
     theme::*,
-    ui::{CastleApp, icons::icon, phone::tab_bar_clearance},
+    ui::{
+        CastleApp,
+        brick::{self, Place},
+        icons::icon,
+    },
 };
 
 /// A chip's resting fill, as in the quick entry sheet.
@@ -38,14 +39,11 @@ pub(super) enum PhoneRow<'a> {
 
 #[derive(Clone, PartialEq, Eq)]
 enum ListRow {
-    Title,
-    Lists,
     Filter(TaskStatus),
     Empty,
     Section(DateGroup, usize),
     Task(String, DateGroup),
     Completed(usize, bool),
-    Footer,
 }
 
 #[derive(PartialEq, Eq)]
@@ -241,7 +239,6 @@ impl CastleApp {
     pub(super) fn render_phone_task_list(
         &self,
         library: &AppSnapshot,
-        overlay_bar: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<gpui::Div> {
         let today = Local::now().date_naive();
@@ -277,7 +274,7 @@ impl CastleApp {
                 !key.hide_completed || only_done,
                 key.completed_open || only_done,
             );
-            let mut rows = vec![ListRow::Title, ListRow::Lists];
+            let mut rows = Vec::new();
             rows.extend(key.filter.map(ListRow::Filter));
             if !tasks.iter().any(|row| matches!(row, PhoneRow::Header(..))) {
                 rows.push(ListRow::Empty);
@@ -289,7 +286,6 @@ impl CastleApp {
                 }
                 PhoneRow::Completed { count, open } => ListRow::Completed(count, open),
             }));
-            rows.push(ListRow::Footer);
             let groups = [
                 TaskGroup::Today,
                 TaskGroup::Upcoming,
@@ -336,18 +332,10 @@ impl CastleApp {
             .snapshot()
             .expect("task list has a library")
             .clone();
+        let heading = self.phone_task_heading(today, model.open, &model.groups, cx);
         let items = gpui::list(
             list.state.clone(),
             cx.processor(move |this, index: usize, _, cx| match &model.rows[index] {
-                ListRow::Title => this
-                    .phone_task_heading(today, model.open)
-                    .when(overlay_bar, |heading| {
-                        heading.pt(px(crate::ui::phone::TOP_BAR_HEIGHT + 4.))
-                    })
-                    .into_any_element(),
-                ListRow::Lists => this
-                    .phone_task_list_chips(&model.groups, cx)
-                    .into_any_element(),
                 ListRow::Filter(status) => this
                     .phone_status_filter_chip(*status, cx)
                     .into_any_element(),
@@ -361,7 +349,6 @@ impl CastleApp {
                     cx,
                 ),
                 ListRow::Completed(count, open) => this.phone_completed_heading(*count, *open, cx),
-                ListRow::Footer => div().h(tab_bar_clearance()).into_any_element(),
             }),
         );
         div()
@@ -370,6 +357,7 @@ impl CastleApp {
             .flex_1()
             .flex()
             .flex_col()
+            .child(heading)
             .child(crate::ui::elastic::elastic(
                 items.flex_1().min_h_0().w_full(),
                 &list.state,
@@ -377,75 +365,86 @@ impl CastleApp {
             ))
     }
 
-    fn phone_task_heading(&self, today: NaiveDate, open: usize) -> gpui::Div {
-        let subtitle = match self.tasks.group {
-            TaskGroup::Today => today.format("%A %-d %B").to_string(),
-            _ if open == 0 => "Nothing to do".to_owned(),
-            _ if open == 1 => "1 to do".to_owned(),
-            _ => format!("{open} to do"),
-        };
-        div()
-            .flex_none()
-            .px_4()
-            .pt_1()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .truncate()
-                    .text_size(px(32.))
-                    .line_height(px(40.))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(TEXT))
-                    .child(self.tasks.group.label().to_owned()),
-            )
-            .child(div().text_sm().text_color(rgb(MUTED)).child(subtitle))
-    }
-
-    /// The lists to switch between, each with how many tasks it has to do.
-    fn phone_task_list_chips(
+    fn phone_task_heading(
         &self,
+        today: NaiveDate,
+        open: usize,
         groups: &[(TaskGroup, usize)],
         cx: &mut Context<Self>,
-    ) -> Stateful<gpui::Div> {
-        let chips = groups
-            .iter()
-            .cloned()
-            .enumerate()
-            .map(|(index, (group, count))| {
-                let selected = group.same_filter(&self.tasks.group);
-                let label = group.label().to_owned();
-                list_chip(("phone-task-list-chip", index), selected, cx)
-                    .accessibility_label(format!("{label}, {count} to do"))
+    ) -> gpui::Div {
+        use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+        let group = self.tasks.group.clone();
+        let name = group.label().to_owned();
+        let place = Place::Choice(format!("todo-group-{name}").into());
+        let inks = self.brick.inks(&place);
+        let groups = groups.to_vec();
+        let app = cx.weak_entity();
+        let button = Button::new("phone-task-group")
+            .custom(ButtonCustomVariant::new(cx))
+            .accessibility_label(format!("{name}, {open} to do. Choose list"))
+            .h(px(48.))
+            .w_full()
+            .rounded(brick::CORNER)
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .font_family(HEAD_FONT)
+                    .text_size(px(19.))
+                    .text_color(rgb(inks.title))
+                    .child(name),
+            )
+            .child(
+                div()
+                    .figures()
+                    .text_color(rgb(inks.body))
+                    .child(open.to_string()),
+            )
+            .child(icon("chevron-down", 16, inks.body))
+            .dropdown_menu_with_anchor(gpui::Anchor::TopLeft, move |mut menu, _, _| {
+                for (choice, count) in &groups {
+                    let app = app.clone();
+                    let choice = choice.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(format!("{}   {count}", choice.label()))
+                            .checked(group.same_filter(&choice))
+                            .on_click(move |_, _, cx| {
+                                let _ = app.update(cx, |this, cx| {
+                                    this.select_task_group(choice.clone(), cx)
+                                });
+                            }),
+                    );
+                }
+                menu
+            });
+        div()
+            .flex()
+            .flex_none()
+            .gap(px(brick::GAP))
+            .h(px(48.))
+            .mb(px(brick::GAP))
+            .child(
+                self.brick
+                    .slab_of(self.brick.stone(Some(place)))
+                    .w(gpui::relative(0.45))
+                    .child(button),
+            )
+            .child(
+                self.brick
+                    .slab()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .child(div().max_w(px(160.)).truncate().child(label))
-                            .when(count > 0, |chip| {
-                                chip.child(
-                                    div()
-                                        .text_color(rgb(if selected { TEXT } else { MUTED }))
-                                        .opacity(0.8)
-                                        .child(count.to_string()),
-                                )
-                            }),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_task_group(group.clone(), cx);
-                    }))
-            })
-            .collect::<Vec<_>>();
-        div()
-            .id("phone-task-lists")
-            .flex_none()
-            .flex()
-            .gap_2()
-            .px_4()
-            .py(px(7.))
-            .overflow_x_scroll()
-            .children(chips)
+                            .truncate()
+                            .text_color(rgb(QUIET))
+                            .child(today.format("%A, %-d %B").to_string()),
+                    ),
+            )
     }
 
     /// Shows the status the list is narrowed to, and clears it when tapped.
@@ -541,11 +540,7 @@ impl CastleApp {
 }
 
 fn section_heading(label: &'static str, count: usize) -> AnyElement {
-    let color = if label == DateGroup::Overdue.label() {
-        DANGER
-    } else {
-        MUTED
-    };
+    let color = QUIET;
     div()
         .flex_none()
         .px_4()
@@ -569,7 +564,7 @@ pub(super) fn list_chip(
     // The Kit draws a custom fill faintly, and a selected button in its
     // full "active" color, which is how the chosen list stands out.
     let pressed: Hsla = if selected {
-        rgb(ACCENT).into()
+        rgb(BUTTON).into()
     } else {
         rgba(0xffffff24).into()
     };
@@ -584,7 +579,7 @@ pub(super) fn list_chip(
         .selected(selected)
         .h(px(CHIP))
         .px_3()
-        .rounded_full()
+        .rounded(brick::CORNER)
         .flex_none()
 }
 
@@ -698,7 +693,7 @@ mod tests {
             task("second", DateGroup::Today),
         ];
         let after = [
-            ListRow::Title,
+            ListRow::Section(DateGroup::Today, 1),
             task("second", DateGroup::Today),
             ListRow::Completed(1, true),
             task("first", DateGroup::Completed),

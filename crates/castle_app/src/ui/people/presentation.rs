@@ -1,16 +1,152 @@
-//! Visual conventions shared with Electron's relationshipGraphPresentation.
-use super::{Edge, Kind, RelationshipEdge, RelationshipNode, parse_color};
+//! How people, groups and the lines between them look in the graph. People and
+//! groups are stones with their names, as big on the screen at any zoom.
+use super::{Edge, Kind};
+use crate::{theme::*, ui::brick::GAP};
 use gpui::{
-    AnyElement, App, Bounds, Context, Div, Entity, FillOptions, FillRule, FontWeight, PathBuilder,
-    PathStyle, Pixels, Point, RenderImage, StyleRefinement, Window, canvas, div, fill, img, point,
-    prelude::*, px, quad, rgb, rgba, size,
+    AnyElement, App, Bounds, Context, Entity, FillOptions, FillRule, FontWeight, PathBuilder,
+    PathStyle, Pixels, Point, SharedString, StyleRefinement, TextStyle, Window, canvas, point,
+    prelude::*, px, rgb, size,
 };
-use std::collections::BTreeMap;
-use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::collections::{BTreeMap, HashMap};
 
-pub(super) const BACKGROUND: u32 = 0x171717;
-const LABEL_WIDTH: f32 = 240.;
+/// A name that is longer than this is cut off.
+const LONGEST: f32 = 240.;
+/// The picture in front of a name, and the space after it.
+pub(super) const PICTURE: f32 = 22.;
+pub(super) const PICTURE_GAP: f32 = 9.;
+/// The least space between two stones, half on each side.
+const ROOM: f32 = 12.;
+/// How much of the graph can be covered by stones before names have to go.
+const CROWDED: f32 = 0.35;
+
+/// How big a stone in the graph is, in pixels on the screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Shape {
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Shape {
+    /// A small brick that stands for a person or group without a name.
+    pub fn brick(kind: Kind) -> Self {
+        match kind {
+            Kind::Person => Self::new(13., 9.),
+            _ => Self::new(18., 11.),
+        }
+    }
+
+    pub fn new(width: f32, height: f32) -> Self {
+        Self { width, height }
+    }
+
+    pub fn around(self, center: Point<f32>) -> Bounds<Pixels> {
+        let corner = point(center.x - self.width / 2., center.y - self.height / 2.);
+        Bounds::new(corner.map(px), size(px(self.width), px(self.height)))
+    }
+
+    /// Half of the room it needs in the graph at this zoom.
+    pub fn half_room(self, zoom: f32) -> (f32, f32) {
+        let half = |side: f32| (side + ROOM) / 2. / zoom;
+        (half(self.width), half(self.height))
+    }
+}
+
+/// The size and weight of a name, and the space on both sides of it.
+pub(super) fn lettering(kind: Kind) -> (f32, FontWeight, f32) {
+    match kind {
+        Kind::Root => (UI_SIZE, FontWeight::SEMIBOLD, 15.),
+        Kind::Person => (UI_SIZE, FontWeight::MEDIUM, 15.),
+        _ => (12.5, FontWeight::MEDIUM, 11.),
+    }
+}
+
+/// Measures the stone a name needs.
+pub(super) fn shape(kind: Kind, name: &SharedString, picture: bool, window: &Window) -> Shape {
+    let (letters, weight, inset) = lettering(kind);
+    let style = TextStyle {
+        font_family: UI_FONT.into(),
+        font_weight: weight,
+        ..TextStyle::default()
+    };
+    let runs = [style.to_run(name.len())];
+    let line = window
+        .text_system()
+        .shape_line(name.clone(), px(letters), &runs, None);
+    let picture = if picture { PICTURE + PICTURE_GAP } else { 0. };
+    let width = f32::from(line.width).ceil() + 1. + inset * 2. + picture;
+    let height = match kind {
+        Kind::Root | Kind::Person => 36.,
+        _ => 28.,
+    };
+    Shape::new(width.min(LONGEST), height)
+}
+
+/// The zoom from which stones of these shapes all have room in the graph.
+pub(super) fn roomy_zoom(shapes: impl Iterator<Item = Shape>, graph: (f32, f32)) -> f32 {
+    let covered: f32 = shapes
+        .map(|shape| (shape.width + ROOM) * (shape.height + ROOM))
+        .sum();
+    (covered / (graph.0 * graph.1 * CROWDED).max(1.)).sqrt()
+}
+
+/// How badly a node needs its name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Need {
+    /// It is selected, pointed at or has the keyboard.
+    Always,
+    Found,
+    /// It is connected to the node that is pointed at.
+    Near,
+    Group,
+    Person,
+}
+
+/// Picks the nodes whose names fit when there isn't room for all of them.
+/// People only get theirs where it doesn't cover anyone else.
+pub(super) fn named(nodes: &[(Point<f32>, Shape, Need)]) -> Vec<bool> {
+    const CELL: f32 = 96.;
+    let cells = |bounds: Bounds<Pixels>| {
+        let cell = |side: Pixels| (f32::from(side) / CELL).floor() as i32;
+        let (left, right) = (cell(bounds.left()), cell(bounds.right()));
+        let (top, bottom) = (cell(bounds.top()), cell(bounds.bottom()));
+        (left..=right).flat_map(move |x| (top..=bottom).map(move |y| (x, y)))
+    };
+    let mut centers = HashMap::<_, Vec<usize>>::new();
+    for (index, (center, _, _)) in nodes.iter().enumerate() {
+        let at = Shape::default().around(*center);
+        centers.entry(cells(at).next()).or_default().push(index);
+    }
+    let mut taken = HashMap::<_, Vec<Bounds<Pixels>>>::new();
+    let mut order = (0..nodes.len()).collect::<Vec<_>>();
+    order.sort_by_key(|&index| nodes[index].2);
+    let mut named = vec![false; nodes.len()];
+    for index in order {
+        let (center, shape, need) = nodes[index];
+        let stone = shape.around(center).dilate(px(GAP));
+        let blocked = |cell| {
+            taken
+                .get(&cell)
+                .is_some_and(|stones| stones.iter().any(|other| other.intersects(&stone)))
+        };
+        let covers = |cell| {
+            centers.get(&Some(cell)).is_some_and(|others| {
+                others
+                    .iter()
+                    .any(|&other| other != index && stone.contains(&nodes[other].0.map(px)))
+            })
+        };
+        if need != Need::Always
+            && (cells(stone).any(blocked) || (need == Need::Person && cells(stone).any(covers)))
+        {
+            continue;
+        }
+        named[index] = true;
+        for cell in cells(stone) {
+            taken.entry(cell).or_default().push(stone);
+        }
+    }
+    named
+}
 
 /// Visible rectangle in scaled graph coordinates. Before the first layout
 /// there is no reliable clip, so keep everything for that frame.
@@ -40,15 +176,12 @@ impl Viewport {
         }
     }
 
-    pub fn contains_node(&self, x: f32, y: f32, radius: f32, label: bool) -> bool {
-        let reach = (radius + 4.).max(8.);
-        let half_width = if label { LABEL_WIDTH / 2. } else { reach };
-        // Labels start six pixels below the marker and are at most 17px tall.
-        let below = if label { radius + 6. + 17. } else { reach };
-        x + half_width >= self.left
-            && x - half_width <= self.right
-            && y + below >= self.top
-            && y - reach <= self.bottom
+    pub fn contains_node(&self, center: Point<f32>, shape: Shape) -> bool {
+        let (width, height) = (shape.width / 2., shape.height / 2.);
+        center.x + width >= self.left
+            && center.x - width <= self.right
+            && center.y + height >= self.top
+            && center.y - height <= self.bottom
     }
 
     pub fn clip_edge(&self, start: Point<f32>, end: Point<f32>) -> Option<ClippedEdge> {
@@ -86,127 +219,31 @@ impl Viewport {
     }
 }
 
-const GRID_STEP: f32 = 20.;
-const GRID_DOT: f32 = 1.3;
-const GRID_COLOR: u32 = 0x6b72804d;
-const STRIP_DOTS: u32 = 8;
-
-// Keep the dot rows thin so the GPU doesn't shade the empty space between
-// rows. An aligned strip maps exactly to device pixels at each Apple scale.
-fn grid_strip(left: Pixels, scale: f32) -> Option<&'static Arc<RenderImage>> {
-    static STRIPS: [OnceLock<Arc<RenderImage>>; 3] = [const { OnceLock::new() }; 3];
-    if !(1. ..=3.).contains(&scale)
-        || scale.fract() != 0.
-        || (f32::from(left) * scale).fract() != 0.
-    {
-        return None;
-    }
-    Some(STRIPS[scale as usize - 1].get_or_init(|| {
-        let pitch = (GRID_STEP * scale) as u32;
-        let ink = (GRID_DOT * scale).round() as u32;
-        let [r, g, b, a] = GRID_COLOR.to_be_bytes();
-        let pixels = image::RgbaImage::from_fn(STRIP_DOTS * pitch, 4, |x, _| {
-            // RenderImage stores BGRA pixels.
-            if x % pitch < ink {
-                image::Rgba([b, g, r, a])
-            } else {
-                image::Rgba([0; 4])
-            }
-        });
-        Arc::new(RenderImage::new([image::Frame::new(pixels)]))
-    }))
-}
-
-pub(super) fn grid() -> impl IntoElement {
-    canvas(
-        |_, _, _| (),
-        |bounds, (), window, _| {
-            let strip = grid_strip(bounds.origin.x, window.scale_factor());
-            let strip_size = size(px(STRIP_DOTS as f32 * GRID_STEP), px(GRID_DOT));
-            window.paint_layer(|window| {
-                let mut y = px(1.);
-                while y < bounds.size.height {
-                    let mut x = px(1.);
-                    while x < bounds.size.width {
-                        let origin = bounds.origin + point(x, y);
-                        let row = Bounds::new(origin, strip_size);
-                        if let Some(strip) = strip
-                            && window
-                                .paint_image(
-                                    bounds.intersect(&row),
-                                    row,
-                                    Default::default(),
-                                    strip.clone(),
-                                    0,
-                                    false,
-                                )
-                                .is_ok()
-                        {
-                            x += strip_size.width;
-                        } else {
-                            // Let GPUI snap each dot on fractional displays.
-                            window.paint_quad(fill(
-                                Bounds::new(origin, size(px(GRID_DOT), px(GRID_DOT))),
-                                rgba(GRID_COLOR),
-                            ));
-                            x += px(GRID_STEP);
-                        }
-                    }
-                    y += px(GRID_STEP);
-                }
-            });
-        },
-    )
-    .absolute()
-    .size_full()
-}
-
+/// How a line looks. Lines to the node that is pointed at are drawn last.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct EdgeStyle {
-    focused: bool,
+    active: bool,
     color: u32,
+    /// In hundredths of a pixel.
     width: u8,
     dashed: bool,
 }
 
-pub(super) fn edge_style(
-    edge: &RelationshipEdge,
-    focused: bool,
-    has_focus: bool,
-    searched: bool,
-) -> EdgeStyle {
-    let (base, width) = match edge.kind {
-        Edge::PersonRelation => (0xb2bcc96b, 130),
-        Edge::NoteLink => (0xb2bcc957, 75),
-        Edge::Category => (0xc8d2de52, 110),
-        Edge::Company => (0xc8d2de40, 95),
-        Edge::Department => (0xc8d2de36, 85),
-        Edge::Person => (0xc8d2de2e, 75),
-    };
-    let color = if focused {
-        if edge.kind == Edge::PersonRelation {
-            0xb2bcc9d1
-        } else if edge.color.is_empty() {
-            0x60a5fad6
-        } else {
-            (parse_color(&edge.color) << 8) | 255
-        }
-    } else if searched {
-        if edge.kind == Edge::PersonRelation {
-            0xb2bcc99e
-        } else {
-            0x3b82f694
-        }
-    } else if has_focus {
-        (base & 0xffffff00) | 16
-    } else {
-        base
+/// `active` lines lead to the node that is pointed at, `faint` ones only to
+/// nodes a search didn't find.
+pub(super) fn edge_style(kind: Edge, active: bool, faint: bool) -> EdgeStyle {
+    let (color, width) = match kind {
+        _ if active => (0x9c9c9c, 160),
+        _ if faint => (0x1c1c1c, 120),
+        Edge::PersonRelation => (0x3a3a3a, 130),
+        Edge::NoteLink => (0x3a3a3a, 110),
+        _ => (0x2a2a2a, 120),
     };
     EdgeStyle {
-        focused,
+        active,
         color,
-        width: if focused { 155 } else { width },
-        dashed: matches!(edge.kind, Edge::PersonRelation | Edge::NoteLink),
+        width,
+        dashed: kind == Edge::NoteLink,
     }
 }
 
@@ -340,154 +377,9 @@ impl EdgeStyle {
             });
         }
         if let Ok(path) = path.build() {
-            window.paint_path(path, rgba(self.color));
+            window.paint_path(path, rgb(self.color));
         }
     }
-}
-
-pub(super) fn label_threshold(kind: Kind) -> f32 {
-    match kind {
-        Kind::Root => 0.,
-        Kind::Person => 0.68,
-        _ => 0.4,
-    }
-}
-
-pub(super) fn marker(
-    node: &RelationshipNode,
-    radius: f32,
-    focused: bool,
-    searched: bool,
-    faded: bool,
-    avatar: Option<&PathBuf>,
-) -> AnyElement {
-    let color = parse_color(&node.color);
-    let mix = match node.kind {
-        Kind::Category => 0.14,
-        Kind::Company => 0.24,
-        Kind::Department => 0.38,
-        Kind::Person => 0.62,
-        Kind::Root => 0.,
-    };
-    let channel = |shift: u32| {
-        ((((color >> shift) & 255) as f32 * mix + 23. * (1. - mix)).round() as u32) << shift
-    };
-    let (fill, stroke) = if node.kind == Kind::Root {
-        (0, 0x3b82f6)
-    } else {
-        (channel(16) | channel(8) | channel(0), color)
-    };
-    let round = node.kind == Kind::Person;
-    let diameter = px(radius * 2.);
-    let opacity = if faded { 0.2 } else { 1. };
-    if !focused && !searched && avatar.is_none() {
-        // Keep the existing interactive parent and stacking order. GPUI
-        // splits a bordered quad into disjoint strips which can share a layer.
-        return canvas(
-            |_, _, _| (),
-            move |bounds, (), window, _| {
-                let corner = if round {
-                    bounds.size.width.min(bounds.size.height) / 2.
-                } else {
-                    px(0.)
-                };
-                window.paint_layer(|window| {
-                    window.paint_quad(quad(
-                        bounds,
-                        corner,
-                        rgb(fill).opacity(opacity),
-                        px(1.),
-                        rgb(stroke).opacity(opacity),
-                        Default::default(),
-                    ));
-                });
-            },
-        )
-        .size(diameter)
-        .flex_none()
-        .into_any_element();
-    }
-    let dot = div()
-        .size(diameter)
-        .flex_none()
-        .bg(rgb(fill))
-        .border_1()
-        .border_color(rgb(stroke))
-        .when(round, |dot| dot.rounded_full())
-        .when_some(avatar, |dot, path| {
-            dot.overflow_hidden().child(
-                img(path.clone())
-                    .size_full()
-                    .object_fit(gpui::ObjectFit::Cover)
-                    .when(round, |image| image.rounded_full()),
-            )
-        });
-    if !focused && !searched {
-        return dot.opacity(opacity).into_any_element();
-    }
-    let gap = px(if focused { 4. } else { 3. });
-    div()
-        .relative()
-        .size(diameter)
-        .flex_none()
-        .child(
-            div()
-                .absolute()
-                .left(-gap)
-                .top(-gap)
-                .size(diameter + gap * 2.)
-                .border_1()
-                .border_color(rgb(0x60a5fa))
-                .when(round, |ring| ring.rounded_full()),
-        )
-        .child(dot)
-        .opacity(opacity)
-        .into_any_element()
-}
-
-pub(super) fn label(
-    kind: Kind,
-    label: gpui::SharedString,
-    radius: f32,
-    faded: bool,
-    emphasized: bool,
-) -> Div {
-    let font: f32 = match kind {
-        Kind::Root => 14.,
-        Kind::Category => 11.5,
-        Kind::Company => 10.5,
-        Kind::Department => 10.,
-        Kind::Person => 10.5,
-    };
-    let font = if emphasized { font.max(12.) } else { font };
-    div()
-        .absolute()
-        .top(px(radius.max(8.) + radius + 6.))
-        .left(px(radius.max(8.) - LABEL_WIDTH / 2.))
-        .w(px(LABEL_WIDTH))
-        .text_center()
-        .whitespace_nowrap()
-        .text_ellipsis()
-        .text_size(px(font))
-        .line_height(px(font + 3.))
-        .font_weight(if kind == Kind::Person {
-            FontWeight::MEDIUM
-        } else {
-            FontWeight::SEMIBOLD
-        })
-        .text_color(rgb(if kind == Kind::Root {
-            0xffffff
-        } else {
-            0xe7eaee
-        }))
-        .opacity(if faded {
-            0.12
-        } else if emphasized {
-            1.
-        } else {
-            0.72
-        })
-        .child(label)
 }
 
 #[cfg(test)]
@@ -495,23 +387,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn grid_strips_keep_pixel_aligned_dots_and_fall_back_for_fractional_offsets() {
-        for (scale, pitch, ink) in [(1., 20, 1), (2., 40, 3), (3., 60, 4)] {
-            let strip = grid_strip(px(1.), scale).unwrap();
-            let bytes = strip.as_bytes(0).unwrap();
-            let row = &bytes[..strip.size(0).width.0 as usize * 4];
-            assert_eq!(row.len(), STRIP_DOTS as usize * pitch * 4);
-            for (x, &pixel) in row.as_chunks::<4>().0.iter().enumerate() {
-                if x % pitch < ink {
-                    assert_eq!(pixel, [0x80, 0x72, 0x6b, 0x4d]);
-                } else {
-                    assert_eq!(pixel[3], 0);
-                }
-            }
-        }
-        assert!(grid_strip(px(0.), 1.5).is_none());
-        assert!(grid_strip(px(0.5), 1.).is_none());
-        assert!(grid_strip(px(0.5), 2.).is_some());
+    fn names_make_way_for_the_ones_that_matter_more() {
+        let name = Shape::new(110., 36.);
+        let at = |x: f32, need| (point(x, 100.), name, need);
+        // Side by side with room to spare, everyone has a name.
+        assert_eq!(
+            named(&[at(0., Need::Person), at(130., Need::Person)]),
+            [true, true]
+        );
+        // Closer together, the one that is needed more keeps it.
+        assert_eq!(
+            named(&[at(0., Need::Person), at(60., Need::Found)]),
+            [false, true]
+        );
+        // What is pointed at always has its name.
+        assert_eq!(
+            named(&[at(0., Need::Always), at(60., Need::Always)]),
+            [true, true]
+        );
+        // A person's name would hide the brick next to it, a group's may.
+        let crowded = |need| named(&[at(0., need), at(20., Need::Person), at(-20., Need::Person)]);
+        assert_eq!(crowded(Need::Person), [false; 3]);
+        assert_eq!(crowded(Need::Group), [true, false, false]);
     }
 
     #[test]

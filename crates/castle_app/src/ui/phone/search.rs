@@ -1,25 +1,29 @@
-//! The iPhone Search tab: one field that finds people, tasks, events, notes
-//! and folders across the library, in the style of iOS's own search.
+//! The iPhone Search tab finds people, tasks, events, notes and folders
+//! across the library.
 //!
 //! Before anything is typed it suggests recent searches and recently edited
 //! notes. While searching, chips above the results narrow them to one kind;
-//! "All" shows the best few of each kind in inset grouped cards.
+//! "All" shows the best few of each kind in groups.
 
 mod find;
+mod return_path;
+pub(super) use return_path::SearchPath;
 
 use std::time::Duration;
 
 use castle_runtime::AppSnapshot;
 use gpui::{
     AnyElement, Context, Div, Entity, Focusable, FontWeight, HighlightStyle, ScrollHandle,
-    SharedString, Stateful, StyledText, Window, div, img, prelude::*, px, rgb, rgba,
+    SharedString, Stateful, StyledText, Window, div, img, prelude::*, px, rgb,
 };
 
-use super::{PhoneTab, TopBar, tab_bar_clearance, text_action};
+use super::{PhoneTab, text_action};
 use crate::{
     theme::*,
     ui::{
         CastleApp,
+        actions::{OpenSearchResult, SearchNext, SearchPrevious},
+        brick::{self, Brick, Place},
         icons::icon,
         text_input::{TextInput, TextInputKind},
     },
@@ -32,21 +36,10 @@ const DEBOUNCE: Duration = Duration::from_millis(120);
 const PREVIEW: usize = 4;
 /// How many past searches the tab remembers.
 const RECENT_SEARCHES: usize = 8;
-const FIELD_HEIGHT: f32 = 40.;
-const ROW_HEIGHT: f32 = 58.;
+const FIELD_HEIGHT: f32 = 46.;
+const ROW_HEIGHT: f32 = 66.;
 const TILE: f32 = 34.;
-const CHIP_HEIGHT: f32 = 32.;
-
-/// Each kind's tint, for the tile behind its icon.
-fn tint(kind: Kind) -> u32 {
-    match kind {
-        Kind::People => 0xa78bfa,
-        Kind::Tasks => 0x4ade80,
-        Kind::Events => 0xf87171,
-        Kind::Notes => ACCENT_HOVER,
-        Kind::Folders => 0xfbbf24,
-    }
-}
+const CHIP_HEIGHT: f32 = 44.;
 
 pub(in crate::ui) struct PhoneSearch {
     input: Entity<TextInput>,
@@ -55,6 +48,7 @@ pub(in crate::ui) struct PhoneSearch {
     /// One kind to show, or every kind.
     scope: Option<Kind>,
     found: Found,
+    selected: Option<Target>,
     /// A search is running for `query`.
     pending: bool,
     revision: u64,
@@ -63,10 +57,13 @@ pub(in crate::ui) struct PhoneSearch {
 }
 
 impl PhoneSearch {
-    pub(in crate::ui) fn new(cx: &mut Context<CastleApp>) -> Self {
+    pub(in crate::ui) fn new(brick: Brick, cx: &mut Context<CastleApp>) -> Self {
         let input = cx.new(|cx| {
             let mut input =
-                TextInput::new(cx, TextInputKind::Search, "People, tasks, notes…").fill_width();
+                TextInput::new(cx, TextInputKind::ProjectSearch, "People, tasks, notes…")
+                    .label("Search project")
+                    .fill_width()
+                    .with_cursor(Some(brick));
             input.set_plain(true);
             input
         });
@@ -77,11 +74,57 @@ impl PhoneSearch {
             query: String::new(),
             scope: None,
             found: Found::default(),
+            selected: None,
             pending: false,
             revision: 0,
             recent: Vec::new(),
             scroll: ScrollHandle::new(),
         }
+    }
+
+    /// Both keyboard navigation and rendering use the very same list.
+    /// Include headings in the scroll index, but never let Return open one.
+    fn results(&self) -> impl Iterator<Item = (usize, &Hit)> {
+        let mut row = 0;
+        Kind::ALL
+            .into_iter()
+            .filter(|kind| self.scope.is_none_or(|scope| scope == *kind))
+            .flat_map(move |kind| {
+                let hits = self.found.of(kind).take(if self.scope.is_some() {
+                    usize::MAX
+                } else {
+                    PREVIEW
+                });
+                let start = row + 1;
+                let count = self.found.count(kind).min(if self.scope.is_some() {
+                    usize::MAX
+                } else {
+                    PREVIEW
+                });
+                if count > 0 {
+                    row = start + count;
+                }
+                (start..).zip(hits)
+            })
+    }
+
+    fn select_first(&mut self) {
+        let first = self.results().next().map(|(_, hit)| hit.target.clone());
+        self.selected = first;
+    }
+
+    fn step(&mut self, offset: isize) {
+        let hits: Vec<_> = self.results().collect();
+        if hits.is_empty() {
+            return;
+        }
+        let current = hits
+            .iter()
+            .position(|(_, hit)| self.selected.as_ref() == Some(&hit.target))
+            .unwrap_or(0);
+        let (row, next) = hits[current.saturating_add_signed(offset).min(hits.len() - 1)];
+        self.scroll.scroll_to_item(row);
+        self.selected = Some(next.target.clone());
     }
 
     fn remember(&mut self) {
@@ -158,8 +201,12 @@ impl CastleApp {
         if query == search.query && !force {
             return;
         }
+        // Edits and background reindexing refresh the same query. Keep
+        // its rows and anchor in place until the replacement arrives.
         if query != search.query {
             search.scroll.set_offset(gpui::Point::default());
+            search.selected = None;
+            search.found = Found::default();
         }
         search.query = query.clone();
         search.revision += 1;
@@ -211,6 +258,12 @@ impl CastleApp {
                     search.scope = None;
                 }
                 search.found = found;
+                let still_listed = search
+                    .results()
+                    .any(|(_, hit)| search.selected.as_ref() == Some(&hit.target));
+                if !still_listed {
+                    search.select_first();
+                }
                 search.pending = false;
                 cx.notify();
             });
@@ -236,35 +289,17 @@ impl CastleApp {
             && search.scope != scope
         {
             search.scope = scope;
+            search.select_first();
             search.scroll.set_offset(gpui::Point::default());
             cx.notify();
         }
     }
 
-    fn open_phone_search_hit(
-        &mut self,
-        target: Target,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(search) = self.phone_search.as_mut() {
-            search.remember();
+    fn step_phone_search(&mut self, offset: isize, cx: &mut Context<Self>) {
+        if let Some(search) = &mut self.phone_search {
+            search.step(offset);
+            cx.notify();
         }
-        self.focus_shell(window, cx);
-        match target {
-            Target::Route(route) => self.navigate(route, cx),
-            Target::Task(id) => {
-                self.select_phone_tab(PhoneTab::Todo, cx);
-                self.select_task(&id, window, cx);
-            }
-            Target::Person(note_id) => {
-                self.select_phone_tab(PhoneTab::People, cx);
-                if !self.open_person_profile(&note_id, cx) {
-                    self.navigate(crate::route::Route::Note(note_id), cx);
-                }
-            }
-        }
-        cx.notify();
     }
 
     pub(super) fn render_phone_search(
@@ -278,7 +313,20 @@ impl CastleApp {
             .flex_1()
             .flex()
             .flex_col()
-            .child(TopBar::new());
+            .on_action(
+                cx.listener(|this, _: &SearchPrevious, _, cx| this.step_phone_search(-1, cx)),
+            )
+            .on_action(cx.listener(|this, _: &SearchNext, _, cx| this.step_phone_search(1, cx)))
+            .on_action(cx.listener(|this, _: &OpenSearchResult, window, cx| {
+                if let Some(target) = this
+                    .phone_search
+                    .as_ref()
+                    .and_then(|search| search.selected.clone())
+                {
+                    this.open_phone_search_hit(target, window, cx);
+                }
+            }))
+            .child(self.phone_bar("Search", cx));
         let Some(search) = &self.phone_search else {
             return page;
         };
@@ -288,7 +336,10 @@ impl CastleApp {
         let body = if searching {
             self.phone_search_results(search, cx)
         } else {
-            self.phone_search_suggestions(library, search, cx)
+            vec![
+                self.phone_search_suggestions(library, search, cx)
+                    .into_any_element(),
+            ]
         };
         page.child(self.phone_search_field(search, focused, typed, cx))
             .when(searching, |page| {
@@ -312,8 +363,10 @@ impl CastleApp {
                         }
                     }))
                     .pt_1()
-                    .pb(tab_bar_clearance())
-                    .child(body),
+                    .flex()
+                    .flex_col()
+                    .gap(px(brick::GAP))
+                    .children(body),
             )
     }
 
@@ -334,10 +387,8 @@ impl CastleApp {
             .flex()
             .items_center()
             .gap_2()
-            .rounded(px(12.))
-            .bg(rgb(ACTIVE))
-            .border_1()
-            .border_color(rgb(if focused { LINE } else { ACTIVE }))
+            .relative()
+            .child(self.brick.stone(None).base(10.))
             .cursor_text()
             .on_click(cx.listener(move |_, _, window, cx| {
                 window.focus(&input.focus_handle(cx), cx);
@@ -355,7 +406,7 @@ impl CastleApp {
                     div()
                         .id("phone-search-clear")
                         .flex_none()
-                        .size(px(28.))
+                        .size(px(44.))
                         .mr(px(-6.))
                         .flex()
                         .items_center()
@@ -381,16 +432,19 @@ impl CastleApp {
             });
         div()
             .flex_none()
-            .px_4()
-            .pb_2()
+            .mb(px(brick::GAP))
             .flex()
             .items_center()
-            .gap_2()
+            .gap(px(brick::GAP))
             .child(field)
-            .when(focused || typed, |row| {
-                row.child(text_action("phone-search-cancel", "Cancel").on_click(
-                    cx.listener(|this, _, window, cx| this.set_phone_search_text("", window, cx)),
-                ))
+            .when(focused, |row| {
+                row.child(
+                    self.brick.slab().child(
+                        text_action("phone-search-cancel", "Done").on_click(
+                            cx.listener(|this, _, window, cx| this.focus_shell(window, cx)),
+                        ),
+                    ),
+                )
             })
     }
 
@@ -404,6 +458,7 @@ impl CastleApp {
             let rows = search.recent.iter().enumerate().map(|(index, query)| {
                 let text = query.clone();
                 row_frame(("phone-search-recent", index))
+                    .child(self.brick.stone(None))
                     .h(px(46.))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.set_phone_search_text(&text, window, cx);
@@ -439,10 +494,9 @@ impl CastleApp {
         });
         let notes = find::recent(library);
         let recent_notes = (!notes.is_empty()).then(|| {
-            let rows = notes
-                .into_iter()
-                .enumerate()
-                .map(|(index, hit)| self.phone_search_row(("phone-search-edited", index), hit, cx));
+            let rows = notes.into_iter().enumerate().map(|(index, hit)| {
+                self.phone_search_row(("phone-search-edited", index), hit, false, cx)
+            });
             section("Recently Edited", None::<Div>, card(rows))
         });
         if recent_searches.is_none() && recent_notes.is_none() {
@@ -458,79 +512,99 @@ impl CastleApp {
             .children(recent_notes)
     }
 
-    fn phone_search_results(&self, search: &PhoneSearch, cx: &mut Context<Self>) -> Div {
-        let found = &search.found;
-        if found.hits.is_empty() {
-            return if search.pending {
-                placeholder("Searching…", "")
-            } else {
-                placeholder(
-                    &format!("No Results for “{}”", search.query),
-                    "Check the spelling or try a new search.",
-                )
-            };
+    fn phone_search_results(
+        &self,
+        search: &PhoneSearch,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        if search.found.hits.is_empty() {
+            return vec![
+                if search.pending {
+                    placeholder("Searching…", "")
+                } else {
+                    placeholder(
+                        &format!("No results for “{}”", search.query),
+                        "Check the spelling or try a new search.",
+                    )
+                }
+                .into_any_element(),
+            ];
         }
-        let kinds = match search.scope {
-            Some(kind) => vec![kind],
-            None => Kind::ALL.to_vec(),
-        };
-        let sections = kinds.into_iter().filter_map(|kind| {
-            let count = found.count(kind);
-            if count == 0 {
-                return None;
+        let mut rows = Vec::new();
+        let mut section = None;
+        for (_, hit) in search.results() {
+            let kind = hit.kind;
+            if section != Some(kind) {
+                section = Some(kind);
+                let count = search.found.count(kind);
+                let more = (search.scope.is_none() && count > PREVIEW).then(|| {
+                    text_action(
+                        SharedString::from(format!("phone-search-all-{}", kind.label())),
+                        "See All",
+                    )
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.scope_phone_search(Some(kind), cx)),
+                    )
+                });
+                rows.push(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .h(px(44.))
+                        .px_3()
+                        .child(
+                            div()
+                                .figures()
+                                .text_color(rgb(QUIET))
+                                .child(format!("{}    {count}", kind.label())),
+                        )
+                        .children(more)
+                        .into_any_element(),
+                );
             }
-            let shown = if search.scope.is_some() {
-                count
-            } else {
-                PREVIEW
-            };
-            let rows = found
-                .of(kind)
-                .take(shown)
-                .enumerate()
-                .map(|(index, hit)| {
-                    let id = SharedString::from(format!("phone-search-{}-{index}", kind.label()));
-                    self.phone_search_row(id, hit.clone(), cx)
-                })
-                .collect::<Vec<_>>();
-            let more = (count > shown).then(|| {
-                text_action(
-                    SharedString::from(format!("phone-search-all-{}", kind.label())),
-                    "See All",
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.scope_phone_search(Some(kind), cx);
-                }))
-            });
-            Some(section(kind.label(), more, card(rows)))
-        });
-        div().flex().flex_col().children(sections)
+            let id = SharedString::from(format!("phone-result-{:?}", hit.target));
+            rows.push(self.phone_search_row(
+                id,
+                hit.clone(),
+                search.selected.as_ref() == Some(&hit.target),
+                cx,
+            ));
+        }
+        rows
     }
 
     fn phone_search_row(
         &self,
         id: impl Into<gpui::ElementId>,
         hit: Hit,
+        selected: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let target = hit.target.clone();
+        let place = Place::Choice(format!("result-{target:?}").into());
+        let inks = self.brick.inks(&place);
         let title =
             StyledText::new(hit.title.clone()).with_highlights(hit.marks.iter().map(|range| {
                 (
                     range.clone(),
                     HighlightStyle {
-                        color: Some(rgb(if hit.done { TEXT_SECONDARY } else { TEXT }).into()),
+                        color: Some(rgb(if hit.done { inks.body } else { inks.title }).into()),
                         font_weight: Some(FontWeight::BOLD),
                         ..Default::default()
                     },
                 )
             }));
         row_frame(id)
+            .child(self.brick.stone(selected.then_some(place)))
+            .role(gpui::Role::Button)
+            .aria_label(format!("{}, {}", hit.title, hit.detail))
             .h(px(ROW_HEIGHT))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open_phone_search_hit(target.clone(), window, cx);
             }))
-            .child(leading(&hit))
+            .child(leading(&hit, inks.body))
             .child(
                 div()
                     .min_w_0()
@@ -549,12 +623,7 @@ impl CastleApp {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_color(rgb(match (hit.done, hit.marks.is_empty()) {
-                                        (true, _) => MUTED,
-                                        // Matches stand out from the rest.
-                                        (false, false) => TEXT_SECONDARY,
-                                        (false, true) => TEXT,
-                                    }))
+                                    .text_color(rgb(if hit.done { inks.faint } else { inks.title }))
                                     .when(hit.done, |title| title.line_through())
                                     .child(title),
                             )
@@ -563,12 +632,11 @@ impl CastleApp {
                                     div()
                                         .truncate()
                                         .text_xs()
-                                        .text_color(rgb(MUTED))
+                                        .text_color(rgb(inks.body))
                                         .child(hit.detail.clone()),
                                 )
                             }),
-                    )
-                    .child(icon("chevron-right", 16, LINE)),
+                    ),
             )
             .into_any_element()
     }
@@ -595,19 +663,19 @@ fn phone_search_scopes(search: &PhoneSearch, cx: &mut Context<CastleApp>) -> Sta
                 .flex()
                 .items_center()
                 .gap_1p5()
-                .rounded_full()
+                .rounded(brick::CORNER)
                 .cursor_pointer()
-                .bg(rgb(if selected { TEXT } else { ACTIVE }))
+                .bg(rgb(if selected { BUTTON_HOVER } else { RAISED }))
                 .active(|chip| chip.opacity(0.7))
                 .text_sm()
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(if selected { CANVAS } else { TEXT_SECONDARY }))
+                .text_color(rgb(if selected { TEXT } else { TEXT_SECONDARY }))
                 .child(label)
                 .when(total > 0, |chip| {
                     chip.child(
                         div()
                             .text_xs()
-                            .text_color(rgb(if selected { 0x555555 } else { MUTED }))
+                            .text_color(rgb(if selected { TEXT } else { QUIET }))
                             .child(count.to_string()),
                     )
                 })
@@ -620,10 +688,8 @@ fn phone_search_scopes(search: &PhoneSearch, cx: &mut Context<CastleApp>) -> Sta
         .flex_none()
         .w_full()
         .overflow_x_scroll()
-        .px_4()
-        .pb_2()
         .flex()
-        .gap_2()
+        .gap(px(brick::GAP))
         .children(chips)
 }
 
@@ -631,6 +697,8 @@ fn phone_search_scopes(search: &PhoneSearch, cx: &mut Context<CastleApp>) -> Sta
 fn row_frame(id: impl Into<gpui::ElementId>) -> Stateful<Div> {
     div()
         .id(id)
+        .relative()
+        .flex_none()
         .pl_3()
         .pr_2()
         .flex()
@@ -640,8 +708,8 @@ fn row_frame(id: impl Into<gpui::ElementId>) -> Stateful<Div> {
         .active(|row| row.bg(rgb(HOVER)))
 }
 
-/// A person's photo, or a tinted tile with the kind's icon.
-fn leading(hit: &Hit) -> AnyElement {
+/// A person's photo, or the kind's icon.
+fn leading(hit: &Hit, color: u32) -> AnyElement {
     if let Some(path) = hit.avatar.clone() {
         return img(path)
             .flex_none()
@@ -649,14 +717,13 @@ fn leading(hit: &Hit) -> AnyElement {
             .rounded_full()
             .into_any_element();
     }
-    let color = tint(hit.kind);
+
     let tile = div()
         .flex_none()
         .size(px(TILE))
         .flex()
         .items_center()
-        .justify_center()
-        .bg(rgba((color << 8) | 0x29));
+        .justify_center();
     if hit.kind == Kind::People {
         return tile
             .rounded_full()
@@ -679,23 +746,8 @@ fn initials(name: &str) -> String {
         .collect()
 }
 
-/// An inset grouped card, with hairlines between its rows.
 fn card(rows: impl IntoIterator<Item = AnyElement>) -> Div {
-    div()
-        .mx_4()
-        .flex()
-        .flex_col()
-        .overflow_hidden()
-        .rounded(px(14.))
-        .bg(rgb(PANEL))
-        .children(rows.into_iter().enumerate().map(|(index, row)| {
-            div()
-                .when(index > 0, |row| {
-                    // Inset past the leading tile, as in UIKit.
-                    row.child(div().ml(px(12. + TILE + 12.)).h(px(1.)).bg(rgb(LINE_SOFT)))
-                })
-                .child(row)
-        }))
+    div().flex().flex_col().gap(px(brick::GAP)).children(rows)
 }
 
 /// A titled group of results, with an optional action on its heading.

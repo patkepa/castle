@@ -10,14 +10,28 @@ use gpui::{
 };
 use gpui_kit::component::{
     Sizable,
-    button::{Button, ButtonVariants},
+    button::Button,
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
     switch::Switch,
-    tag::Tag,
 };
 
-use super::super::{Host, NoteEditor};
-use crate::{theme::*, ui::icons::motion};
+use super::{
+    super::{FormFactor, Host, NoteEditor},
+    sentence::sentence,
+};
+use crate::{
+    theme::*,
+    ui::{
+        controls::{stone_button, words},
+        icons::motion,
+        sentence::ASIDE,
+    },
+};
+
+/// How high the buttons below the title are.
+const CONTROL: f32 = 24.;
+/// Names the hover group of a note's head.
+pub(super) const HEAD: &str = "note-head";
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 struct Slot {
@@ -161,169 +175,166 @@ impl Fields {
         tags.into_iter().take(6).cloned().collect()
     }
 
+    /// The tags, each with a button that removes it, and a field to add more.
+    fn render_tags(&self, host: &Host, cx: &mut Context<NoteEditor>) -> Div {
+        let mut row = div().flex().flex_wrap().items_center().gap(px(6.));
+        for (index, tag) in self.tags.iter().enumerate() {
+            let name = tag.trim_start_matches('#').to_owned();
+            let remove = control(
+                format!("note-remove-tag-{index}"),
+                "×",
+                format!("Remove tag {name}"),
+                cx,
+            )
+            .on_click(cx.listener(move |view, _, _, cx| view.remove_tag(index, cx)));
+            row = row.child(
+                div()
+                    .h(px(26.))
+                    .pl(px(9.))
+                    .pr(px(1.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(5.))
+                    .bg(rgb(ACTIVE))
+                    .text_color(rgb(TEXT))
+                    .child(name)
+                    .child(
+                        div()
+                            .debug_selector(move || format!("note-remove-tag-{index}"))
+                            .child(remove),
+                    ),
+            );
+        }
+        if !self.adding_tag {
+            return row;
+        }
+        row = row.child(
+            div()
+                .w(px(150.))
+                .child(Input::new(&self.tag).small().aria_label("Add a tag")),
+        );
+        for tag in self.suggestions(host, cx) {
+            let selector = format!("note-suggest-{tag}");
+            let suggestion = control(selector.clone(), tag.clone(), format!("Add tag {tag}"), cx)
+                .on_click(cx.listener(move |view, _, window, cx| view.add_tags(&tag, window, cx)));
+            row = row.child(
+                div()
+                    .debug_selector(move || selector.clone())
+                    .child(suggestion),
+            );
+        }
+        row
+    }
+
+    /// `away` says that the keyboard is not in the text.
     pub(super) fn render(
         &mut self,
         state: &EditorState,
         host: &Host,
+        away: bool,
         window: &mut Window,
         cx: &mut Context<NoteEditor>,
     ) -> Div {
-        let mut row = div().flex().flex_wrap().items_center().gap_1();
-        if self.editable_tags() {
-            for (index, tag) in self.tags.iter().enumerate() {
-                let name = tag.trim_start_matches('#');
-                let remove = control(
-                    format!("note-remove-tag-{index}"),
-                    "×",
-                    format!("Remove tag {name}"),
-                )
-                .when(!window.last_input_was_touch(), |button| {
-                    button.size(px(20.)).p_0()
+        let note = host.snapshot.as_ref();
+        let note = note.and_then(|library| library.note_by_id(&host.note_id));
+        let sentence = note.and_then(|note| {
+            let sentence = sentence(note, &self.tags, chrono::Local::now());
+            host.app
+                .update(cx, |app, cx| {
+                    app.sentence("note-says", &sentence, ASIDE, cx)
                 })
-                .on_click(cx.listener(move |view, _, _, cx| view.remove_tag(index, cx)));
-                row = row.child(
-                    div()
-                        .group("note-tag")
-                        .flex()
-                        .items_center()
-                        .rounded_md()
-                        .bg(rgb(ACTIVE))
-                        .child(
-                            Tag::custom(
-                                rgb(ACTIVE).into(),
-                                rgb(ACCENT_HOVER).into(),
-                                rgb(ACTIVE).into(),
-                            )
-                            .small()
-                            .child(format!("#{name}")),
-                        )
-                        .child(
-                            div()
-                                .debug_selector(move || format!("note-remove-tag-{index}"))
-                                .when(
-                                    !self.expanded
-                                        && !window.last_input_was_keyboard()
-                                        && !window.last_input_was_touch(),
-                                    |action| {
-                                        action
-                                            .opacity(0.)
-                                            .group_hover("note-tag", |action| action.opacity(1.))
-                                    },
-                                )
-                                .child(remove),
-                        ),
-                );
-            }
-            row = row.child(
-                div().debug_selector(|| "note-add-tag".into()).child(
-                    control(
-                        "note-add-tag",
-                        if self.adding_tag { "Done" } else { "+ Tag" },
-                        if self.adding_tag {
-                            "Finish adding tags"
-                        } else {
-                            "Add a tag"
-                        },
-                    )
-                    .on_click(cx.listener(|view, _, window, cx| {
-                        if let Some(header) = &view.header
-                            && header.fields.adding_tag
-                        {
-                            let text = header.fields.tag.read(cx).value().to_string();
-                            if !text.trim().is_empty() {
-                                view.add_tags(&text, window, cx);
-                            }
-                        }
-                        if let Some(header) = &mut view.header {
-                            let fields = &mut header.fields;
-                            fields.adding_tag = !fields.adding_tag;
-                            if fields.adding_tag {
-                                window.focus(&fields.tag.focus_handle(cx), cx);
-                            }
-                        }
-                        view.header_changed(cx);
-                    })),
-                ),
-            );
+                .ok()
+        });
+        let mut controls = div().h(px(CONTROL)).ml(px(-6.)).flex().gap(px(2.));
+        if let Some(form) = self.form {
+            controls = controls.child(record_button(form, host, cx));
         }
-        let expand = control(
-            "note-properties",
-            "Properties",
-            if self.expanded {
-                "Collapse properties"
-            } else {
-                "Expand properties"
-            },
-        )
-        .aria_expanded(self.expanded)
-        .child(motion::disclosure(self.expanded, 12, TEXT_SECONDARY))
-        .on_click(cx.listener(|view, _, _, cx| {
-            if let Some(header) = &mut view.header {
-                header.fields.expanded = !header.fields.expanded;
-            }
-            view.header_changed(cx);
-        }));
-        row = row.child(div().flex_1()).child(
+        if self.editable_tags() {
+            let (label, says) = match (self.adding_tag, self.tags.is_empty()) {
+                (true, _) => ("Done", "Finish changing the tags"),
+                (_, true) => ("Add tags", "Add tags"),
+                _ => ("Edit tags", "Edit tags"),
+            };
+            let button = control("note-add-tag", label, says, cx).on_click(cx.listener(
+                |view, _, window, cx| {
+                    if let Some(header) = &view.header
+                        && header.fields.adding_tag
+                    {
+                        let text = header.fields.tag.read(cx).value().to_string();
+                        if !text.trim().is_empty() {
+                            view.add_tags(&text, window, cx);
+                        }
+                    }
+                    if let Some(header) = &mut view.header {
+                        let fields = &mut header.fields;
+                        fields.adding_tag = !fields.adding_tag;
+                        if fields.adding_tag {
+                            window.focus(&fields.tag.focus_handle(cx), cx);
+                        }
+                    }
+                    view.header_changed(cx);
+                },
+            ));
+            controls = controls.child(div().debug_selector(|| "note-add-tag".into()).child(button));
+        }
+        let says = match self.expanded {
+            true => "Collapse properties",
+            false => "Expand properties",
+        };
+        let expand = control("note-properties", "Properties", says, cx)
+            .aria_expanded(self.expanded)
+            .child(motion::disclosure(self.expanded, 12, MUTED))
+            .on_click(cx.listener(|view, _, _, cx| {
+                if let Some(header) = &mut view.header {
+                    header.fields.expanded = !header.fields.expanded;
+                }
+                view.header_changed(cx);
+            }));
+        controls = controls.child(
             div()
                 .debug_selector(|| "note-properties".into())
                 .child(expand),
         );
+        // They show while the pointer or the keyboard is near the title.
+        // Fingers can't point.
+        let open = self.expanded || self.adding_tag;
+        let shown = open
+            || self.form.is_some()
+            || FormFactor::current() != FormFactor::Desktop
+            || (away && window.last_input_was_keyboard());
+        let controls = controls.when(!shown, |controls| {
+            controls
+                .opacity(0.)
+                .group_hover(HEAD, |controls| controls.opacity(1.))
+        });
+        // The space below the sentence has room for them.
+        let controls = div()
+            .w_full()
+            .h(px(if open { CONTROL } else { 0. }))
+            .child(controls);
         let mut panel = div()
-            .mt_3()
+            .mt(px(12.))
             .w_full()
             .flex()
             .flex_col()
-            .gap_2()
-            .text_sm()
+            .text_size(px(UI_SIZE))
+            .line_height(px(UI_LINE))
             .text_color(rgb(TEXT_SECONDARY))
-            .child(row);
-        if self.adding_tag && self.editable_tags() {
-            let mut tags = div().flex().flex_wrap().items_center().gap_1().child(
-                div()
-                    .w(px(150.))
-                    .child(Input::new(&self.tag).small().aria_label("Add a tag")),
-            );
-            for tag in self.suggestions(host, cx) {
-                let selector = format!("note-suggest-{tag}");
-                let label = format!("#{tag}");
-                let suggestion = control(selector.clone(), label, format!("Add tag {tag}"))
-                    .on_click(
-                        cx.listener(move |view, _, window, cx| view.add_tags(&tag, window, cx)),
-                    );
-                tags = tags.child(
-                    div()
-                        .debug_selector(move || selector.clone())
-                        .child(suggestion),
-                );
-            }
-            panel = panel.child(tags);
+            .children(sentence)
+            .child(controls)
+            .when(open, |panel| panel.gap(px(10.)));
+        if self.editable_tags() && (self.adding_tag || self.expanded && !self.tags.is_empty()) {
+            panel = panel.child(self.render_tags(host, cx));
         }
         if !self.expanded {
             return panel;
         }
-        if let Some(note) = host
-            .snapshot
-            .as_ref()
-            .and_then(|library| library.note_by_id(&host.note_id))
-        {
+        if let Some(note) = note {
             panel = panel.child(
                 div()
                     .debug_selector(|| "note-file-path".into())
-                    .mt_2()
-                    .text_xs()
                     .text_color(rgb(MUTED))
-                    .child(format!("File · {}", note.relative_path))
-                    .when(note.word_count > 0, |file| {
-                        file.child(format!(
-                            "  ·  {} {}",
-                            note.word_count,
-                            if note.word_count == 1 {
-                                "word"
-                            } else {
-                                "words"
-                            }
-                        ))
-                    }),
+                    .child(format!("File {}", note.relative_path)),
             );
         }
         let Some(properties) = self.values.clone() else {
@@ -432,7 +443,7 @@ impl Fields {
                         ),
                 )
                 .child(
-                    control("note-add-property", "+ Property", "Add property")
+                    control("note-add-property", "Add property", "Add property", cx)
                         .on_click(cx.listener(|view, _, window, cx| view.add_property(window, cx))),
                 ),
         )
@@ -483,6 +494,7 @@ impl Fields {
                         format!("remove-item-{key}-{i}"),
                         "×",
                         format!("Remove {key} item {}", i + 1),
+                        cx,
                     )
                     .on_click(
                         cx.listener(move |view, _, _, cx| view.change_list(&name, Some(i), cx)),
@@ -504,8 +516,9 @@ impl Fields {
                         .child(
                             control(
                                 format!("add-item-{key}"),
-                                "+ Item",
+                                "Add item",
                                 format!("Add {key} item"),
+                                cx,
                             )
                             .on_click(
                                 cx.listener(move |view, _, _, cx| {
@@ -603,25 +616,52 @@ impl Fields {
 
 fn remove_property(name: String, label: &'static str, cx: &mut Context<NoteEditor>) -> Div {
     let selector = format!("note-remove-{name}");
-    let button = control(selector.clone(), label, format!("Remove property {name}")).on_click(
-        cx.listener(move |view, _, _, cx| {
-            view.change_property(&name, None, cx);
-        }),
-    );
+    let button = control(
+        selector.clone(),
+        label,
+        format!("Remove property {name}"),
+        cx,
+    )
+    .on_click(cx.listener(move |view, _, _, cx| {
+        view.change_property(&name, None, cx);
+    }));
     div().debug_selector(move || selector.clone()).child(button)
 }
 
-pub(super) fn control(
+/// Opens the form of a person, task or event.
+fn record_button(form: NoteForm, host: &Host, cx: &App) -> Div {
+    let label = match form {
+        NoteForm::Person => "Edit person",
+        NoteForm::Task => "Edit task",
+        NoteForm::Event => "Edit event",
+    };
+    let app = host.app.clone();
+    let button = control("note-record-form", label, label, cx).on_click(move |_, window, cx| {
+        let app = app.clone();
+        window.defer(cx, move |window, cx| {
+            let _ = app.update(cx, |app, cx| app.open_note_form(form, window, cx));
+        });
+    });
+    div()
+        .debug_selector(|| "note-record-form".into())
+        .child(button)
+}
+
+/// A quiet word that does something.
+fn control(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     accessible: impl Into<SharedString>,
+    cx: &App,
 ) -> Button {
-    Button::new(id.into())
-        .ghost()
-        .small()
-        .label(label)
+    stone_button(id.into(), cx)
+        .h(px(CONTROL))
+        .px(px(6.))
+        .rounded(px(5.))
+        .gap(px(4.))
         .accessibility_label(accessible)
         .tab_stop(true)
+        .child(words(label).text_color(rgb(QUIET)))
 }
 
 fn displayed(value: &PropertyValue, item: Option<usize>) -> String {

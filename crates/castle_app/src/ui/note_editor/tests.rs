@@ -192,16 +192,17 @@ fn bullets_keep_a_short_hanging_indent_through_nested_items(cx: &mut TestAppCont
         let [intro, first, nested, detail, second, after, next] = [0, 1, 2, 3, 4, 5, 6].map(bounds);
 
         let indent = first.left() - intro.left();
-        assert!(indent > px(0.) && indent <= px(18.));
+        use crate::ui::reading;
+        assert_eq!(indent, px(reading::ITEM_INDENT));
         assert_eq!(nested.left(), first.left() + indent);
         assert_eq!(detail.left(), nested.left());
         assert_eq!(second.left(), first.left());
         assert_eq!(after.left(), intro.left());
 
-        let margin = first.top() - intro.bottom();
-        assert!(nested.top() - first.bottom() < margin);
-        assert_eq!(after.top() - second.bottom(), margin);
-        assert!(margin < next.top() - after.bottom());
+        assert_eq!(nested.top() - first.bottom(), px(reading::ITEM_GAP));
+        assert_eq!(first.top() - intro.bottom(), px(reading::PARAGRAPH_GAP));
+        assert_eq!(after.top() - second.bottom(), px(reading::LIST_GAP));
+        assert_eq!(next.top() - after.bottom(), px(reading::PARAGRAPH_GAP));
     });
 }
 
@@ -490,6 +491,28 @@ fn customizing_help_opens_the_project_copy_in_place(cx: &mut TestAppContext) {
         assert!(!app.showing_bundled_help());
         assert!(app.editor.is_none());
     });
+}
+
+#[gpui::test]
+fn source_toolbar_keeps_or_discards_only_the_unsaved_draft(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app("Saved text.\n", cx);
+    cx.simulate_keystrokes("cmd-shift-e");
+    library.settle(cx);
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("Work in progress");
+    let press = |selector, cx: &mut VisualTestContext| {
+        let bounds = cx.debug_bounds(selector).unwrap();
+        cx.simulate_click(bounds.center(), Default::default());
+        library.settle(cx);
+    };
+    press("editor-close", cx);
+    press("keep-draft", cx);
+    assert!(cx.debug_bounds("source-editor").is_some());
+    assert!(cx.debug_bounds("discard-draft").is_none());
+    press("editor-close", cx);
+    press("discard-draft", cx);
+    assert!(cx.debug_bounds("source-editor").is_none());
+    assert_eq!(library.read("notes/walk.md", cx), "Saved text.\n");
 }
 
 #[gpui::test]

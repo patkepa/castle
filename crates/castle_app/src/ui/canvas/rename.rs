@@ -248,13 +248,7 @@ impl CastleApp {
     }
 
     pub(super) fn render_board_title(&self, active: &OpenCanvas, cx: &mut Context<Self>) -> Div {
-        let row = div()
-            .ml_2()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap_2();
+        let row = div().flex_1().min_w_0().flex().items_center();
         let title = match &active.rename {
             Some(Rename::Editing(editor)) => {
                 return row.child(
@@ -264,7 +258,9 @@ impl CastleApp {
                         .min_w_0()
                         .flex()
                         .items_center()
-                        .gap_2()
+                        .gap(px(12.))
+                        // Lines the typed words up with the title.
+                        .ml(px(-9.))
                         // Selecting text must not drag the toolbar to the tabs.
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_mouse_down_out(
@@ -287,7 +283,7 @@ impl CastleApp {
                                 .debug_selector(|| "canvas-title-error".into())
                                 .min_w_0()
                                 .truncate()
-                                .text_xs()
+                                .text_size(px(UI_SIZE))
                                 .text_color(rgb(DANGER))
                                 .child(error)
                         })),
@@ -303,8 +299,10 @@ impl CastleApp {
                 .debug_selector(|| "canvas-board-title".into())
                 .min_w_0()
                 .truncate()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(UI_SIZE))
+                .line_height(px(UI_LINE))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(TEXT))
                 .tooltip(move |_, cx| cx.new(|_| CanvasTooltip(hint.clone().into())).into())
                 .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
                     if event.click_count() == 2 {

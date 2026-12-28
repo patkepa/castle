@@ -101,7 +101,8 @@ fn choice(
                     .when(!detail.is_empty(), |text| {
                         text.child(
                             div()
-                                .text_xs()
+                                .text_size(px(12.))
+                                .line_height(px(17.))
                                 .text_color(rgb(MUTED))
                                 .whitespace_normal()
                                 .child(detail.clone()),

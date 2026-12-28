@@ -7,7 +7,7 @@ use gpui_kit::component::button::Button;
 
 use super::{
     CastleApp,
-    controls::{icon_button, toolbar_button},
+    controls::{icon_button, stone_button},
 };
 use crate::{route::Route, theme::*};
 
@@ -28,15 +28,6 @@ impl NoteHistory {
         if self.entries.len() > HISTORY_LIMIT {
             self.entries.remove(0);
         }
-    }
-
-    pub(super) fn recent(&self) -> impl Iterator<Item = &str> {
-        let mut seen = HashSet::new();
-        self.entries
-            .iter()
-            .rev()
-            .map(String::as_str)
-            .filter(move |id| seen.insert(*id))
     }
 
     fn previous(&self) -> impl Iterator<Item = (usize, &str)> {
@@ -88,26 +79,23 @@ impl CastleApp {
     }
 
     pub(super) fn render_note_history(&self, cx: &mut Context<Self>) -> Div {
-        div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .bg(rgb(NAV))
-            .border_b_1()
-            .border_color(rgb(LINE))
-            .p_3()
+        self.course()
             .children(self.previous_note_jumps().map(|(index, note)| {
-                toolbar_button(SharedString::from(format!("note-jump-{index}")))
-                    .label(note.title.clone())
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(MUTED))
-                            .child(note.section_label.clone()),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.jump_to_note(index, window, cx);
-                    }))
+                self.on_stone(
+                    stone_button(SharedString::from(format!("note-jump-{index}")), cx)
+                        .accessibility_label(note.title.clone())
+                        .child(crate::ui::controls::words(note.title.clone()).truncate())
+                        .child(
+                            div()
+                                .text_size(gpui::px(UI_SIZE))
+                                .text_color(rgb(MUTED))
+                                .child(note.section_label.clone()),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.jump_to_note(index, window, cx);
+                        })),
+                )
+                .max_w(gpui::relative(1.))
             }))
     }
 

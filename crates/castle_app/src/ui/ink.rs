@@ -15,4 +15,4 @@ pub(super) use mark::{Erasure, Kind, Mark, Position};
 pub(super) use nib::Nib;
 pub(super) use saving::Saves;
 pub(super) use surface::{Pointer, keys, surface};
-pub(super) use tools::{Action, Eraser, Tool, Toolbar, Tools, activate};
+pub(super) use tools::{Action, Eraser, Tool, Toolbar, Tools, activate, swatch};

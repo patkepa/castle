@@ -1,10 +1,9 @@
 //! Paint passive tables and lists as a single image so the grid, markers and
 //! text share the very same screen transform, including at fractional zoom.
 use super::{
-    structured::{BoardRows, RowKind},
+    structured::{BoardRows, CARD_LINE, CARD_TEXT, RowKind},
     text_raster::{CanvasTextRaster, row_origins},
 };
-use crate::theme::{LINE, TEXT_SECONDARY};
 use gpui::{
     App, Div, FontWeight, ObjectFit, Pixels, RenderImage, Window, div, img, point, prelude::*, px,
     rgb,
@@ -31,6 +30,7 @@ pub(super) fn render(group: &BoardRows, window: &mut Window, cx: &mut App) -> Op
     u32::from(gpui::Rgba::from(style.color)).hash(&mut hash);
     density.to_bits().hash(&mut hash);
     group.kind.hash(&mut hash);
+    group.inks.body.hash(&mut hash);
     for row in &group.rows {
         row.len().hash(&mut hash);
         for cell in row {
@@ -96,12 +96,18 @@ fn build(group: &BoardRows, density: f32, window: &mut Window, cx: &mut App) -> 
                 style.font_weight = FontWeight::SEMIBOLD;
             }
             if table || column != 0 {
-                style.color = rgb(TEXT_SECONDARY).into();
+                style.color = rgb(group.inks.body).into();
             }
             let run = style.to_run(text.len());
             let lines = window
                 .text_system()
-                .shape_text(text.clone().into(), px(12.), &[run], Some(cell.width), None)
+                .shape_text(
+                    text.clone().into(),
+                    px(CARD_TEXT),
+                    &[run],
+                    Some(cell.width),
+                    None,
+                )
                 .ok()?;
             let mut y = px(0.);
             for line in lines {
@@ -109,8 +115,8 @@ fn build(group: &BoardRows, density: f32, window: &mut Window, cx: &mut App) -> 
                     cache.rows(&line, style.color, density, window, cx)
                 })?;
                 let origin = point(cell.left, top + padding + y);
-                let offsets = row_origins(&line, cell.width, px(18.), *align);
-                y += px(18.) * sprites.len() as f32;
+                let offsets = row_origins(&line, cell.width, px(CARD_LINE), *align);
+                y += px(CARD_LINE) * sprites.len() as f32;
                 for (sprite, offset) in sprites.into_iter().zip(offsets) {
                     if let Some(sprite) = sprite {
                         ink.push((sprite, origin + offset));
@@ -136,7 +142,7 @@ fn build(group: &BoardRows, density: f32, window: &mut Window, cx: &mut App) -> 
     for (row, origin) in ink {
         row.overlay(&mut image, origin, density)?;
     }
-    let [_, r, g, b] = LINE.to_be_bytes();
+    let [_, r, g, b] = group.inks.line.to_be_bytes();
     for rule in rules {
         let from = (f32::from(rule) * density).round() as u32;
         let to = ((f32::from(rule) + 1.) * density).round() as u32;

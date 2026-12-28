@@ -1,6 +1,6 @@
 use super::{
     cards::{canvas_note_heading, canvas_web_url},
-    edge_path::EdgeCurve,
+    edge_path::{EdgePath, Side},
     geometry::Rect,
     viewport::CanvasViewport,
 };
@@ -59,7 +59,7 @@ fn canvas_pointer_and_preview_share_the_zoomed_coordinates() {
 }
 
 #[test]
-fn connector_uses_vertical_anchors_and_hit_testing_follows_the_curve() {
+fn connector_uses_vertical_anchors_and_hit_testing_follows_the_line() {
     let view = CanvasViewport {
         x: 0.,
         y: 0.,
@@ -83,32 +83,29 @@ fn connector_uses_vertical_anchors_and_hit_testing_follows_the_curve() {
         to_node: "b".into(),
         properties: Default::default(),
     };
-    let inferred = EdgeCurve::new(from, to, &edge, view);
-    assert_eq!(inferred.from, point(px(90.), px(110.)));
-    assert_eq!(inferred.to, point(px(130.), px(280.)));
+    let inferred = EdgePath::new(from, to, &edge, view);
+    assert_eq!(inferred.start(), point(px(90.), px(110.)));
+    assert_eq!(inferred.end(), point(px(130.), px(280.)));
     edge.properties.insert("fromSide".into(), "right".into());
-    let curve = EdgeCurve::new(from, to, &edge, view);
-    assert_eq!(curve.from, point(px(140.), px(75.)));
-    assert!(curve.distance_to(curve.at(0.5)) < 0.1);
-    assert!(curve.distance_to(point(px(300.), px(300.))) > 20.);
+    let path = EdgePath::new(from, to, &edge, view);
+    assert_eq!(path.start(), point(px(140.), px(75.)));
+    assert!(path.distance_to(path.at(0.5)) < 0.1);
+    assert!(path.distance_to(point(px(300.), px(300.))) > 20.);
 }
 
 #[test]
 fn edge_culling_keeps_crossings_bends_labels_and_click_tolerance() {
     let room = gpui::size(px(300.), px(200.));
-    let p = |x| point(px(x), px(100.));
-    let mut curve = EdgeCurve {
-        from: p(-100.),
-        control_from: p(-50.),
-        control_to: p(350.),
-        to: p(400.),
+    let between = |from: f32, to: f32, sides: (Side, Side)| {
+        let at = |x| point(px(x), px(100.));
+        EdgePath::between(at(from), at(to), sides.0, sides.1, 1.)
     };
-    assert!(curve.visible_in(room, 1., false));
-    curve.to = p(-90.);
-    assert!(curve.visible_in(room, 1., false));
-    curve.control_to = p(-60.);
-    assert!(!curve.visible_in(room, 1., false));
-    assert!(curve.visible_in(room, 1., true));
-    curve.from = p(-7.);
-    assert!(curve.visible_in(room, 0.25, false));
+    let facing = (Side::Right, Side::Left);
+    assert!(between(-100., 400., facing).visible_in(room, 1., false));
+    // Both cards are out of view, and the line between them comes back in.
+    assert!(between(-10., -30., (Side::Right, Side::Right)).visible_in(room, 1., false));
+    let out = between(-100., -60., facing);
+    assert!(!out.visible_in(room, 1., false));
+    assert!(out.visible_in(room, 1., true));
+    assert!(between(-100., -7., facing).visible_in(room, 0.25, false));
 }

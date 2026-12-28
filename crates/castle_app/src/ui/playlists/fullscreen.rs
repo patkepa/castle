@@ -1,6 +1,6 @@
 use gpui::{AnyElement, Context, FontWeight, Window, div, prelude::*, px, rgb};
 
-use super::{CastleApp, PlaylistFolder, can_play_inline, playlist_button};
+use super::{CastleApp, PlaylistFolder, can_play_inline};
 use crate::theme::*;
 
 #[derive(Default)]
@@ -147,7 +147,7 @@ impl CastleApp {
             let folder = folder.clone();
             let id = entry.id.clone();
             let video = entry.video.clone();
-            playlist_button(
+            self.page_button(
                 "fullscreen-play",
                 if self.playlist_resume_seconds(&id) > 0 {
                     "Resume video"
@@ -155,6 +155,7 @@ impl CastleApp {
                     "Play video"
                 },
                 true,
+                cx,
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.start_playlist_entry(&folder, &id, &video, cx);
@@ -167,9 +168,9 @@ impl CastleApp {
                 .min_h_0()
                 .flex()
                 .flex_col()
-                .gap_2()
+                .gap(px(crate::ui::brick::GAP))
                 .p_3()
-                .bg(rgb(NAV))
+                .bg(rgb(CANVAS))
                 .child(
                     div()
                         .flex()
@@ -189,13 +190,14 @@ impl CastleApp {
                                 .flex()
                                 .flex_none()
                                 .items_center()
-                                .gap_2()
+                                .gap(px(crate::ui::brick::GAP))
                                 .children(start)
                                 .child(
-                                    playlist_button(
+                                    self.page_button(
                                         "playlist-exit-fullscreen",
                                         "Exit fullscreen",
                                         false,
+                                        cx,
                                     )
                                     .on_click(cx.listener(
                                         |this, _, window, cx| {

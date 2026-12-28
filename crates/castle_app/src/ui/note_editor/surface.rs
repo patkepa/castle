@@ -1,95 +1,38 @@
 //! Lays out the visible texts, paints the caret and the selection, and takes
 //! what the pointer and the keyboard give.
 
-use std::{
-    collections::HashMap,
-    ops::Range,
-    time::{Duration, Instant},
-};
+use std::{cmp::Ordering, collections::HashMap, ops::Range};
 
-use castle_runtime::{Position, Selection, Unit};
+use castle_runtime::{ATOM, Position, Selection, Unit};
 use gpui::{
     AnyElement, App, Bounds, Context, DispatchPhase, Element, ElementId, ElementInputHandler,
     Entity, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Task, Window, fill,
-    point, px, rgb, rgba, size,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Window, fill, point,
+    px, rgb, rgba, size,
 };
 use gpui_kit::base::text::editor_host::{Caret, collect_leaf_geometry};
 
 use super::{
     HEADER_ROWS, NoteEditor, PAGE_WIDTH,
-    blocks::leaf_key,
+    blocks::{Cell, leaf_key},
     movement::{Hit, Link},
 };
-use crate::{route::Route, theme::ACCENT};
+use crate::{
+    route::Route,
+    theme::TEXT,
+    ui::brick::{GUEST, WHITE, paint_name},
+};
 use castle_runtime::ResolvedNoteLink;
 
-const SELECTION: u32 = 0x3d7d_ba55;
+/// Over a selected image or link, which can't have white behind it.
+const SELECTED_OBJECT: u32 = 0xffff_ff55;
+/// The selection in a field, which can be on black or on white.
+const SELECTED_IN_FIELD: u32 = 0x8080_8066;
 /// How far the pointer moves before a press on a link becomes a selection.
 const DRAG_START: f64 = 4.;
 /// Rows around the visible ones that can be laid out too.
 const ROWS_AROUND: usize = 40;
 const ROWS_VISIBLE: usize = 300;
-
-#[derive(Default)]
-pub(super) struct CaretBlink {
-    hidden: bool,
-    paused: bool,
-    since: Option<Instant>,
-    timer: Option<Task<()>>,
-}
-
-impl CaretBlink {
-    pub(super) fn pause(&mut self) {
-        if self.since.is_none() {
-            return;
-        }
-        *self = Self {
-            paused: true,
-            ..Self::default()
-        };
-    }
-
-    fn visible(&mut self, cx: &mut Context<NoteEditor>) -> bool {
-        let policy = cx
-            .try_global::<gpui_kit::base::Theme>()
-            .map(|theme| theme.cursor_blink)
-            .unwrap_or_default();
-        let Some(interval) = policy.interval() else {
-            *self = Self::default();
-            return true;
-        };
-        if self.timer.is_some() {
-            return !self.hidden;
-        }
-
-        // Match the title input's shorter first blink after typing or moving.
-        let now = cx.background_executor().now();
-        let elapsed = now - *self.since.get_or_insert(now);
-        let mut delay = if std::mem::take(&mut self.paused) {
-            Duration::from_millis(300)
-        } else {
-            interval
-        };
-        if let Some(timeout) = policy.idle_timeout() {
-            if elapsed >= timeout {
-                return true;
-            }
-            delay = delay.min(timeout - elapsed);
-        }
-        // Only a drawn editor schedules the next blink.
-        let wait = cx.background_executor().timer(delay);
-        self.timer = Some(cx.spawn(async move |view, cx| {
-            wait.await;
-            let _ = view.update(cx, |view, cx| {
-                view.blink.timer = None;
-                view.blink.hidden = !view.blink.hidden;
-                cx.notify();
-            });
-        }));
-        !self.hidden
-    }
-}
 
 /// A selection that the pointer is making.
 pub(super) struct Drag {
@@ -121,7 +64,7 @@ impl NoteEditor {
     }
 
     fn paint_peers(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
-        for &(caret, ref name, color) in &self.peers {
+        for &(caret, ref name) in &self.peers {
             let Some(hit) = self.peer_position(caret) else {
                 continue;
             };
@@ -134,29 +77,12 @@ impl NoteEditor {
             if !bounds.contains(&p) {
                 continue;
             }
-            window.paint_quad(fill(Bounds::new(p, size(px(2.), height)), rgb(color)));
-            let label = point(p.x, (p.y - px(18.)).max(bounds.top()));
-            crate::ui::cloud::live::paint_label(name, color, label, bounds, window, cx);
+            window.paint_quad(
+                fill(Bounds::new(p, size(px(3.), height)), rgb(GUEST)).corner_radii(px(1.)),
+            );
+            let above = point(p.x, (p.y - px(18.)).max(bounds.top()));
+            paint_name(name, above, bounds, window, cx);
         }
-    }
-
-    fn caret_width(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<Pixels> {
-        let focused = self.focus.is_focused(window) && self.state.selection().is_caret();
-        if self.field.is_some() {
-            return focused.then_some(px(1.5));
-        }
-        if !focused
-            || !window.is_window_active()
-            || self.geometry_of(self.state.selection().head).is_none()
-        {
-            self.blink = CaretBlink::default();
-            return None;
-        }
-        if self.drag.is_some() || self.touch.dragging() || self.composing.is_some() {
-            self.blink.pause();
-            return Some(px(2.));
-        }
-        self.blink.visible(cx).then_some(px(2.))
     }
 
     pub(super) fn mouse_down(
@@ -245,7 +171,6 @@ impl NoteEditor {
         self.upstream = end.upstream;
         self.goal_x = None;
         self.stop_composing();
-        self.blink.pause();
         cx.notify();
     }
 
@@ -414,47 +339,93 @@ impl NoteEditor {
         }
     }
 
-    /// The selected ranges of the texts that can be on the screen.
-    fn selected_ranges(&self, color: Hsla) -> HashMap<u64, Vec<(Range<usize>, Hsla)>> {
-        let mut ranges = HashMap::new();
-        let top = self.list.logical_scroll_top().item_ix;
-        let visible = top.saturating_sub(ROWS_AROUND)..top + ROWS_VISIBLE;
-        self.find.highlight(visible.clone(), &mut ranges);
+    /// What is selected of a block's texts.
+    pub(super) fn selected_in(&self, index: usize) -> Vec<(Cell, Range<usize>)> {
         if self.state.selection().is_caret() || self.find.is_current(self.state.selection()) {
-            return ranges;
+            return Vec::new();
         }
         let (start, end) = self.state.range();
         let document = self.state.document();
         let (Some(first), Some(last)) =
             (document.index_of(start.block), document.index_of(end.block))
         else {
-            return ranges;
+            return Vec::new();
         };
-        for index in first.max(visible.start)..=last.min(visible.end) {
-            let Some(block) = document.blocks().get(index) else {
-                break;
+        let Some(block) = document.blocks().get(index) else {
+            return Vec::new();
+        };
+        if !(first..=last).contains(&index) {
+            return Vec::new();
+        }
+        let selected = |(cell, text): (Cell, &str)| {
+            let from = match cell.cmp(&start.cell) {
+                _ if index > first => 0,
+                Ordering::Less => return None,
+                Ordering::Equal => start.offset,
+                Ordering::Greater => 0,
             };
-            for (cell, text) in block.leaves() {
-                let from = if index == first && cell <= start.cell {
-                    if cell < start.cell {
-                        continue;
-                    }
-                    start.offset
-                } else {
-                    0
-                };
-                let to = if index == last && cell >= end.cell {
-                    if cell > end.cell {
-                        continue;
-                    }
-                    end.offset
-                } else {
-                    text.len()
-                };
-                ranges.insert(leaf_key(block.id(), cell), vec![(from..to, color)]);
+            let to = match cell.cmp(&end.cell) {
+                _ if index < last => text.len(),
+                Ordering::Less => text.len(),
+                Ordering::Equal => end.offset,
+                Ordering::Greater => return None,
+            };
+            Some((cell, from..to))
+        };
+        block.leaves().filter_map(selected).collect()
+    }
+
+    /// What to paint behind the texts that can be on the screen.
+    fn highlights(&self) -> HashMap<u64, Vec<(Range<usize>, Hsla)>> {
+        let mut ranges = HashMap::new();
+        let top = self.list.logical_scroll_top().item_ix;
+        let visible = top.saturating_sub(ROWS_AROUND)..top + ROWS_VISIBLE;
+        self.find
+            .highlight(visible.clone(), self.selection_color(), &mut ranges);
+        if self.state.selection().is_caret() || self.find.is_current(self.state.selection()) {
+            return ranges;
+        }
+        let blocks = self.document().blocks();
+        for (index, block) in blocks
+            .iter()
+            .enumerate()
+            .take(visible.end)
+            .skip(visible.start)
+        {
+            for (cell, range) in self.selected_in(index) {
+                let key = leaf_key(block.id(), cell);
+                let text = block.leaves().find(|(at, _)| *at == cell);
+                let text = text.map_or("", |(_, text)| text);
+                ranges.insert(key, self.selected(text, range));
             }
         }
         ranges
+    }
+
+    fn selection_color(&self) -> Hsla {
+        match self.field {
+            Some(_) => rgba(SELECTED_IN_FIELD).into(),
+            None => rgb(WHITE).into(),
+        }
+    }
+
+    /// The color behind each part of a selected text.
+    fn selected(&self, text: &str, range: Range<usize>) -> Vec<(Range<usize>, Hsla)> {
+        let color = self.selection_color();
+        if self.field.is_some() || range.is_empty() {
+            return vec![(range, color)];
+        }
+        let mut parts = Vec::new();
+        let mut from = range.start;
+        for (at, object) in text[range.clone()].match_indices(ATOM) {
+            let at = range.start + at;
+            parts.push((from..at, color));
+            from = at + object.len();
+            parts.push((at..from, rgba(SELECTED_OBJECT).into()));
+        }
+        parts.push((from..range.end, color));
+        parts.retain(|(part, _)| !part.is_empty());
+        parts
     }
 }
 
@@ -466,7 +437,7 @@ pub(super) struct Surface {
 impl Element for Surface {
     type RequestLayoutState = ();
     /// Where selected texts are empty, which would not show otherwise.
-    type PrepaintState = (Vec<Bounds<Pixels>>, Hitbox, Option<Pixels>);
+    type PrepaintState = (Vec<Bounds<Pixels>>, Hitbox);
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -496,7 +467,7 @@ impl Element for Surface {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-        let selected = self.view.read(cx).selected_ranges(rgba(SELECTION).into());
+        let selected = self.view.read(cx).highlights();
         let empty = selected
             .iter()
             .filter(|(_, ranges)| ranges.iter().all(|(range, _)| *range == (0..0)))
@@ -511,7 +482,7 @@ impl Element for Surface {
                 Bounds::new(start, size(px(6.), geometry.line_height()))
             })
             .collect();
-        let caret_width = self.view.update(cx, |view, cx| {
+        self.view.update(cx, |view, cx| {
             view.geometry = geometry;
             let width = if view.field.is_some() {
                 bounds.size.width
@@ -527,9 +498,13 @@ impl Element for Surface {
             view.resize_body(bounds, window);
             view.laid_out(bounds, cx);
             view.update_anchor(bounds, cx);
-            view.caret_width(window, cx)
+            let title = view.list.bounds_for_item(0);
+            if let Some(header) = &mut view.header {
+                header.bounds = title;
+            }
+            view.place_pen(window);
         });
-        (empty, hitbox, caret_width)
+        (empty, hitbox)
     }
 
     fn paint(
@@ -538,13 +513,14 @@ impl Element for Surface {
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _: &mut (),
-        (empty, hitbox, caret_width): &mut Self::PrepaintState,
+        (empty, hitbox): &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
         self.child.paint(window, cx);
+        let color = self.view.read(cx).selection_color();
         for bounds in empty.drain(..) {
-            window.paint_quad(fill(bounds, rgba(SELECTION)));
+            window.paint_quad(fill(bounds, color));
         }
         self.view.read(cx).paint_ink(window);
         if !self.view.read(cx).peers.is_empty() {
@@ -560,24 +536,26 @@ impl Element for Surface {
         } else {
             None
         };
-        let caret = if let Some(hit) = drop_hit {
-            Some((hit.position, view.caret_at(hit), px(1.5)))
-        } else if let Some(width) = *caret_width {
-            let caret = match &view.composing {
-                Some(composing) => Caret::new(composing.caret),
-                None => view.caret_at(view.head()),
-            };
-            Some((view.state.selection().head, caret, width))
-        } else {
-            None
-        };
-        if let Some((at, caret, width)) = caret
-            && let Some(geometry) = view.geometry_of(at)
+        // A field has a thin line for a cursor, and so has a place for a drop.
+        let line = drop_hit.or_else(|| {
+            let shown = view.field.is_some() && view.state.selection().is_caret();
+            (shown && focus.is_focused(window)).then(|| view.head())
+        });
+        if let Some(hit) = line
+            && let Some(geometry) = view.geometry_of(hit.position)
         {
+            let caret = match &view.composing {
+                Some(composing) if drop_hit.is_none() => Caret::new(composing.caret),
+                _ => view.caret_at(hit),
+            };
             let height = geometry.caret_height();
             let mut origin = geometry.position_for_caret(caret);
             origin.y += (geometry.line_height() - height) / 2.;
-            window.paint_quad(fill(Bounds::new(origin, size(width, height)), rgb(ACCENT)));
+            let color = match drop_hit {
+                Some(_) => rgb(TEXT).into(),
+                None => window.text_style().color,
+            };
+            window.paint_quad(fill(Bounds::new(origin, size(px(1.5), height)), color));
         }
         window.handle_input(
             &focus,

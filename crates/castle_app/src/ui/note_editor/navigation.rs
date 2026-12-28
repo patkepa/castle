@@ -1,13 +1,46 @@
 //! Map a heading or mention in the compiled reader copy to the corresponding
 //! block of the editable note. Never use compiled byte offsets in the source.
 
-use castle_runtime::{ATOM, Atom, Content, MarkKind, Position, ResolvedNoteLink, github_slug};
-use gpui::{AnyElement, Context, ListOffset, MouseButton, div, prelude::*, px};
+use castle_runtime::{
+    ATOM, Atom, Block, Content, MarkKind, Position, ResolvedNoteLink, github_slug,
+};
+use gpui::{AnyElement, App, Context, ListOffset, MouseButton, div, prelude::*, px};
 use markdown::mdast::Node;
 
-use super::NoteEditor;
+use super::{HEADER_ROWS, NoteEditor};
+use crate::ui::CastleApp;
+
+/// Whether the list of a note's headings has this one.
+fn is_listed(block: &Block) -> bool {
+    block.containers().is_empty()
+        && matches!(block.content(), Content::Heading { level: 2..=4, .. })
+}
+
+impl CastleApp {
+    /// Which heading in the list of the open note's headings the writing or
+    /// reading is under.
+    pub(in crate::ui) fn open_note_heading(&self, cx: &App) -> Option<usize> {
+        let editor = self.open_note.as_ref()?.editor()?.read(cx);
+        editor.heading_here()
+    }
+}
 
 impl NoteEditor {
+    fn heading_here(&self) -> Option<usize> {
+        let blocks = self.document().blocks();
+        let top = self.list.logical_scroll_top().item_ix;
+        let top = top.saturating_sub(HEADER_ROWS);
+        // The cursor counts while it is on the page.
+        let head = self.document().index_of(self.state.selection().head.block);
+        let here = head.filter(|_| self.sharing_caret && self.pen_is_shown());
+        let here = here.unwrap_or(top).min(blocks.len().saturating_sub(1));
+        let above = blocks.iter().take(here + 1);
+        above
+            .filter(|block| is_listed(block))
+            .count()
+            .checked_sub(1)
+    }
+
     pub(super) fn jump_to(&mut self, anchor: &str, cx: &mut Context<Self>) {
         let Some(snapshot) = &self.host.snapshot else {
             return;
@@ -25,10 +58,7 @@ impl NoteEditor {
                 .headings
                 .iter()
                 .position(|heading| heading.id == anchor);
-            let mut headings = blocks.iter().filter(|block| {
-                block.containers().is_empty()
-                    && matches!(block.content(), Content::Heading { level: 2..=4, .. })
-            });
+            let mut headings = blocks.iter().filter(|block| is_listed(block));
             nth.and_then(|nth| headings.nth(nth)).or_else(|| blocks.iter().find(|block| {
                 matches!(block.content(), Content::Heading { text,.. } if github_slug(&text.text)==anchor)
             })).map(|block| Position {block:block.id(), cell:None, offset:0})
@@ -137,9 +167,6 @@ impl NoteEditor {
                 .when(index == 0, |row| row.pt_8())
                 .child(
                     div()
-                        .when(index == 0, |row| {
-                            row.border_t_1().border_color(gpui::rgb(crate::theme::LINE))
-                        })
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(row),
                 )

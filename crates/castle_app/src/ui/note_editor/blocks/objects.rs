@@ -14,7 +14,10 @@ use gpui_kit::base::text::{
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 
 use super::{Numbering, Room};
-use crate::{theme::*, ui::CastleApp};
+use crate::{
+    theme::*,
+    ui::{CastleApp, reading::LINK_LINE},
+};
 
 const NAME: &str = "castle-object";
 
@@ -232,7 +235,8 @@ impl MarkdownPlugin for Objects {
                 div()
                     .max_w(width)
                     .line_height(context.line_height())
-                    .text_color(rgb(ACCENT_HOVER))
+                    .underline()
+                    .text_decoration_color(rgb(LINK_LINE))
                     .cursor_pointer()
                     .child(label.clone()),
             ),
@@ -242,7 +246,7 @@ impl MarkdownPlugin for Objects {
                     .px(px(1.))
                     .text_xs()
                     .line_height(px(14.))
-                    .text_color(rgb(ACCENT_HOVER))
+                    .text_color(rgb(MUTED))
                     .cursor_pointer()
                     .child(number.clone()),
             ),

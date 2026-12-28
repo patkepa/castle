@@ -430,6 +430,8 @@ fn narrow_phone_status_buttons_fit_and_save_the_selected_status(cx: &mut gpui::T
         ] {
             cx.update(|window, cx| {
                 window.render_frame(cx);
+                window.click("phone-status-choice", cx);
+                window.render_frame(cx);
                 let button = window.find(id);
                 assert_eq!(button.label(), Some(label));
                 let bounds = button.bounds();
@@ -461,6 +463,12 @@ fn phone_detail_preserves_rows_and_fits_wrapped_notes(cx: &mut gpui::TestAppCont
         cx.update(|window, cx| window.render_frame(cx));
         let after = cx.debug_bounds("note-editor").unwrap();
         assert!(after.size.height > before.size.height);
+        let phrase = cx.debug_bounds("phone-detail-row-Due").unwrap();
+        assert!(phrase.size.height >= px(44.) && phrase.top() >= after.bottom());
+        cx.update(|window, cx| {
+            window.click("phone-all-fields", cx);
+            window.render_frame(cx);
+        });
         let first = cx.debug_bounds("phone-detail-row-Due").unwrap();
         let last = cx.debug_bounds("phone-detail-row-Estimate").unwrap();
         assert!(first.top() >= after.bottom());
@@ -501,4 +509,50 @@ fn phone_task_markdown_saves_formatting_on_blur(cx: &mut gpui::TestAppContext) {
     });
     let task = saved.tasks.iter().find(|t| t.id == ID).unwrap();
     assert_eq!(task.description, expected);
+}
+
+#[gpui::test]
+fn quick_capture_keeps_a_filtered_list_and_can_open_the_new_task(cx: &mut gpui::TestAppContext) {
+    let saved = exercise_tasks(cx, |app, cx, _, events| {
+        cx.update(|window, cx| {
+            cx.set_reduce_motion(true);
+            app.update(cx, |a, cx| {
+                a.close_task_overlays(cx);
+                a.tasks.group = crate::ui::tasks::presentation::TaskGroup::Today;
+                a.tasks.filter = Some(TaskStatus::Blocked);
+                a.task_search_input
+                    .update(cx, |input, cx| input.set_text("Explore", cx));
+                a.open_quick_task(window, cx);
+            });
+            window.render_frame(cx);
+        });
+        cx.simulate_input("Review draft tomorrow");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("quick-task-save", cx);
+        });
+        cx.run_until_parked();
+        apply_change(&app, cx, events);
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("quick-view-saved", cx);
+            let a = app.read(cx);
+            assert_eq!(a.tasks.group.label(), "Today");
+            assert_eq!(a.tasks.filter, Some(TaskStatus::Blocked));
+            assert_eq!(a.task_search_input.read(cx).text(), "Explore");
+            assert!(a.tasks.form.is_none());
+            let task = a.find_task(a.phone_task_id().unwrap()).unwrap();
+            assert_eq!(task.title, "Review draft");
+        });
+    });
+    assert_eq!(
+        saved
+            .tasks
+            .iter()
+            .filter(|task| task.title == "Review draft")
+            .count(),
+        1
+    );
 }

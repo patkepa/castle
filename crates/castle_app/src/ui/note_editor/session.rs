@@ -15,7 +15,7 @@ use gpui::{
 };
 
 use super::{
-    Host, NoteEditor, NoteEvent, PAGE_WIDTH,
+    Host, NoteEditor, NoteEvent, Opening, PAGE_WIDTH,
     bar::Choice,
     saving::{Phase, SaveError, Saving, Seen, Ticket},
 };
@@ -34,6 +34,7 @@ pub(in crate::ui) struct OpenNote {
 /// What waits for the open note to be saved.
 pub(in crate::ui) enum Leave {
     Navigate(Navigation),
+    PhoneResults,
     EditSource(String),
     Form(NoteForm),
     Library(PathBuf),
@@ -315,7 +316,6 @@ impl CastleApp {
                 .size_full()
                 .flex()
                 .justify_center()
-                .bg(rgb(CANVAS))
                 .child(
                     div()
                         .w_full()
@@ -330,7 +330,7 @@ impl CastleApp {
         Some(match open.map(|open| &open.state) {
             Some(State::Ready(ready)) => {
                 ready.editor.update(cx, |editor, cx| {
-                    let below = !beside && !self.on_phone();
+                    let below = !beside;
                     if editor.connections_below != below {
                         editor.connections_below = below;
                         editor.sync_footer_rows();
@@ -391,11 +391,7 @@ impl CastleApp {
                         } = &peer.view
                             && *id == editor.host.note_id
                         {
-                            Some((
-                                *at,
-                                peer.label.clone(),
-                                crate::ui::cloud::live::peer_color(peer),
-                            ))
+                            Some((*at, peer.label.clone()))
                         } else {
                             None
                         }
@@ -625,7 +621,14 @@ impl CastleApp {
         let editor = cx.new(|cx| {
             let mut editor = NoteEditor::from_state(state, host, cx);
             editor.show_ink(ink, cx);
-            editor.focus_new_body = created;
+            editor.pen.borrow(self.brick.clone());
+            editor.opening = if created {
+                Opening::Write
+            } else if self.policy().requests_virtual_keyboard {
+                Opening::Read
+            } else {
+                Opening::Continue
+            };
             // Rendering consumes pending_heading before the async read
             // finishes. The committed destination still has the anchor.
             let destination = self.history().current();
@@ -952,6 +955,11 @@ impl CastleApp {
                 }
             }
             _ if !is_saved => {}
+            (Leave::PhoneResults, Some(window)) => {
+                if self.returning_to_results() {
+                    self.phone_back(window, cx);
+                }
+            }
             (Leave::Navigate(navigation), window) => {
                 if self.navigate_with_history(navigation, cx)
                     && let Some(window) = window

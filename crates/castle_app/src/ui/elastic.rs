@@ -1,4 +1,4 @@
-//! iOS-style rubber banding for touch scroll views.
+//! Rubber banding for touch scroll views.
 //!
 //! GPUI clamps a scroll view at its ends, so a finger dragging past the top
 //! or bottom, or across a list too short to scroll, moves nothing. [`elastic`]

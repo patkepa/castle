@@ -1,7 +1,7 @@
 use castle_runtime::UpdateViewPreference;
 use gpui::{
-    Context, Div, Entity, FocusHandle, Focusable, FontWeight, Role, SharedString, Window, deferred,
-    div, prelude::*, px, rgb, rgba,
+    App, Context, Div, Entity, FocusHandle, Focusable, Pixels, Role, SharedString, Window,
+    deferred, div, prelude::*, px, rgb, rgba,
 };
 
 use gpui_kit::component::{
@@ -11,8 +11,9 @@ use gpui_kit::component::{
 use super::{
     CastleApp,
     actions::OpenSelected,
-    controls::{form_input, primary_action, toolbar_button},
+    controls::{form_input, primary_action, stone_button, words},
     icons::{ProjectIcon, icon, motion},
+    panel::{afloat, joint, menu_rows},
     sidebar::{SidebarMotion, sidebar_overlaps},
 };
 use crate::theme::*;
@@ -30,6 +31,7 @@ pub(super) struct ViewSettings {
     pub(super) open: bool,
     choosing_icon: bool,
     pub(super) sidebar_revealed: bool,
+    pub(super) sidebar_return_focus: Option<FocusHandle>,
     pub(super) sidebar_motion: SidebarMotion,
     /// The window has no room for a sidebar beside the page.
     pub(super) narrow: bool,
@@ -46,6 +48,7 @@ impl ViewSettings {
             name: None,
             choosing_icon: false,
             sidebar_revealed: false,
+            sidebar_return_focus: None,
             sidebar_motion: SidebarMotion::default(),
             narrow: false,
             trigger: cx.focus_handle(),
@@ -54,6 +57,11 @@ impl ViewSettings {
 
     pub(super) fn trigger(&self) -> &FocusHandle {
         &self.trigger
+    }
+
+    /// Whether the settings lie over the page, instead of only their menu.
+    pub(super) fn covers_page(&self) -> bool {
+        self.open && self.modal.is_some()
     }
 }
 
@@ -75,6 +83,7 @@ impl CastleApp {
         }
         if resized || self.library_chooser_visible || !narrow {
             self.view_settings.sidebar_revealed = false;
+            self.view_settings.sidebar_return_focus = None;
         }
     }
 
@@ -89,7 +98,7 @@ impl CastleApp {
             .trigger(trigger)
             .open(popover_open)
             .appearance(false)
-            .offset(px(15.))
+            .offset(px(10.))
             .on_open_change(cx.listener(|this, open: &bool, window, cx| {
                 if this.view_settings.modal.is_some() {
                     return;
@@ -125,45 +134,13 @@ impl CastleApp {
 
     fn render_view_settings(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let project = self.view_settings.project;
-        let row_height = self.metrics().sidebar_row;
-        div()
-            .id("settings-panel")
-            .on_action(cx.listener(|_, _: &OpenSelected, _, cx| cx.stop_propagation()))
-            .w(px(if project { 316. } else { 228. }))
-            .max_w(window.viewport_size().width * 0.94)
-            .max_h(window.viewport_size().height * 0.84)
-            .overflow_y_scroll()
-            .rounded_lg()
-            .border_1()
-            .border_color(rgb(LINE))
-            .bg(rgb(RAISED))
-            .p_2()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .when(!project, |menu| {
-                menu.child(
-                    menu_button("view-project", "Project", "folder-close")
-                        .h(row_height)
-                        .child(icon("chevron-right", 14, MUTED))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.view_settings.project = true;
-                            cx.notify();
-                        })),
-                )
+        let height = self.metrics().menu_row;
+        let rows = if project {
+            menu_rows()
                 .child(
-                    menu_button("view-open-settings", "Settings", "cog")
-                        .h(row_height)
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.open_settings_modal(window, cx)),
-                        ),
-                )
-            })
-            .when(project, |menu| {
-                menu.child(
-                    menu_button("view-back", "Project", "chevron-left")
-                        .h(row_height)
-                        .accessibility_label("Back to menu")
+                    setting_row("view-back", "Back to menu", height, cx)
+                        .child(icon("chevron-left", 14, MUTED))
+                        .child(name("Project"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.view_settings.project = false;
                             this.view_settings.choosing_icon = false;
@@ -171,9 +148,36 @@ impl CastleApp {
                             cx.notify();
                         })),
                 )
-                .child(divider())
-                .child(self.project_settings(cx))
-            })
+                .child(joint())
+                .child(self.project_settings(height, cx))
+        } else {
+            menu_rows()
+                .child(
+                    setting_row("view-project", "Project", height, cx)
+                        .child(name("Project"))
+                        .child(icon("chevron-right", 14, MUTED))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.view_settings.project = true;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    setting_row("view-open-settings", "Settings", height, cx)
+                        .child(name("Settings"))
+                        .when(!self.on_tablet(), |row| row.child(value("⌘,")))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_settings_modal(window, cx)),
+                        ),
+                )
+        };
+        afloat(div())
+            .id("settings-panel")
+            .on_action(cx.listener(|_, _: &OpenSelected, _, cx| cx.stop_propagation()))
+            .w(px(if project { 316. } else { 220. }))
+            .max_w(window.viewport_size().width * 0.94)
+            .max_h(window.viewport_size().height * 0.84)
+            .overflow_y_scroll()
+            .child(rows)
             .map(|menu| super::motion::popover("settings-in", menu))
     }
 
@@ -208,83 +212,82 @@ impl CastleApp {
         }
     }
 
-    fn project_settings(&self, cx: &mut Context<Self>) -> Div {
-        let height = self.metrics().sidebar_row;
-        let mut rows = div().flex().flex_col().gap_1().flex_none();
-        if let Some(field) = &self.view_settings.name {
-            rows = rows.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .p_1()
-                    .gap_2()
-                    .on_action(cx.listener(|this, _: &SaveProjectName, window, cx| {
-                        this.save_project_name(window, cx)
-                    }))
-                    .child(
-                        form_input(field, "project-name-input", "Project name", SaveProjectName)
-                            .flex_1(),
-                    )
-                    .child(primary_action("save-project-name", "Save", cx).on_click(
-                        cx.listener(|this, _, window, cx| this.save_project_name(window, cx)),
-                    )),
-            );
+    fn project_settings(&self, height: Pixels, cx: &mut Context<Self>) -> Div {
+        let name_row = if let Some(field) = &self.view_settings.name {
+            div()
+                .min_h(height)
+                .px(px(5.))
+                .py(px(3.))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .on_action(cx.listener(|this, _: &SaveProjectName, window, cx| {
+                    this.save_project_name(window, cx)
+                }))
+                .child(
+                    form_input(field, "project-name-input", "Project name", SaveProjectName)
+                        .flex_1(),
+                )
+                .child(primary_action("save-project-name", "Save", cx).on_click(
+                    cx.listener(|this, _, window, cx| this.save_project_name(window, cx)),
+                ))
+                .into_any_element()
         } else {
-            rows = rows.child(
-                setting_row("view-project-name", "Project name")
-                    .h(height)
-                    .disabled(self.client.is_none() || self.switching_library)
-                    .child(value(self.project_name().unwrap_or_default()))
-                    .child(icon("edit", 14, MUTED))
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.edit_project_name(window, cx)),
-                    ),
-            );
-        }
-        rows.child(self.project_icon_setting(cx))
-            .child(divider())
+            setting_row("view-project-name", "Project name", height, cx)
+                .disabled(self.client.is_none() || self.switching_library)
+                .child(name("Project name"))
+                .child(value(self.project_name().unwrap_or_default()))
+                .on_click(cx.listener(|this, _, window, cx| this.edit_project_name(window, cx)))
+                .into_any_element()
+        };
+        let cloud = self.project_cloud.label().unwrap_or("Not connected");
+        let trash = self.client.is_some() && self.library_state.snapshot().is_some();
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .child(name_row)
+            .child(self.project_icon_setting(height, cx))
+            .child(joint())
             .child(
-                menu_button("view-cloud", "Sync & devices", "globe-network")
-                    .h(height)
-                    .child(value(self.project_cloud.label().unwrap_or("Not connected")))
+                setting_row("view-cloud", "Sync & devices", height, cx)
+                    .child(name("Sync & devices"))
+                    .child(value(cloud))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.close_view_settings(window, cx);
                         this.show_cloud(cx);
                     })),
             )
             .child(
-                menu_button("view-switch-library", "Switch project", "exchange")
-                    .h(height)
+                setting_row("view-switch-library", "Switch project", height, cx)
+                    .child(name("Switch project"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.close_view_settings(window, cx);
                         this.show_library_chooser(cx);
                     })),
             )
-            .when(
-                self.client.is_some() && self.library_state.snapshot().is_some(),
-                |rows| {
-                    rows.child(
-                        menu_button("open-trash", "Trash", "trash")
-                            .h(height)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.close_view_settings(window, cx);
-                                this.show_trash(cx);
-                            })),
-                    )
-                },
-            )
+            .when(trash, |rows| {
+                rows.child(
+                    setting_row("open-trash", "Trash", height, cx)
+                        .child(name("Trash"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.close_view_settings(window, cx);
+                            this.show_trash(cx);
+                        })),
+                )
+            })
     }
 
-    fn project_icon_setting(&self, cx: &mut Context<Self>) -> Div {
+    fn project_icon_setting(&self, height: Pixels, cx: &mut Context<Self>) -> Div {
         let current = self.project_icon();
         let expanded = self.view_settings.choosing_icon;
         let disabled = self.client.is_none() || self.switching_library;
-        let trigger = setting_row("view-project-icon", "Project icon")
-            .h(self.metrics().sidebar_row)
+        let trigger = setting_row("view-project-icon", "Project icon", height, cx)
             .accessibility_label(format!("Project icon, {}", current.label))
             .aria_expanded(expanded)
             .disabled(disabled)
-            .child(current.render(TEXT_SECONDARY))
+            .child(name("Project icon"))
+            .child(current.render(QUIET))
             .child(motion::disclosure(expanded, 14, MUTED))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.view_settings.choosing_icon = !this.view_settings.choosing_icon;
@@ -293,30 +296,23 @@ impl CastleApp {
         div()
             .flex()
             .flex_col()
-            .gap_1()
             .child(trigger)
             .when(expanded, |row| {
                 let choices = ProjectIcon::ALL.into_iter().map(|item| {
                     let selected = item.key == current.key;
                     let id = SharedString::from(format!("project-icon-{}", item.key));
-                    toolbar_button(id.clone())
+                    stone_button(id.clone(), cx)
                         .debug_selector(move || id.to_string())
-                        .size(px(44.))
+                        .size(px(if self.on_tablet() { 44. } else { 40. }))
                         .p_0()
-                        .rounded(px(6.))
+                        .rounded(px(5.))
                         .accessibility_label(item.label)
                         .tooltip(item.label)
                         .disabled(disabled)
                         .selected(selected)
                         .toggled(selected)
-                        .when(selected, |button| {
-                            button.border_1().border_color(rgb(ACCENT)).bg(rgb(ACTIVE))
-                        })
-                        .child(item.render(if selected {
-                            ACCENT_HOVER
-                        } else {
-                            TEXT_SECONDARY
-                        }))
+                        .when(selected, |button| button.bg(rgb(BUTTON)))
+                        .child(item.render(if selected { TEXT } else { MUTED }))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.update_preference(
                                 UpdateViewPreference::ProjectIcon(item.key.into()),
@@ -326,18 +322,30 @@ impl CastleApp {
                 });
                 row.child(
                     div()
+                        .px(px(5.))
+                        .pb(px(5.))
                         .flex()
                         .flex_wrap()
-                        .justify_center()
-                        .gap_1()
+                        .gap(px(2.))
                         .children(choices),
                 )
             })
     }
 }
 
-fn divider() -> Div {
-    div().my_1().h(px(1.)).flex_none().bg(rgb(LINE))
+/// A row of the menu or the window. Its name and what it is set to go on it.
+fn setting_row(id: &'static str, label: &'static str, height: Pixels, cx: &App) -> Button {
+    stone_button(id, cx)
+        .debug_selector(move || id.into())
+        .accessibility_label(label)
+        .w_full()
+        .h(height)
+        .px(px(10.))
+        .rounded(px(5.))
+}
+
+fn name(text: &'static str) -> Div {
+    words(text).flex_1().text_color(rgb(TEXT))
 }
 
 fn value(text: &str) -> Div {
@@ -345,24 +353,7 @@ fn value(text: &str) -> Div {
         .min_w_0()
         .max_w(gpui::relative(0.5))
         .truncate()
-        .text_sm()
+        .text_size(px(UI_SIZE))
         .text_color(rgb(MUTED))
         .child(text.to_owned())
-}
-
-fn menu_button(id: &'static str, label: &'static str, glyph: &'static str) -> Button {
-    toolbar_button(id)
-        .debug_selector(move || id.into())
-        .accessibility_label(label)
-        .w_full()
-        .child(icon(glyph, 16, TEXT_SECONDARY))
-        .child(div().flex_1().child(label))
-}
-
-fn setting_row(id: &'static str, label: &'static str) -> Button {
-    toolbar_button(id)
-        .debug_selector(move || id.into())
-        .accessibility_label(label)
-        .w_full()
-        .child(div().flex_1().child(label))
 }

@@ -1,20 +1,21 @@
 use super::{CastleApp, OpenCanvas, canvas_button, rename::TitleEditor};
-use super::{PlacementTool, drawing::Tool, elements::tools};
+use super::{drawing::Tool, elements::tools};
 use crate::{
     theme::*,
     ui::{
         actions::*,
-        controls::{button, form_input, primary_action},
+        brick::{CORNER, GAP},
+        controls::{TINT, button, form_input, primary_action},
         icons::icon,
+        panel::{afloat, edge},
         text_input::{Paste, Redo, SelectAll, Undo},
     },
 };
-use castle_runtime::{AppSnapshot, CanvasNodeKind};
+use castle_runtime::AppSnapshot;
 use gpui::{Context, Div, FontWeight, div, prelude::*, px, rgb};
-use gpui_kit::component::{
-    Sizable,
-    button::{Button, ButtonVariants},
-};
+
+/// The details of a card or line, over the board.
+pub(super) const INSPECTOR_WIDTH: f32 = 320.;
 
 /// Older boards used lowercase slugs. Keep those readable alongside typed titles.
 pub(in crate::ui) fn board_title(path: &str) -> String {
@@ -156,31 +157,18 @@ impl CastleApp {
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
-                    .when_some(self.canvas.error.as_ref(), |canvas, error| {
-                        canvas.child(
-                            div()
-                                .p_3()
-                                .text_sm()
-                                .text_color(rgb(DANGER))
-                                .border_b_1()
-                                .border_color(rgb(LINE))
-                                .child(error.clone()),
-                        )
-                    })
+                    .gap(px(GAP))
+                    .children(
+                        self.canvas
+                            .error
+                            .clone()
+                            .map(|error| self.canvas_message(error).text_color(rgb(DANGER))),
+                    )
                     .when_some(self.canvas.task_error.clone(), |canvas, error| {
                         canvas.child(
-                            div()
+                            self.canvas_message(error)
                                 .debug_selector(|| "canvas-task-error".into())
-                                .px_3()
-                                .py_2()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .text_sm()
                                 .text_color(rgb(DANGER))
-                                .border_b_1()
-                                .border_color(rgb(LINE))
-                                .child(div().flex_1().min_w_0().child(error))
                                 .child(
                                     canvas_button("dismiss-canvas-task-error", "Dismiss", false)
                                         .debug_selector(|| "dismiss-canvas-task-error".into())
@@ -192,7 +180,10 @@ impl CastleApp {
                         )
                     })
                     .when(self.canvas.opening, |canvas| {
-                        canvas.child(div().p_3().text_sm().child("Opening canvas…"))
+                        canvas.child(
+                            self.canvas_message("Opening canvas…")
+                                .text_color(rgb(QUIET)),
+                        )
                     })
                     .when_some(
                         self.canvas.active.as_ref().filter(|_| !self.canvas.opening),
@@ -238,19 +229,6 @@ impl CastleApp {
 
     fn canvas_welcome(&self, cx: &mut Context<Self>) -> Div {
         let loading = self.canvas.loading;
-        let mark = div()
-            .size(px(64.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .border_1()
-            .border_color(rgb(ACCENT))
-            .bg(rgb(NAV))
-            .child(icon(
-                if loading { "refresh" } else { "grid-view" },
-                28,
-                ACCENT_HOVER,
-            ));
         let heading = if loading {
             "Reading your canvases…"
         } else {
@@ -262,47 +240,42 @@ impl CastleApp {
             .flex()
             .items_center()
             .justify_center()
-            .flex_col()
-            .gap_3()
-            .child(super::surface::canvas_grid(24., 0., 0.))
-            .child(mark)
+            .child(super::surface::canvas_grid(24., 0., 0., false))
             .child(
-                div()
-                    .text_size(px(23.))
-                    .text_color(rgb(TEXT))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(heading),
-            )
-            .child(
-                div()
-                    .max_w(px(460.))
-                    .text_center()
-                    .text_color(rgb(MUTED))
-                    .text_size(px(11.))
-                    .child(
-                        "Bring notes, tasks, and images together. Draw connections between them.",
-                    ),
-            )
-            .when(!loading, |welcome| {
-                welcome.child(
-                    primary_action("welcome-create", "Create canvas", cx)
-                        .h(self.metrics().canvas_action)
-                        .on_click(cx.listener(|this, _, w, cx| this.begin_new_canvas(w, cx))),
+                empty_board(
+                    heading,
+                    "Put notes, tasks, pictures and links on a board and draw lines between \
+                     them. A canvas is an open .canvas file, which Obsidian can open too.",
                 )
-            })
+                .when(!loading, |welcome| {
+                    welcome.child(
+                        div().mt(px(12.)).flex().gap(px(6.)).child(
+                            primary_action("welcome-create", "New canvas", cx)
+                                .h(self.metrics().canvas_action)
+                                .on_click(
+                                    cx.listener(|this, _, w, cx| this.begin_new_canvas(w, cx)),
+                                ),
+                        ),
+                    )
+                }),
+            )
     }
 
-    fn canvas_toolbar(&self) -> Div {
-        div()
-            .h(px(48.))
+    /// A stone below the tools that says what went wrong or asks something.
+    fn canvas_message(&self, text: impl Into<gpui::SharedString>) -> Div {
+        self.brick
+            .slab_of(self.brick.stone(None).base(6.).share(0.4))
             .flex_none()
-            .px(px(12.))
-            .gap(px(2.))
+            .min_h(self.metrics().course)
+            .pl(px(15.))
+            .pr(px(7.))
+            .py(px(6.))
             .flex()
             .items_center()
-            .bg(rgb(NAV))
-            .border_b_1()
-            .border_color(rgb(LINE))
+            .gap(px(12.))
+            .text_size(px(UI_SIZE))
+            .line_height(px(UI_LINE))
+            .child(div().flex_1().min_w_0().child(text.into()))
     }
 
     fn canvas_dialog(&self, form: Div, cx: &mut Context<Self>) -> Div {
@@ -313,7 +286,7 @@ impl CastleApp {
             .items_center()
             .justify_center()
             .occlude()
-            .bg(gpui::rgba(0x000000b8))
+            .bg(gpui::rgba(DIMMED_PAGE))
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(|this, _, w, cx| {
@@ -322,65 +295,41 @@ impl CastleApp {
                 }),
             )
             .child(
-                div()
-                    .w(px(410.))
+                afloat(div())
+                    .w(px(440.))
                     .max_w_full()
-                    .bg(rgb(CANVAS))
-                    .border_1()
-                    .border_color(rgb(LINE))
                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(form),
             )
     }
 
     fn render_create_canvas(&self, editor: &TitleEditor, cx: &mut Context<Self>) -> Div {
-        let height = self.metrics().canvas_action;
-        div()
-            .p_4()
-            .gap_3()
-            .flex()
-            .flex_col()
+        dialog_body("New canvas")
+            .child(form_input(
+                &editor.input,
+                "create-canvas-title",
+                "Canvas title",
+                SaveNote,
+            ))
+            .when_some(editor.error.clone(), |field, error| {
+                field.child(
+                    dialog_note(error)
+                        .debug_selector(|| "create-canvas-error".into())
+                        .text_color(rgb(DANGER)),
+                )
+            })
             .child(
-                div()
-                    .text_size(px(15.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("New canvas"),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(div().text_xs().text_color(rgb(MUTED)).child("Title"))
-                    .child(form_input(
-                        &editor.input,
-                        "create-canvas-title",
-                        "Canvas title",
-                        SaveNote,
-                    ))
-                    .when_some(editor.error.clone(), |field, error| {
-                        field.child(
-                            div()
-                                .debug_selector(|| "create-canvas-error".into())
-                                .text_xs()
-                                .text_color(rgb(DANGER))
-                                .child(error),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(button("cancel-create-canvas", "Cancel").h(height).on_click(
-                        cx.listener(|this, _, window, cx| {
-                            this.cancel_canvas_action(window, cx);
-                        }),
-                    ))
+                dialog_buttons()
+                    .child(
+                        button("cancel-create-canvas", "Cancel")
+                            .h(self.metrics().canvas_action)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.cancel_canvas_action(window, cx);
+                            })),
+                    )
                     .child(
                         primary_action("confirm-create-canvas", "Create canvas", cx)
-                            .h(height)
+                            .h(self.metrics().canvas_action)
                             .on_click(cx.listener(|this, _, _, cx| this.save_canvas_action(cx))),
                     ),
             )
@@ -393,79 +342,18 @@ impl CastleApp {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let (layout, toolbars) = self.canvas_toolbars(active, window, cx);
-        let toolbar = self
-            .canvas_toolbar()
-            .id("board-toolbar")
-            .debug_selector(|| "board-toolbar".into());
+        let (layout, tools, toolbars) = self.canvas_toolbars(active, window, cx);
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .child(
-                self.document_drag_source(toolbar, cx)
-                    .child(self.render_board_title(active, cx))
-                    .when(self.canvas.importing, |bar| {
-                        bar.child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(MUTED))
-                                .child("Importing media…"),
-                        )
-                    })
-                    .children(
-                        [
-                            ("undo", false, active.undo.is_empty()),
-                            ("redo", true, active.redo.is_empty()),
-                        ]
-                        .map(|(name, redo, disabled)| {
-                            icon_button(name, name, if redo { "Redo" } else { "Undo" }, false, 32.)
-                                .when(disabled, |b| b.opacity(0.3).cursor_default())
-                                .when(!disabled, |b| {
-                                    b.on_click(cx.listener(move |this, _, _, cx| {
-                                        this.canvas_history_step(redo, cx)
-                                    }))
-                                })
-                        }),
-                    )
-                    .child(div().h(px(26.)).mx_1().border_l_1().border_color(rgb(LINE)))
-                    .child(
-                        icon_button(
-                            "canvas-menu",
-                            "more",
-                            "Canvas actions",
-                            active.document_menu,
-                            32.,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(active) = &mut this.canvas.active {
-                                active.document_menu = true;
-                                cx.notify();
-                            }
-                        })),
-                    )
-                    .child(
-                        Button::new("canvas-find")
-                            .ghost()
-                            .small()
-                            .accessibility_label("Find on board")
-                            .tooltip("Find on board")
-                            .child(icon("search", 16, MUTED))
-                            .on_click(cx.listener(|this, _, w, cx| this.open_canvas_find(w, cx))),
-                    ),
-            )
+            .gap(px(GAP))
+            .child(self.board_course(active, tools, cx))
             .when(self.canvas.confirm_reload, |canvas| {
                 canvas.child(
-                    div()
-                        .px_4()
-                        .py_2()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .bg(rgb(PANEL))
-                        .child("Discard unsaved changes to this canvas?")
+                    self.canvas_message("Discard your unsaved changes and open the saved canvas?")
                         .child(
                             canvas_button("canvas-confirm-reload", "Discard changes", true)
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -483,26 +371,14 @@ impl CastleApp {
                     .min_w_0()
                     .overflow_hidden()
                     .child(self.render_canvas_surface(library, active, &layout.insets, window, cx))
-                    .when_some(active.tool, |stage, tool| {
-                        let target = tool.spec().hint;
-                        stage.child(
-                            div()
-                                .absolute()
-                                .left(layout.insets.left + px(8.))
-                                .top(layout.insets.top + px(8.))
-                                .px_3()
-                                .py_2()
-                                .bg(rgb(NAV))
-                                .border_1()
-                                .border_color(rgb(LINE))
-                                .text_size(px(11.))
-                                .child(format!(
-                                    "Click to place, or drag to size {target}   ·   Esc to cancel"
-                                )),
-                        )
-                    })
                     .when_some(layout.zoom_bottom, |stage, bottom| {
-                        stage.child(self.render_canvas_zoom(active, bottom, cx))
+                        stage.child(
+                            self.zoom_stones(active, active.fit(), cx)
+                                .absolute()
+                                .right(px(14.))
+                                .bottom(bottom)
+                                .occlude(),
+                        )
                     })
                     .child(toolbars)
                     .when(
@@ -514,186 +390,145 @@ impl CastleApp {
                         },
                     )
                     .when(active.details_open, |stage| {
-                        stage.child(crate::ui::motion::floating_panel(
-                            "canvas-inspector-in",
-                            div()
-                                .absolute()
-                                .top_2()
-                                .right_2()
-                                .bottom(px(76.))
-                                .flex()
-                                .occlude()
-                                .when_some(active.selected_node(), |pane, node| {
-                                    pane.child(
-                                        self.render_canvas_inspector(library, active, node, cx),
-                                    )
-                                })
-                                .when_some(active.selected_edge(), |pane, edge| {
-                                    pane.child(self.render_edge_inspector(active, edge, cx))
-                                }),
-                            px(8.),
-                        ))
-                    })
-                    .when(active.document_menu, |stage| {
-                        stage.child(crate::ui::motion::floating_panel(
-                            "canvas-menu-in",
-                            self.canvas_document_menu(active, cx),
-                            px(8.),
-                        ))
+                        let pane = active
+                            .selected_node()
+                            .map(|node| self.render_canvas_inspector(library, active, node, cx))
+                            .or_else(|| {
+                                let edge = active.selected_edge()?;
+                                Some(self.render_edge_inspector(active, edge, cx))
+                            });
+                        stage.children(pane.map(|pane| {
+                            crate::ui::motion::floating_panel(
+                                "canvas-inspector-in",
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .bottom(layout.insets.bottom)
+                                    .w(px(INSPECTOR_WIDTH))
+                                    .max_w(gpui::relative(0.9))
+                                    .shadow(vec![edge()])
+                                    .rounded(CORNER)
+                                    .occlude()
+                                    .child(self.side_panel().child(pane.flex_1().min_h_0())),
+                                px(0.),
+                            )
+                        }))
                     })
                     .when_some(active.find.as_ref(), |stage, find| {
                         stage.child(self.render_canvas_find(find, cx))
                     }),
             )
     }
+}
 
-    fn canvas_document_menu(&self, active: &OpenCanvas, cx: &mut Context<Self>) -> Div {
+/// The heading and the sentence on a board with nothing on it.
+pub(super) fn empty_board(heading: &'static str, text: &'static str) -> Div {
+    div()
+        .w(px(400.))
+        .max_w_full()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(
+            div()
+                .font_family(HEAD_FONT)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(20.))
+                .line_height(px(30.))
+                .text_color(rgb(TEXT))
+                .child(heading),
+        )
+        .child(
+            div()
+                .text_size(px(14.))
+                .line_height(px(23.))
+                .text_color(rgb(QUIET))
+                .child(text),
+        )
+}
+
+/// What a dialog over the board holds, below its title.
+pub(super) fn dialog_body(title: impl Into<gpui::SharedString>) -> Div {
+    div()
+        .p(px(20.))
+        .flex()
+        .flex_col()
+        .gap(px(12.))
+        .text_size(px(UI_SIZE))
+        .line_height(px(UI_LINE))
+        .child(
+            div()
+                .font_family(HEAD_FONT)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(16.))
+                .line_height(px(22.))
+                .text_color(rgb(TEXT))
+                .child(title.into()),
+        )
+}
+
+pub(super) fn dialog_note(text: impl Into<gpui::SharedString>) -> Div {
+    div().text_color(rgb(MUTED)).child(text.into())
+}
+
+/// Something to choose in a dialog, with a quiet word about it at its end.
+pub(super) fn choice_row(
+    id: impl Into<gpui::ElementId>,
+    title: impl Into<gpui::SharedString>,
+    about: impl Into<gpui::SharedString>,
+    chosen: bool,
+) -> gpui::Stateful<Div> {
+    canvas_button(
+        id,
         div()
-            .absolute()
-            .top_0()
-            .right_2()
-            .occlude()
+            .w_full()
             .flex()
-            .flex_col()
-            .p_1()
-            .bg(rgb(NAV))
-            .border_1()
-            .border_color(rgb(LINE))
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_canvas_menu(cx)))
+            .items_center()
+            .gap(px(12.))
+            .child(div().flex_1().min_w_0().truncate().child(title.into()))
             .child(
-                canvas_button("canvas-import", "Import media…", false).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.close_canvas_menu(cx);
-                        this.pick_canvas_media(None, cx);
-                    },
-                )),
-            )
-            .child(
-                canvas_button("canvas-paste-image", "Paste image", false).on_click(cx.listener(
-                    |this, _, window, cx| {
-                        this.close_canvas_menu(cx);
-                        this.paste_canvas_image(None, window, cx);
-                    },
-                )),
-            )
-            .child(
-                canvas_button("canvas-add-group", "Place group", false).on_click(cx.listener(
-                    |this, _, window, cx| {
-                        this.close_canvas_menu(cx);
-                        this.choose_canvas_tool(
-                            Some(PlacementTool::Card(CanvasNodeKind::Group)),
-                            cx,
-                        );
-                        if let Some(active) = &this.canvas.active {
-                            active.focus.focus(window, cx);
-                        }
-                    },
-                )),
-            )
-            .when(
-                active.dirty(cx) && !active.saving && !self.canvas.importing,
-                |menu| {
-                    menu.child(
-                        canvas_button("canvas-discard", "Discard changes…", false).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.close_canvas_menu(cx);
-                                if let Some(active) = &mut this.canvas.active {
-                                    active.autosave = None;
-                                }
-                                this.canvas.confirm_reload = true;
-                                cx.notify();
-                            }),
-                        ),
-                    )
-                },
-            )
-    }
+                div()
+                    .flex_none()
+                    .max_w(gpui::relative(0.5))
+                    .truncate()
+                    .text_color(rgb(MUTED))
+                    .child(about.into()),
+            ),
+        chosen,
+    )
+    .w_full()
+    .min_h(px(34.))
+}
 
-    fn close_canvas_menu(&mut self, cx: &mut Context<Self>) {
-        if let Some(active) = &mut self.canvas.active {
-            active.document_menu = false;
-            cx.notify();
-        }
-    }
+/// The list of those rows, as wide as the dialog allows.
+pub(super) fn choice_list(id: &'static str) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .mx(px(-10.))
+        .max_h(px(272.))
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+}
 
-    fn render_canvas_zoom(
-        &self,
-        active: &OpenCanvas,
-        bottom: gpui::Pixels,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        div()
-            .debug_selector(|| "canvas-zoom-controls".into())
-            .absolute()
-            .right(px(14.))
-            .bottom(bottom)
-            .occlude()
-            .flex()
-            .bg(rgb(0x101010))
-            .border_1()
-            .border_color(rgb(LINE))
-            .children(
-                [
-                    ("minus", "Zoom out", Some(0.85)),
-                    ("canvas-zoom", "Reset zoom to 100%", None),
-                    ("plus", "Zoom in", Some(1.15)),
-                ]
-                .map(|(name, label, factor)| {
-                    let b = if factor.is_some() {
-                        icon_button(name, name, label, false, 34.)
-                    } else {
-                        control(name, label, false, 34.)
-                            .w(px(52.))
-                            .text_xs()
-                            .child(format!("{:.0}%", active.viewport.zoom * 100.))
-                    };
-                    b.border_r_1().border_color(rgb(LINE)).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            if let Some(active) = &mut this.canvas.active
-                                && active.zoom_canvas(
-                                    None,
-                                    factor.map_or(1., |f| active.viewport.zoom * f),
-                                )
-                            {
-                                cx.notify();
-                            }
-                        },
-                    ))
-                }),
-            )
-            .child(
-                icon_button("canvas-fit", "zoom-to-fit", "Zoom to fit", false, 34.)
-                    .on_click(cx.listener(|this, _, _, cx| this.focus_canvas(false, cx))),
-            )
-            .when(!active.selected.is_empty(), |bar| {
-                bar.child(
-                    Button::new("canvas-fit-selection")
-                        .ghost()
-                        .small()
-                        .accessibility_label("Zoom to selection")
-                        .tooltip("Zoom to selection (Shift+2)")
-                        .child(icon("maximize", 16, MUTED))
-                        .on_click(cx.listener(|this, _, _, cx| this.focus_canvas(true, cx))),
-                )
-            })
-    }
+pub(super) fn dialog_buttons() -> Div {
+    div().mt(px(6.)).flex().justify_end().gap(px(6.))
 }
 
 pub(super) struct CanvasTooltip(pub(super) gpui::SharedString);
 impl gpui::Render for CanvasTooltip {
     fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px_2()
-            .py_1()
-            .bg(rgb(NAV))
-            .border_1()
-            .border_color(rgb(LINE))
+        afloat(div())
+            .px(px(9.))
+            .py(px(4.))
             .text_color(rgb(TEXT))
-            .text_size(px(11.))
+            .text_size(px(12.5))
+            .line_height(px(18.))
             .child(self.0.clone())
     }
 }
 
+/// A small button in something that floats over the board.
 pub(super) fn control(
     id: impl Into<gpui::ElementId>,
     label: &'static str,
@@ -711,11 +546,12 @@ pub(super) fn control(
         .flex()
         .items_center()
         .justify_center()
-        .when(selected, |b| {
-            b.bg(rgb(0x18232f)).border_t_2().border_color(rgb(ACCENT))
+        .rounded(px(5.))
+        .map(|button| match selected {
+            true => button.bg(rgb(BUTTON)),
+            false => button.hover(|button| button.bg(gpui::rgba(TINT))),
         })
-        .hover(|b| b.bg(rgb(ACTIVE)))
-        .focus_visible(|b| b.bg(rgb(ACTIVE)).border_1().border_color(rgb(ACCENT_HOVER)))
+        .focus_visible(|button| button.bg(rgb(BUTTON_HOVER)))
         .tooltip(move |_, cx| cx.new(|_| CanvasTooltip(label.into())).into())
 }
 
@@ -726,9 +562,6 @@ pub(super) fn icon_button(
     selected: bool,
     size: f32,
 ) -> gpui::Stateful<Div> {
-    control(id, label, selected, size).child(icon(
-        name,
-        16,
-        if selected { ACCENT_HOVER } else { MUTED },
-    ))
+    let color = if selected { TEXT } else { QUIET };
+    control(id, label, selected, size).child(icon(name, 16, color))
 }

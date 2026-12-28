@@ -3,39 +3,75 @@ use castle_runtime::{
 };
 use chrono::{Local, NaiveDate};
 use gpui::{
-    App, Context, Div, FontWeight, Role, SharedString, Stateful, Window, div, prelude::*, px, rgb,
+    App, Context, Corners, Div, FontWeight, Pixels, Role, SharedString, Stateful, Window, div,
+    prelude::*, px, relative, rgb, rgba,
 };
 
-use gpui_kit::base::Checkbox;
+use gpui_kit::base::{Checkbox, StyledExt as _};
 
 use super::{
     CastleApp,
     form::SelectedTask,
     ordering::TaskFace,
-    presentation::{
-        DateGroup, PERSONAL, TaskGroup, default_task, due_label, task_date, task_matches,
-    },
+    presentation::{DateGroup, PERSONAL, TaskGroup, default_task, due_label, task_matches},
     readable_status,
     relations::{parent_title, waiting_label},
-    status_color,
+    stone,
 };
 use crate::{
     theme::*,
     ui::actions::{LibraryDown, LibraryUp, NextTask, PreviousTask, TaskListFirst, TaskListLast},
-    ui::controls::{completion_checkbox, completion_indicator},
+    ui::brick::{self, FADED_INK, INK, Place},
+    ui::controls::{completion_checkbox_with, focus_ring},
 };
 
+enum ListRow<'a> {
+    /// A heading with the number of tasks below it, and how much of it is left.
+    Header(DateGroup, usize, f32),
+    Task(&'a Task, Ends),
+    /// Height reserved for a run of rows outside the viewport.
+    Space(f32),
+}
+
+const HEADER_HEIGHT: f32 = 44.;
+
+impl ListRow<'_> {
+    fn height(&self, state: &super::TasksState) -> f32 {
+        match self {
+            Self::Header(_, _, remaining) => HEADER_HEIGHT * remaining,
+            Self::Task(task, _) => {
+                let remaining = state.completing.get(&task.id).map_or(1., |c| c.remaining);
+                (ROW_HEIGHT + ROW_GAP) * remaining
+            }
+            Self::Space(height) => *height,
+        }
+    }
+}
+
+/// Whether a row is the first or last one below its heading.
 #[derive(Clone, Copy)]
-enum ListRow<T> {
-    Header(DateGroup, f32),
-    Task(T),
+struct Ends {
+    first: bool,
+    last: bool,
+}
+
+impl Ends {
+    fn corners(self) -> Corners<Pixels> {
+        let corner = |end: bool| px(if end { 9. } else { 3. });
+        Corners {
+            top_left: corner(self.first),
+            top_right: corner(self.first),
+            bottom_left: corner(self.last),
+            bottom_right: corner(self.last),
+        }
+    }
 }
 
 fn list_rows<'a>(
     mut tasks: Vec<&'a Task>,
     today: NaiveDate,
     state: &super::TasksState,
-) -> Vec<ListRow<&'a Task>> {
+) -> Vec<ListRow<'a>> {
     // The incoming order already reflects each task's persisted sort order.
     // Within a day, tasks waiting on unfinished blockers follow those ready.
     let section = |task: &Task| {
@@ -52,8 +88,14 @@ fn list_rows<'a>(
             .iter()
             .map(|task| state.completing.get(&task.id).map_or(1., |c| c.remaining))
             .fold(0., f32::max);
-        rows.push(ListRow::Header(section(group[0]), remaining));
-        rows.extend(group.iter().copied().map(ListRow::Task));
+        rows.push(ListRow::Header(section(group[0]), group.len(), remaining));
+        rows.extend(group.iter().enumerate().map(|(index, task)| {
+            let ends = Ends {
+                first: index == 0,
+                last: index + 1 == group.len(),
+            };
+            ListRow::Task(task, ends)
+        }));
     }
     rows
 }
@@ -108,7 +150,7 @@ impl CastleApp {
                     && self.library_state.preferences().task_view_mode == TaskViewMode::List
             })
             .map(|id| SelectedTask::initial(id, cx));
-        self.tasks.list_scroll = Default::default();
+        self.tasks.list_scroll = gpui::ScrollHandle::new();
         self.tasks.phone_list.to_top();
         cx.notify();
     }
@@ -247,25 +289,73 @@ impl CastleApp {
             .child(div().text_color(rgb(MUTED)).child(hint))
     }
 
+    /// Keep the native scroll handle and its exact scroll extent, including
+    /// shrinking rows. The selected row owns keyboard focus and the light even
+    /// when scrolled out of view. For a keyboard jump, lay out the destination
+    /// before GPUI scrolls to it in prepaint.
+    fn rows_in_view<'a>(
+        &self,
+        rows: Vec<ListRow<'a>>,
+        selected: Option<usize>,
+        reveal: bool,
+        window: &Window,
+    ) -> Vec<ListRow<'a>> {
+        let scroll = &self.tasks.list_scroll;
+        let reveal = selected.filter(|_| reveal);
+        // Use the window as an upper bound even on the first frame or a resize.
+        let height = f32::from(window.viewport_size().height);
+        if window.is_a11y_active() || rows.len() as f32 * (ROW_HEIGHT + ROW_GAP) <= height {
+            if let Some(index) = reveal {
+                scroll.scroll_to_item(index);
+            }
+            return rows;
+        }
+        let total: f32 = rows.iter().map(|row| row.height(&self.tasks)).sum();
+        let top = f32::from(-scroll.offset().y).max(0.);
+        // Filtering near the end can clamp the scroll offset during layout.
+        let start = top.min((total - height).max(0.)) - ROW_HEIGHT;
+        let end = top + height + ROW_HEIGHT;
+        let destination = reveal.map(|index| {
+            rows[..index]
+                .iter()
+                .map(|row| row.height(&self.tasks))
+                .sum::<f32>()
+        });
+        let mut visible = Vec::new();
+        let mut y = 0.;
+        for (index, row) in rows.into_iter().enumerate() {
+            let h = row.height(&self.tasks);
+            let near_destination =
+                destination.is_some_and(|target| y + h >= target - height && y <= target + height);
+            if selected == Some(index) || (y + h >= start && y <= end) || near_destination {
+                if reveal == Some(index) {
+                    scroll.scroll_to_item(visible.len());
+                }
+                visible.push(row);
+            } else if let Some(ListRow::Space(space)) = visible.last_mut() {
+                *space += h;
+            } else {
+                visible.push(ListRow::Space(h));
+            }
+            y += h;
+        }
+        visible
+    }
+
     pub(super) fn render_task_list(
         &self,
         tasks: Vec<&Task>,
         today: NaiveDate,
         reveal: bool,
+        covered: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let rows = list_rows(tasks, today, &self.tasks);
         let selected = rows
             .iter()
-            .position(|row| matches!(row, ListRow::Task(task) if self.task_selected(&task.id)));
-        let viewport = &self.tasks.list_scroll;
-        viewport.prepare(
-            rows.len(),
-            ROW_HEIGHT,
-            selected,
-            &self.task_list_focus,
-            reveal,
-        );
+            .position(|row| matches!(row, ListRow::Task(task, _) if self.task_selected(&task.id)));
+        let rows = self.rows_in_view(rows, selected, reveal, window);
         let list = div()
             .id("task-date-list")
             .key_context("CastleTaskList CastleTaskBrowser")
@@ -273,12 +363,14 @@ impl CastleApp {
                 list.track_focus(&self.task_list_focus)
             })
             .tab_index(0)
+            .track_scroll(&self.tasks.list_scroll)
+            .overflow_y_scroll()
             .min_h_0()
             .min_w_0()
             .flex()
             .flex_col()
             .flex_1()
-            .bg(rgb(CANVAS))
+            .bg(rgb(brick::GROUND))
             .pb_4()
             .on_action(cx.listener(|this, _: &LibraryUp, window, cx| {
                 this.move_task_selection(TaskMove::Step(-1), window, cx)
@@ -292,98 +384,108 @@ impl CastleApp {
             .on_action(cx.listener(|this, _: &TaskListLast, window, cx| {
                 this.move_task_selection(TaskMove::Last, window, cx)
             }));
-        let list = self.task_order_keys(list, cx);
-        if rows.is_empty() {
-            return list.child(self.empty_tasks(cx));
-        }
-        let library = self
-            .library_state
-            .snapshot()
-            .expect("task list has a library")
-            .clone();
-        let rows = rows
-            .into_iter()
-            .map(|row| match row {
-                ListRow::Header(group, remaining) => ListRow::Header(group, remaining),
-                ListRow::Task(task) => ListRow::Task(
-                    library
-                        .task_index_by_id(&task.id)
-                        .expect("task belongs to this snapshot"),
-                ),
-            })
-            .collect::<Vec<_>>();
-        let items = gpui::list(
-            viewport.state.clone(),
-            cx.processor(move |this, index: usize, _, cx| match rows[index] {
-                ListRow::Header(group, remaining) => div()
-                    .flex_none()
-                    .h(px(38. * remaining))
-                    .overflow_hidden()
-                    .opacity(remaining)
-                    .px_4()
-                    .flex()
-                    .items_center()
-                    .border_b_1()
-                    .border_color(rgb(LINE_SOFT))
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(if group == DateGroup::Overdue {
-                        DANGER
-                    } else {
-                        MUTED
-                    }))
-                    .child(group.label())
-                    .into_any_element(),
-                ListRow::Task(index) => {
-                    let task = &library.tasks[index];
-                    let id = task.id.clone();
-                    let selected = this.task_selected(&id);
-                    let row_id = SharedString::from(format!("task-list-{id}"));
-                    let row = task_row_frame(selected)
-                        .when_some(this.tasks.completing.get(&id), |row, completion| {
-                            row.h(px(ROW_HEIGHT * completion.remaining))
-                                .overflow_hidden()
-                                .opacity(completion.remaining)
-                        })
-                        .id(row_id.clone())
-                        .debug_selector(move || row_id.to_string())
-                        .when(selected, |row| row.track_focus(&this.task_list_focus))
-                        .when(!selected, |row| row.hover(|style| style.bg(rgb(HOVER))))
-                        .child(this.task_checkbox(task, cx))
+        self.task_order_keys(list, cx)
+            .when(rows.is_empty(), |list| list.child(self.empty_tasks(cx)))
+            .children(rows.into_iter().map(|row| {
+                match row {
+                    ListRow::Space(height) => div().flex_none().h(px(height)).into_any_element(),
+                    ListRow::Header(group, count, remaining) => div()
+                        .flex_none()
+                        .h(px(HEADER_HEIGHT * remaining))
+                        .overflow_hidden()
+                        .opacity(remaining)
+                        .px(px(17.))
+                        .pt(px(9. * remaining))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .text_size(px(13.))
+                        .line_height(px(18.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(QUIET))
+                        .child(group.label())
                         .child(
-                            this.task_row_content(task, today)
-                                .id(SharedString::from(format!("open-task-{id}")))
-                                .tab_index(0)
-                                .cursor_pointer()
-                                .role(Role::Button)
-                                .aria_label(format!(
-                                    "{}, {}, {}",
-                                    task.title,
-                                    readable_status(task.status),
-                                    due_label(task, today)
-                                ))
-                                .focus(|style| style.border_color(rgb(ACCENT)))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    if this.on_tablet() && this.close_task_swipe(cx) {
-                                        return;
-                                    }
-                                    if this.select_task(&id, window, cx) {
-                                        this.task_list_focus.focus(window, cx);
-                                    }
-                                })),
-                        );
-                    let row = this.task_reorderable(row, task, TaskFace::Row, cx);
-                    let row = if this.on_tablet() {
-                        this.swipeable_task(task, row, cx)
-                    } else {
-                        row
-                    };
-                    let row = this.task_context_menu(row, task, cx).into_any_element();
-                    this.lift(SharedString::from(format!("task-target-{}", task.id)), row)
+                            div()
+                                .figures()
+                                .text_color(rgb(MUTED))
+                                .child(count.to_string()),
+                        )
+                        .into_any_element(),
+                    ListRow::Task(task, ends) => {
+                        let id = task.id.clone();
+                        let selected = self.task_selected(&id);
+                        let row_id = SharedString::from(format!("task-list-{id}"));
+                        let place = Place::Task(id.clone().into());
+                        let on_white = self.brick.is_on(&place);
+                        let completing = self.tasks.completing.get(&id);
+                        let remaining = completing.map_or(1., |completion| completion.remaining);
+                        let crack = stone::Crack::animated(task, window, cx);
+                        let row = task_row_frame()
+                            .when(completing.is_some(), |row| {
+                                row.h(px(ROW_HEIGHT * remaining))
+                                    .overflow_hidden()
+                                    .opacity(remaining)
+                            })
+                            .id(row_id.clone())
+                            .debug_selector(move || row_id.to_string())
+                            .when(selected, |row| row.track_focus(&self.task_list_focus))
+                            .group("task-row")
+                            .child(
+                                self.brick
+                                    .stone((selected && !covered).then_some(place))
+                                    .corners(ends.corners()),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .corner_radii(ends.corners())
+                                    .group_hover("task-row", |stone| {
+                                        stone.bg(rgba(brick::POINTED))
+                                    }),
+                            )
+                            .child(stone::cuts(task, crack))
+                            .child(self.task_checkbox(task, on_white, cx))
+                            .child(
+                                self.task_row_content(task, today, on_white, crack)
+                                    .id(SharedString::from(format!("open-task-{id}")))
+                                    .tab_index(0)
+                                    .cursor_pointer()
+                                    .role(Role::Button)
+                                    .aria_label(format!(
+                                        "{}, {}, {}",
+                                        task.title,
+                                        readable_status(task.status),
+                                        due_label(task, today)
+                                    ))
+                                    .focus_visible(|row| row.shadow(focus_ring()))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if this.on_tablet() && this.close_task_swipe(cx) {
+                                            return;
+                                        }
+                                        if this.select_task(&id, window, cx) {
+                                            this.task_list_focus.focus(window, cx);
+                                        }
+                                    })),
+                            );
+                        let row = self.task_reorderable(row, task, TaskFace::Row, cx);
+                        let row = if self.on_tablet() {
+                            self.swipeable_task(task, row, cx)
+                        } else {
+                            row
+                        };
+                        let row = self.task_context_menu(row, task, cx).into_any_element();
+                        let row =
+                            self.lift(SharedString::from(format!("task-target-{}", task.id)), row);
+                        let slot = div()
+                            .id(SharedString::from(format!("task-slot-{}", task.id)))
+                            .flex_none()
+                            .pb(px(ROW_GAP * remaining))
+                            .child(row);
+                        self.task_drop_zones(slot, task, cx).into_any_element()
+                    }
                 }
-            }),
-        );
-        list.child(items.size_full())
+            }))
     }
 
     pub(super) fn task_selected(&self, id: &str) -> bool {
@@ -393,60 +495,66 @@ impl CastleApp {
             .is_some_and(|selection| selection.id == id)
     }
 
-    /// A list row as it looks while it is dragged. It keeps the highlight the
-    /// pointer gave it, which also hides the rows it passes over.
+    /// A list row as it looks while it is dragged. The white stays in the list,
+    /// and the row hides the ones it passes over.
     pub(super) fn task_row_preview(&self, task: &Task, today: NaiveDate) -> Div {
-        let selected = self.task_selected(&task.id);
-        task_row_frame(selected)
-            .when(!selected, |row| row.bg(rgb(HOVER)).border_color(rgb(HOVER)))
-            .child(completion_indicator(task.status == TaskStatus::Done))
-            .child(self.task_row_content(task, today))
+        task_row_frame()
+            .bg(rgb(brick::HELD))
+            .rounded(brick::CORNER)
+            .child(stone::task_mark(task, false))
+            .child(self.task_row_content(task, today, false, stone::Crack::for_task(task)))
     }
 
     /// Everything in a list row after its checkbox.
-    fn task_row_content(&self, task: &Task, today: NaiveDate) -> Div {
+    fn task_row_content(
+        &self,
+        task: &Task,
+        today: NaiveDate,
+        on_white: bool,
+        crack: stone::Crack,
+    ) -> Div {
         let all = self
             .library_state
             .snapshot()
             .map_or(&[][..], |library| library.tasks.as_slice());
-        let done = task.status == TaskStatus::Done;
+        let title = match (on_white, task.status.is_closed()) {
+            (true, _) => INK,
+            (false, false) => TEXT,
+            (false, true) => MUTED,
+        };
+        let next = waiting_label(all, task).or_else(|| {
+            let step = task.subtasks.iter().find(|step| !step.completed);
+            let step = step.filter(|_| !task.status.is_closed());
+            step.map(|step| step.title.as_str())
+                .or_else(|| parent_title(all, task))
+                .map(str::to_owned)
+        });
         div()
             .flex()
             .min_w_0()
             .flex_1()
             .h_full()
             .items_center()
-            .gap_2()
-            .border_b_1()
-            .border_color(rgb(LINE_SOFT))
+            .gap(px(stone::GAP))
+            .child(
+                div()
+                    .min_w_0()
+                    .max_w(relative(0.64))
+                    .truncate()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(title))
+                    .child(task.title.clone()),
+            )
             .child(
                 div()
                     .min_w_0()
                     .flex_1()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .child(
-                        div()
-                            .truncate()
-                            .text_sm()
-                            .line_height(px(19.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(if done { MUTED } else { TEXT }))
-                            .when(done, |title| title.line_through())
-                            .child(task.title.clone()),
-                    )
-                    .child(task_row_labels(all, task)),
+                    .truncate()
+                    .text_color(rgb(if on_white { FADED_INK } else { MUTED }))
+                    .children(next),
             )
-            .when(task_date(task).is_some(), |row| {
-                row.child(
-                    div()
-                        .flex_none()
-                        .text_xs()
-                        .text_color(rgb(due_color(task, today)))
-                        .child(due_label(task, today)),
-                )
-            })
+            .child(stone::steps(task, on_white).ml(px(crack.room)))
+            .child(stone::due_column(task, today, on_white).ml(px(2.)))
     }
 
     /// Browsing also works before the first row is focused, e.g. after changing groups.
@@ -488,8 +596,8 @@ impl CastleApp {
             TaskViewMode::List => list_rows(visible, today, &self.tasks)
                 .into_iter()
                 .filter_map(|row| match row {
-                    ListRow::Task(task) => Some(task),
-                    ListRow::Header(..) => None,
+                    ListRow::Task(task, _) => Some(task),
+                    ListRow::Header(..) | ListRow::Space(_) => None,
                 })
                 .collect(),
             TaskViewMode::Kanban => self
@@ -531,89 +639,35 @@ enum TaskMove {
     Next,
 }
 
-pub(in crate::ui) fn due_color(task: &Task, today: NaiveDate) -> u32 {
-    match DateGroup::for_task(task, today) {
-        DateGroup::Overdue => DANGER,
-        DateGroup::Today => ACCENT_HOVER,
-        _ => MUTED,
-    }
-}
+const ROW_HEIGHT: f32 = 46.;
+/// Rows of one date lie closer together than other stones.
+pub(super) const ROW_GAP: f32 = 2.;
 
-pub(super) fn progress(task: &Task) -> Option<String> {
-    (!task.subtasks.is_empty()).then(|| {
-        let count = task.subtasks.iter().filter(|item| item.completed).count();
-        format!("{count}/{}", task.subtasks.len())
-    })
-}
-
-const ROW_HEIGHT: f32 = 56.;
-
-fn task_row_frame(selected: bool) -> Div {
+fn task_row_frame() -> Div {
     div()
+        .relative()
         .flex_none()
         .h(px(ROW_HEIGHT))
         .w_full()
         .flex()
         .items_center()
-        .gap_3()
-        .pl_3()
-        .pr_4()
-        .border_l_2()
-        .border_color(rgb(if selected { ACCENT } else { CANVAS }))
-        .when(selected, |row| row.bg(rgb(ACTIVE)))
-}
-
-fn task_row_labels(all: &[Task], task: &Task) -> Div {
-    let waiting = waiting_label(all, task);
-    let status = (!matches!(task.status, TaskStatus::Todo | TaskStatus::Done))
-        .then(|| readable_status(task.status));
-    let next = task
-        .subtasks
-        .iter()
-        .find(|item| !item.completed)
-        .filter(|_| !task.status.is_closed())
-        .map(|item| item.title.as_str());
-    let preview = waiting
-        .as_deref()
-        .or_else(|| parent_title(all, task))
-        .or(next);
-    div()
-        .flex()
-        .items_center()
-        .gap_2()
-        .min_w_0()
-        .text_xs()
-        .line_height(px(16.))
-        .text_color(rgb(MUTED))
-        .when_some(status, |labels, status| {
-            labels.child(
-                div()
-                    .flex_none()
-                    .text_color(rgb(status_color(task.status)))
-                    .child(status),
-            )
-        })
-        .when_some(progress(task), |labels, count| {
-            labels.child(div().flex_none().child(count))
-        })
-        .when_some(preview, |labels, preview| {
-            labels.child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .when(waiting.is_some(), |label| label.text_color(rgb(WAITING)))
-                    .child(preview.to_owned()),
-            )
-        })
+        .gap(px(stone::GAP))
+        .pl(px(17.))
+        .text_size(px(UI_SIZE))
+        .line_height(px(UI_LINE))
+        // Hides the actions behind a row on iPad until it is swiped.
+        .bg(rgb(brick::GROUND))
 }
 
 impl CastleApp {
-    pub(super) fn task_checkbox(&self, task: &Task, cx: &mut Context<Self>) -> Checkbox {
+    fn task_checkbox(&self, task: &Task, on_white: bool, cx: &mut Context<Self>) -> Checkbox {
         let id = task.id.clone();
-        completion_checkbox(
+        let done = task.status == TaskStatus::Done;
+        completion_checkbox_with(
+            stone::task_mark(task, on_white),
             format!("complete-{id}"),
             format!("Complete {}", task.title),
-            task.status == TaskStatus::Done,
+            done,
             self.client.is_none() || self.tasks_busy(&id) || self.task_form_edits(&id),
             cx.listener(move |this, checked: &bool, _, cx| {
                 cx.stop_propagation();
@@ -625,5 +679,8 @@ impl CastleApp {
                 this.change_task_status(id.clone(), status, cx);
             }),
         )
+        // It takes clicks a little beyond its mark.
+        .p(px(6.))
+        .m(px(-6.))
     }
 }

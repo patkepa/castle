@@ -38,7 +38,9 @@ pub use castle_contracts::{
 use castle_core::{CastleCompilation, CastleService, ServiceOptions};
 use serde::Deserialize;
 
-pub use castle_contracts::{CalendarEvent, CalendarEventKind, CalendarEventRecurrence};
+pub use castle_contracts::{
+    CalendarEvent, CalendarEventKind, CalendarEventPerson, CalendarEventRecurrence,
+};
 pub use castle_core::{
     ATOM, Alignment, Atom, Block, BlockId, BlockKind, Container, Content, EditorState, Mark,
     MarkKind, Marker, NoteDocument, Position, ResolvedNoteLink, Selection, SourceConflict, Table,

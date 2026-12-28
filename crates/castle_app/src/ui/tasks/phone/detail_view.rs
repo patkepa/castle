@@ -29,14 +29,15 @@ use crate::{
     theme::*,
     ui::{
         CastleApp,
+        brick::{self, Place},
         haptics::{self, Impact},
         icons::{icon, motion},
+        phone::text_action,
     },
 };
 
-/// The cards' fill, a step above the screen like an inset grouped table.
-const CARD: u32 = 0x1c1c1e;
-const SEGMENT: u32 = 0x48484a;
+const CARD: u32 = PANEL;
+const SEGMENT: u32 = BUTTON_HOVER;
 const ROW: f32 = 48.;
 
 fn card() -> Div {
@@ -44,14 +45,14 @@ fn card() -> Div {
         .flex()
         .flex_col()
         .flex_none()
-        .rounded(px(14.))
+        .rounded(brick::CORNER)
         .bg(rgb(CARD))
         .overflow_hidden()
 }
 
-/// A hairline between rows, inset past their icons.
+/// Leave the ground visible between rows.
 fn divider() -> Div {
-    div().h(px(1.)).ml(px(46.)).bg(rgb(LINE_SOFT))
+    div().h(px(brick::GAP)).bg(rgb(CANVAS))
 }
 
 impl CastleApp {
@@ -61,6 +62,7 @@ impl CastleApp {
         detail: &TaskDetail,
         selection: &SelectedTask,
         library: &AppSnapshot,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let fields = self.phone_task_fields(task);
@@ -71,15 +73,25 @@ impl CastleApp {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap_5()
-            .px_4()
-            .pt_1()
+            .gap(px(brick::GAP))
             .pb_10()
             .when(self.project_cloud.task_has_conflict(&task.id), |page| {
                 page.child(self.cloud_review_rows(Some(&task.id), cx))
             })
-            .child(self.phone_detail_heading(task, detail, &fields, cx))
-            .child(self.phone_detail_status(fields.status, cx))
+            .child(
+                self.brick
+                    .slab()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .p_3()
+                    .gap_3()
+                    .child(self.phone_status_choice(detail, fields.status, cx))
+                    .when(detail.status_open, |page| {
+                        page.child(self.phone_detail_status(fields.status, cx))
+                    })
+                    .child(self.phone_detail_heading(task, detail, &fields, window, cx)),
+            )
             .child(self.phone_detail_fields(detail, &fields, library, cx))
             .child(self.phone_detail_checklist(task, selection, cx))
             .child(
@@ -96,12 +108,13 @@ impl CastleApp {
         task: &Task,
         detail: &TaskDetail,
         fields: &TaskFields,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let done = fields.status == TaskStatus::Done;
         let check = Button::new("phone-detail-check")
             .ghost()
-            .rounded_full()
+            .rounded(brick::CORNER)
             .w(px(44.))
             .h(px(44.))
             .flex_none()
@@ -141,7 +154,8 @@ impl CastleApp {
                                 .large()
                                 .text_size(px(22.))
                                 .disabled(self.client.is_none()),
-                        ),
+                        )
+                        .children(self.brick.cursor(&detail.title, 24., window, cx)),
                 ),
             )
             .child(div().pl(px(37.)).text_color(rgb(TEXT_SECONDARY)).child(
@@ -155,6 +169,64 @@ impl CastleApp {
             ))
     }
 
+    fn phone_status_choice(
+        &self,
+        detail: &TaskDetail,
+        status: TaskStatus,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let place = Place::Task(detail.id.clone().into());
+        let inks = self.brick.inks(&place);
+        let label = readable_status(status);
+        let status_button = Button::new("phone-status-choice")
+            .custom(ButtonCustomVariant::new(cx))
+            .accessibility_label(format!("Status, {label}"))
+            .aria_expanded(detail.status_open)
+            .disabled(self.client.is_none())
+            .h(px(44.))
+            .rounded(brick::CORNER)
+            .child(div().text_color(rgb(inks.title)).child(label))
+            .child(icon("chevron-down", 14, inks.body))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.focus_shell(window, cx);
+                if let Some(detail) = &mut this.tasks.detail {
+                    detail.status_open = !detail.status_open;
+                    detail.open = None;
+                }
+                cx.notify();
+            }));
+        div()
+            .flex()
+            .flex_wrap()
+            .justify_between()
+            .gap(px(brick::GAP))
+            .child(
+                self.brick
+                    .slab_of(self.brick.stone(Some(place)).base(brick::SELECTED))
+                    .child(status_button),
+            )
+            .child(
+                text_action(
+                    "phone-all-fields",
+                    if detail.expanded {
+                        "Fewer fields"
+                    } else {
+                        "Edit all fields"
+                    },
+                )
+                .aria_expanded(detail.expanded)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.focus_shell(window, cx);
+                    if let Some(detail) = &mut this.tasks.detail {
+                        detail.expanded = !detail.expanded;
+                        detail.open = None;
+                        detail.status_open = false;
+                    }
+                    cx.notify();
+                })),
+            )
+    }
+
     /// Keep each status one tap away, wrapping whole buttons on narrow screens.
     fn phone_detail_status(&self, status: TaskStatus, cx: &mut Context<Self>) -> Div {
         let clear: Hsla = rgba(0x00000000).into();
@@ -164,7 +236,7 @@ impl CastleApp {
             .flex_wrap()
             .p(px(3.))
             .gap(px(3.))
-            .rounded(px(12.))
+            .rounded(brick::CORNER)
             .bg(rgb(CARD))
             .children(TASK_STATUSES.map(|next| {
                 let selected = next == status;
@@ -184,10 +256,13 @@ impl CastleApp {
                 .flex_auto()
                 .px_2()
                 .h(px(44.))
-                .rounded(px(9.))
+                .rounded(brick::CORNER)
                 .label(readable_status(next))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     haptics::impact(Impact::Light, 0.5);
+                    if let Some(detail) = &mut this.tasks.detail {
+                        detail.status_open = false;
+                    }
                     this.edit_phone_detail(cx, |fields| fields.status = next);
                 }))
             }))
@@ -258,6 +333,81 @@ impl CastleApp {
             0 => none(),
             minutes => (estimate_label(minutes), TEXT_SECONDARY),
         };
+        if !detail.expanded {
+            let links = [
+                (DetailRow::Due, "Due", due),
+                (DetailRow::Time, "at", time),
+                (DetailRow::Estimate, "Allow", estimate),
+                (DetailRow::People, "With", people),
+            ];
+            let mut fields_card = self
+                .brick
+                .slab()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .px_3()
+                .py_2();
+            let mut sentence = div().flex().flex_wrap().items_center().gap_x_2();
+            for (row, lead, (word, color)) in links {
+                let value = match (row, word.as_str()) {
+                    (DetailRow::Due, "None") => "Set date".into(),
+                    (DetailRow::Time, "None") => "Set time".into(),
+                    (DetailRow::Estimate, "None") => "Set duration".into(),
+                    (DetailRow::People, "None") => "Add people".into(),
+                    _ => word,
+                };
+                let unset = color == MUTED;
+                let label = if unset {
+                    value.clone()
+                } else {
+                    format!("{lead} {value}")
+                };
+                sentence = sentence.child(
+                    div()
+                        .id(SharedString::from(format!("phone-phrase-{row:?}")))
+                        .debug_selector(move || format!("phone-detail-row-{row:?}"))
+                        .role(gpui::Role::Button)
+                        .aria_label(label.clone())
+                        .min_h(px(44.))
+                        .min_w(px(44.))
+                        .max_w_full()
+                        .flex()
+                        .items_center()
+                        .rounded(brick::CORNER)
+                        .when(detail.open == Some(row), |link| link.bg(rgb(ACTIVE)))
+                        .when(!unset, |link| {
+                            link.child(div().text_color(rgb(QUIET)).child(format!("{lead} ")))
+                        })
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(if color == DANGER { DANGER } else { TEXT }))
+                                .child(value),
+                        )
+                        .when(self.client.is_some(), |link| {
+                            link.cursor_pointer()
+                                .active(|link| link.bg(rgb(ACTIVE)))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.focus_shell(window, cx);
+                                    if let Some(detail) = &mut this.tasks.detail {
+                                        detail.open = (detail.open != Some(row)).then_some(row);
+                                        detail.status_open = false;
+                                    }
+                                    cx.notify();
+                                }))
+                        }),
+                );
+            }
+            fields_card = fields_card.child(sentence);
+            if let Some(row) = detail.open {
+                fields_card =
+                    fields_card.child(self.phone_detail_editor(row, detail, fields, library, cx));
+            }
+            return fields_card;
+        }
         let rows = [
             (DetailRow::Due, "calendar", "Due", due),
             (DetailRow::Time, "time", "Time", time),
@@ -384,7 +534,7 @@ impl CastleApp {
                     .child(
                         Button::new(SharedString::from(format!("phone-checklist-{}", item.id)))
                             .ghost()
-                            .rounded_full()
+                            .rounded(brick::CORNER)
                             .w(px(44.))
                             .h(px(44.))
                             .flex_none()
@@ -423,7 +573,7 @@ impl CastleApp {
                             item.id
                         )))
                         .ghost()
-                        .rounded_full()
+                        .rounded(brick::CORNER)
                         .w(px(40.))
                         .h(px(40.))
                         .flex_none()

@@ -5,9 +5,10 @@ use std::{
 
 use castle_app::SessionLauncher;
 use castle_runtime::{LibrarySession, LibrarySessionOptions, RecentLibrary, RuntimeEvent};
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{Entity, TestAppContext, VisualTestContext, px};
 
 use super::*;
+use crate::ui::brick::tests::white;
 
 struct Fixture {
     app: Entity<CastleApp>,
@@ -104,6 +105,7 @@ fn open<'a>(notes: &[&str], cx: &'a mut TestAppContext) -> (Fixture, &'a mut Vis
         content = Some(view.clone());
         gpui_kit::base::Root::new(view, window, cx)
     });
+    cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
     let fixture = Fixture {
         app: content.unwrap(),
@@ -117,6 +119,15 @@ fn finish_search(cx: &mut VisualTestContext) {
     cx.run_until_parked();
     cx.executor().advance_clock(Duration::from_millis(150));
     cx.run_until_parked();
+}
+
+/// Where the white is after a few frames.
+fn draw(cx: &mut VisualTestContext) -> Vec<gpui::Bounds<gpui::Pixels>> {
+    use gpui_kit::test::TestWindowExt;
+    for _ in 0..3 {
+        cx.update(|window, cx| window.render_frame(cx));
+    }
+    cx.update(|window, _| white(window))
 }
 
 /// Types enough of "Switch project…" to select it, then steps into it.
@@ -342,24 +353,15 @@ fn a_divider_separates_actions_from_everything_else(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn every_row_has_its_own_artwork(cx: &mut TestAppContext) {
-    use gpui::AssetSource;
-
+fn every_row_says_what_it_is(cx: &mut TestAppContext) {
     let (fixture, cx) = open(&["Trip"], cx);
     let check = |cx: &VisualTestContext| {
         fixture.palette(cx, |palette| {
             assert!(!palette.rows.is_empty());
             for row in &palette.rows {
-                if matches!(row.target, PaletteTarget::Project { .. }) {
-                    assert_eq!(row.icon.as_str(), "castle");
-                    continue;
-                }
-                let path = format!("16/{}", row.icon);
-                assert!(
-                    matches!(crate::ui::icons::IconAssets.load(&path), Ok(Some(_))),
-                    "{} has no {path}",
-                    row.label
-                );
+                // The folder a project is in says enough.
+                let project = matches!(row.target, PaletteTarget::Project { current: false, .. });
+                assert!(project || !row.about.is_empty(), "{}", row.label);
             }
         });
     };
@@ -370,7 +372,42 @@ fn every_row_has_its_own_artwork(cx: &mut TestAppContext) {
         finish_search(cx);
         check(cx);
         cx.simulate_keystrokes("cmd-a backspace");
+        finish_search(cx);
     }
     enter_projects(cx);
     check(cx);
+}
+
+#[gpui::test]
+fn the_white_marks_the_result_that_return_opens(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(&["Cobalt", "Garden"], cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    assert_eq!(draw(cx), [cx.debug_bounds("search-result-0").unwrap()]);
+    cx.simulate_keystrokes("down");
+    assert_eq!(draw(cx), [cx.debug_bounds("search-result-1").unwrap()]);
+
+    // It doesn't leave while the next results are on their way.
+    cx.simulate_input("unmatchedzz");
+    cx.run_until_parked();
+    assert!(fixture.palette(cx, |palette| palette.pending));
+    assert_eq!(draw(cx), [cx.debug_bounds("search-result-0").unwrap()]);
+
+    // Return does nothing without a result, so it becomes the text cursor.
+    finish_search(cx);
+    assert_eq!(draw(cx), []);
+    cx.simulate_keystrokes("cmd-a backspace");
+    finish_search(cx);
+    assert_eq!(draw(cx), [cx.debug_bounds("search-result-0").unwrap()]);
+}
+
+#[gpui::test]
+fn a_new_task_needs_a_name_before_return_creates_it(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(&["Trip"], cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(draw(cx), []);
+    cx.simulate_keystrokes("enter");
+    assert!(fixture.is_open(cx));
+    cx.simulate_input("Water the seeds");
+    assert_eq!(draw(cx), [cx.debug_bounds("run-castle-action").unwrap()]);
 }

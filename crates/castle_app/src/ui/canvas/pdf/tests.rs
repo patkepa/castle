@@ -23,8 +23,8 @@ fn show_pdf(app: &Entity<CastleApp>, cx: &mut VisualTestContext) {
         board.document.data.edges.clear();
         let card = &mut board.document.data.nodes[0];
         card.kind = CanvasNodeKind::File;
-        card.width = 302;
-        card.height = 208;
+        card.width = 306;
+        card.height = 212;
         card.set_text("file", "assets/report.PDF");
         cx.notify();
     });

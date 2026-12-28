@@ -3,9 +3,11 @@
 mod touch;
 
 use super::{
+    entry::ENTRY,
     model::{SLOT_MINUTES, event_end, minute},
     *,
 };
+use crate::ui::brick::FADED_INK;
 use chrono::{NaiveDateTime, TimeDelta};
 use gpui::{CursorStyle, MouseDownEvent, MouseMoveEvent, MouseUpEvent};
 
@@ -148,13 +150,14 @@ impl CastleApp {
         item: Item<'_>,
         day: NaiveDate,
         height: Pixels,
+        on_white: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         if self.calendar.busy() || self.calendar.selection.is_some() {
             return entry;
         }
         let id = item.note_id.to_owned();
-        entry = entry.relative().group("timed-event").on_mouse_down(
+        entry = entry.on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, mouse: &MouseDownEvent, window, cx| {
                 if !window.last_input_was_touch() {
@@ -179,22 +182,26 @@ impl CastleApp {
                 .absolute()
                 .left_0()
                 .right_0()
-                .h((height / 4.).clamp(px(3.), px(7.)))
+                .h((height / 4.).clamp(px(3.), px(8.)))
                 .flex()
                 .justify_center()
-                .when(edge == Part::Start, |area| area.top_0().items_start())
-                .when(edge == Part::End, |area| area.bottom_0().items_end())
+                .when(edge == Part::Start, |area| {
+                    area.top_0().items_start().pt(px(2.))
+                })
+                // The stone ends before the gap to the next one.
+                .when(edge == Part::End, |area| {
+                    area.bottom_0().items_end().pb(px(GAP + 2.))
+                })
                 .cursor(CursorStyle::ResizeUpDown)
                 .child(
                     div()
-                        .w(px(22.))
+                        .w(px(18.))
                         .max_w_full()
                         .h(px(2.))
-                        .rounded_full()
-                        .bg(rgb(ACCENT_HOVER))
+                        .rounded(px(1.))
+                        .bg(rgb(if on_white { FADED_INK } else { QUIET }))
                         .when(!held, |bar| {
-                            bar.opacity(0.)
-                                .group_hover("timed-event", |s| s.opacity(1.))
+                            bar.opacity(0.).group_hover(ENTRY, |bar| bar.opacity(1.))
                         }),
                 )
                 .on_mouse_down(

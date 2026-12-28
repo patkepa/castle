@@ -3,13 +3,17 @@
 mod model;
 mod tiles;
 
+use super::{
+    brick::{self, Brick, INK, Place},
+    controls::{focus_ring, panel_button, stone_button, words},
+    panel::{afloat, edge},
+};
 use crate::theme::*;
 use gpui::{
-    AnyElement, Bounds, Context, EventEmitter, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
-    Point as UiPoint, RenderImage, ScrollEvent, SharedString, Window, canvas, div, point,
-    prelude::*, px, rgb, rgba, size,
+    AnyElement, Bounds, Context, Div, EventEmitter, FontWeight, MouseButton, MouseDownEvent,
+    MouseMoveEvent, Pixels, Point as UiPoint, RenderImage, ScrollEvent, SharedString, Window,
+    canvas, div, point, prelude::*, px, rgb, rgba, size,
 };
-use gpui_kit::component::button::{Button, ButtonVariants};
 use model::{Camera, MapViewport, Point, Tile, visible_tiles};
 pub(super) use model::{Coordinate, PinnedMap, Precision};
 use std::{
@@ -22,7 +26,6 @@ pub(super) struct Marker {
     pub id: String,
     pub coordinate: Coordinate,
     pub precision: Precision,
-    pub color: u32,
     pub count: usize,
 }
 
@@ -54,7 +57,10 @@ pub(super) struct MarkerSelected;
 impl EventEmitter<MarkerSelected> for MapView {}
 
 const MAX_REQUESTS: usize = 4;
-const MAP_BACKGROUND: u32 = 0x18272c;
+const MAP_BACKGROUND: u32 = PANEL;
+/// The size of a marker for one address, and of one with a number on it.
+const MARKER: f32 = 14.;
+const COUNTED: f32 = 22.;
 const EARTH_CIRCUMFERENCE_M: f64 = 40_075_016.69;
 
 #[derive(Default)]
@@ -76,6 +82,8 @@ pub(super) struct MapView {
     editable: bool,
     placing: bool,
     pin_drag: Option<(String, UiPoint<Pixels>, UiPoint<Pixels>)>,
+    /// Marks the selected place, on a map that has the page to itself.
+    brick: Option<Brick>,
 }
 
 enum TileStatus {
@@ -98,6 +106,12 @@ impl MapView {
             root: cache_root.join("map-tiles/openstreetmap"),
             ..Self::default()
         }
+    }
+
+    /// Lets the white rest on the selected marker.
+    pub fn with_brick(mut self, brick: Brick) -> Self {
+        self.brick = Some(brick);
+        self
     }
 
     /// Canvas owns pointer gestures. Only a selected card may download tiles.
@@ -322,10 +336,10 @@ impl Render for MapView {
                         .ml(px(-radius))
                         .mt(px(-radius))
                         .size(px(radius * 2.))
-                        .rounded_full()
+                        .rounded(px(radius * 0.4))
                         .border(px(radius / 4.))
-                        .border_color(rgb(0xffffff))
-                        .bg(rgb(0xd73743)),
+                        .border_color(rgb(brick::GROUND))
+                        .bg(rgb(TEXT)),
                 )
                 .when(unavailable && !any_ready, |map| {
                     map.child(
@@ -333,13 +347,13 @@ impl Render for MapView {
                             .absolute()
                             .bottom_1()
                             .left_1()
-                            .bg(rgb(NAV))
                             .px_1()
                             .text_xs()
+                            .text_color(rgb(MUTED))
                             .child(if self.cached_only {
                                 "Select to load map"
                             } else {
-                                "Basemap unavailable"
+                                "The map could not be loaded"
                             }),
                     )
                 })
@@ -480,24 +494,32 @@ impl Render for MapView {
             )
             .child(self.render_map_controls(camera, cx))
             .when(unavailable, |map| {
+                let message = if any_ready {
+                    "Some of the map could not be loaded."
+                } else {
+                    "The map could not be loaded."
+                };
                 map.child(
-                    div()
+                    afloat(div())
                         .absolute()
                         .top_3()
-                        .left(px(116.))
+                        .left(px(56.))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .px_3()
-                        .py_2()
-                        .rounded_sm()
-                        .bg(rgb(NAV))
-                        .child(div().text_sm().text_color(rgb(MUTED)).child(if any_ready {
-                            "Some map tiles are unavailable"
-                        } else {
-                            "Basemap unavailable"
-                        }))
+                        .h(px(38.))
+                        .pl(px(13.))
+                        .pr(px(4.))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(words(message).text_color(rgb(QUIET)))
                         .child(
-                            Button::new("map-retry")
-                                .label("Retry")
+                            stone_button("map-retry", cx)
+                                .h(px(30.))
+                                .px(px(11.))
+                                .rounded(px(6.))
+                                .bg(rgb(BUTTON))
+                                .accessibility_label("Try again")
+                                .child(words("Try again"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.tiles
                                         .retain(|_, status| !matches!(status, TileStatus::Failed));
@@ -508,63 +530,62 @@ impl Render for MapView {
             })
             .child(
                 div()
+                    .id("osm-attribution")
                     .absolute()
                     .right_0()
                     .bottom_0()
-                    .bg(rgb(NAV))
+                    .rounded_tl(px(4.))
+                    .bg(rgb(brick::GROUND))
+                    .px(px(9.))
+                    .py(px(3.))
+                    .text_size(px(11.))
+                    .line_height(px(15.))
+                    .text_color(rgb(MUTED))
+                    .cursor_pointer()
+                    .tab_index(0)
+                    .hover(|credit| credit.text_color(rgb(TEXT)))
+                    .focus_visible(|credit| credit.text_color(rgb(TEXT)))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        Button::new("osm-attribution")
-                            .ghost()
-                            .label("© OpenStreetMap contributors")
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                cx.open_url("https://www.openstreetmap.org/copyright")
-                            })),
-                    ),
+                    .child("© OpenStreetMap contributors")
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        cx.open_url("https://www.openstreetmap.org/copyright")
+                    })),
             )
             .into_any_element()
     }
 }
 
 impl MapView {
-    fn render_map_controls(&self, camera: Camera, cx: &mut Context<Self>) -> AnyElement {
-        div()
+    fn render_map_controls(&self, camera: Camera, cx: &mut Context<Self>) -> Div {
+        let steps = [
+            ("Zoom in", "zoom-in", 1.),
+            ("Zoom out", "zoom-out", -1.),
+            ("Fit locations", "zoom-to-fit", 0.),
+        ];
+        let buttons = steps.map(|(label, icon, step)| {
+            panel_button(label, icon, label, cx).on_click(cx.listener(move |this, _, _, cx| {
+                this.camera = (step != 0.).then(|| {
+                    this.camera
+                        .unwrap_or(camera)
+                        .zoom_at(step, Point::default())
+                });
+                cx.notify();
+            }))
+        });
+        afloat(div())
             .absolute()
             .left_3()
             .top_3()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .p_1()
-            .rounded_sm()
-            .bg(rgb(NAV))
+            .p(px(4.))
             .flex()
             .flex_col()
-            .gap_1()
-            .children(
-                [
-                    ("Zoom in", "zoom-in", 1.),
-                    ("Zoom out", "zoom-out", -1.),
-                    ("Fit locations", "zoom-to-fit", 0.),
-                ]
-                .map(|(label, icon, step)| {
-                    Button::new(label)
-                        .ghost()
-                        .size(px(34.))
-                        .accessibility_label(label)
-                        .tooltip(label)
-                        .child(super::icons::icon(icon, 16, TEXT_SECONDARY))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.camera = (step != 0.).then(|| {
-                                this.camera
-                                    .unwrap_or(camera)
-                                    .zoom_at(step, Point::default())
-                            });
-                            cx.notify();
-                        }))
-                }),
-            )
-            .into_any_element()
+            .gap(px(2.))
+            .children(buttons)
     }
 
+    /// A small stone at a place, with how many there are if it isn't just one.
+    /// A place that is only known as a city has a circle around it.
     fn render_map_marker(
         &self,
         location: &Marker,
@@ -575,7 +596,6 @@ impl MapView {
         let count = location.count;
         let selected = self.selected.as_ref() == Some(&location.id);
         let city = location.precision == Precision::City;
-        let color = if count > 1 { 0xa78bfa } else { location.color };
         let radius = if city {
             (7500. * camera.world()
                 / (EARTH_CIRCUMFERENCE_M * location.coordinate.lat.to_radians().cos().max(0.08)))
@@ -585,11 +605,16 @@ impl MapView {
         };
         let id = location.id.clone();
         let drag_id = id.clone();
-        let badge = if city || count > 1 {
-            count.to_string()
-        } else {
-            "•".to_owned()
+        let side = if count > 1 { COUNTED } else { MARKER };
+        let place = Place::Person(SharedString::from(format!("map-{id}")));
+        let brick = self.brick.as_ref().filter(|_| selected);
+        let on_white = brick.is_some_and(|brick| brick.is_on(&place));
+        let ground = match (selected, brick) {
+            (true, None) => TEXT,
+            (true, Some(_)) => ACCENT,
+            (false, _) => BUTTON_HOVER,
         };
+        let ink = if selected { INK } else { TEXT };
         div()
             .absolute()
             .left(px(marker.x as f32))
@@ -603,8 +628,8 @@ impl MapView {
                         .size(px((radius * 2.) as f32))
                         .rounded_full()
                         .border_1()
-                        .border_color(rgb(color))
-                        .bg(rgba((color << 8) | 0x26)),
+                        .border_color(rgba(if selected { 0xffffff80 } else { 0xffffff38 }))
+                        .bg(rgba(0xffffff12)),
                 )
             })
             .child(
@@ -612,23 +637,27 @@ impl MapView {
                     .id(SharedString::from(format!("map-marker-{id}")))
                     .tab_index(0)
                     .cursor_pointer()
-                    .flex()
-                    .text_sm()
-                    .bg(rgb(if selected { ACTIVE } else { PANEL }))
-                    .text_color(rgb(TEXT_SECONDARY))
-                    .hover(|item| item.bg(rgb(HOVER)))
-                    .focus(|item| item.bg(rgb(HOVER)))
-                    .child(badge)
                     .absolute()
-                    .left(px(-12.))
-                    .top(px(-12.))
-                    .size(px(24.))
-                    .p_0()
+                    .left(px(-side / 2.))
+                    .top(px(-side / 2.))
+                    .size(px(side))
+                    .flex()
                     .items_center()
                     .justify_center()
-                    .rounded_full()
-                    .border_2()
-                    .border_color(rgb(if selected { TEXT } else { color }))
+                    .rounded(px(4.))
+                    .bg(rgb(ground))
+                    .shadow(vec![edge()])
+                    .figures()
+                    .text_size(px(12.5))
+                    .line_height(px(17.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(if on_white { INK } else { ink }))
+                    .when(!selected, |mark| mark.hover(|mark| mark.bg(rgb(ACCENT))))
+                    .focus_visible(|mark| mark.shadow(focus_ring()))
+                    .children(brick.map(|brick| brick.stone(Some(place)).base(90.)))
+                    .when(count > 1, |mark| {
+                        mark.child(div().relative().child(count.to_string()))
+                    })
                     .when(self.editable, |mark| {
                         mark.on_mouse_down(
                             MouseButton::Left,

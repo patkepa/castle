@@ -17,8 +17,8 @@ castle_app (GPUI) ──► castle_runtime ──► castle_core
 
 ## Workspace boundaries
 
-- `crates/castle_app` owns navigation, views and platform integration. Mac and
-  iPad use the desktop layout. iPhone uses the phone shell. The macOS WebKit
+- `crates/castle_app` owns navigation, views and platform integration. All
+  app components follow [Brick](DESIGN.md). The macOS WebKit
   adapters provide Canvas previews and embedded video playback.
 - `crates/castle_runtime` serializes edits in a live session. The app reads
   immutable snapshots in memory and rejects updates from retired sessions.
@@ -76,11 +76,11 @@ compiler. A successful transaction commits a live edit. If the following
 checkpoint fails, the app and daemon report that the edit was saved and
 retry only the checkpoint. Replaying a committed command could duplicate
 a task or toggle a checkbox twice. Keep the project and its journal together
-while a [checkpoint is pending](docs/screenshots/pending-checkpoint.png).
+while a checkpoint is pending.
 
-A [source conflict](docs/screenshots/source-conflict.png) means the file
-changed since the editor loaded it. The draft stays open so the user can
-copy their changes before reloading the current revision.
+A source conflict means the file changed since the editor loaded it.
+The draft stays open so the user can copy their changes before reloading
+the current revision.
 
 **Save a copy** requires a successful checkpoint before publishing the copy.
 Media can be streamed through a session-scoped loopback endpoint.

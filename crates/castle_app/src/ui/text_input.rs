@@ -10,8 +10,11 @@ use gpui::{
 };
 use unicode_segmentation::GraphemeCursor;
 
-use super::form_factor::FormFactor;
-use crate::theme::{ACCENT, LINE, MUTED, PANEL, TEXT};
+use super::{
+    brick::{Brick, Place},
+    form_factor::FormFactor,
+};
+use crate::theme::{ACCENT, FIELD, MUTED, PANEL, TEXT, UI_SIZE};
 
 const EDITOR_LINE_HEIGHT: f32 = 22.0;
 const HISTORY_LIMIT: usize = 128;
@@ -73,6 +76,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
 pub(crate) enum TextInputKind {
     Search,
     Palette,
+    ProjectSearch,
     Find,
     TaskSearch,
     PeopleSearch,
@@ -120,6 +124,7 @@ pub(crate) struct TextInput {
     fill_width: bool,
     /// Draws a single-line input as bare text, without a field's frame.
     plain: bool,
+    brick: Option<Brick>,
 }
 
 impl TextInput {
@@ -138,6 +143,7 @@ impl TextInput {
             selection_reversed: false,
             fill_width: false,
             plain: false,
+            brick: None,
             marked_range: None,
             kind,
             line_starts: vec![0],
@@ -154,6 +160,12 @@ impl TextInput {
 
     pub(super) fn set_placeholder(&mut self, text: &'static str) {
         self.placeholder = text.into();
+    }
+
+    /// Let a field on the page take the white when it gains focus.
+    pub(super) fn with_cursor(mut self, brick: Option<Brick>) -> Self {
+        self.brick = brick;
+        self
     }
 
     pub(crate) fn label(mut self, label: impl Into<SharedString>) -> Self {
@@ -261,7 +273,10 @@ impl TextInput {
     }
 
     fn up(&mut self, _: &Up, window: &mut Window, cx: &mut Context<Self>) {
-        if self.kind == TextInputKind::Palette {
+        if matches!(
+            self.kind,
+            TextInputKind::Palette | TextInputKind::ProjectSearch
+        ) {
             window.dispatch_action(Box::new(super::actions::SearchPrevious), cx);
         } else {
             self.move_vertical(-1, false, cx);
@@ -269,7 +284,10 @@ impl TextInput {
     }
 
     fn down(&mut self, _: &Down, window: &mut Window, cx: &mut Context<Self>) {
-        if self.kind == TextInputKind::Palette {
+        if matches!(
+            self.kind,
+            TextInputKind::Palette | TextInputKind::ProjectSearch
+        ) {
             window.dispatch_action(Box::new(super::actions::SearchNext), cx);
         } else {
             self.move_vertical(1, false, cx);
@@ -332,7 +350,10 @@ impl TextInput {
     fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {
         if self.kind == TextInputKind::Editor {
             self.replace_text_in_range(None, "\n", window, cx);
-        } else if self.kind == TextInputKind::Palette {
+        } else if matches!(
+            self.kind,
+            TextInputKind::Palette | TextInputKind::ProjectSearch
+        ) {
             window.dispatch_action(Box::new(super::actions::OpenSearchResult), cx);
         } else if self.kind == TextInputKind::PeopleSearch {
             window.dispatch_action(Box::new(super::actions::OpenSelected), cx);
@@ -850,6 +871,7 @@ impl gpui::Render for TextInput {
         let base = div()
             .id(match self.kind {
                 TextInputKind::Search => "library-search-input",
+                TextInputKind::ProjectSearch => "project-search-input",
                 TextInputKind::Palette => "search-palette-input",
                 TextInputKind::Find => "editor-find-input",
                 TextInputKind::TaskSearch => "task-search-input",
@@ -862,6 +884,7 @@ impl gpui::Render for TextInput {
                 let role = match self.kind {
                     TextInputKind::Editor => gpui::Role::MultilineTextInput,
                     TextInputKind::Search
+                    | TextInputKind::ProjectSearch
                     | TextInputKind::TaskSearch
                     | TextInputKind::PeopleSearch
                     | TextInputKind::Find => gpui::Role::SearchInput,
@@ -907,18 +930,27 @@ impl gpui::Render for TextInput {
         match self.kind {
             TextInputKind::Search
             | TextInputKind::Palette
+            | TextInputKind::ProjectSearch
             | TextInputKind::Find
             | TextInputKind::PeopleSearch
             | TextInputKind::TaskSearch
             | TextInputKind::SheetCell
             | TextInputKind::FormField(_) => {
+                // These lie on a stone that already shows where the field is.
+                let on_stone =
+                    matches!(self.kind, TextInputKind::Search | TextInputKind::TaskSearch);
                 base.flex()
                     .items_center()
-                    .h(px(if self.kind == TextInputKind::Palette {
-                        40.0
-                    } else {
-                        28.0
-                    }))
+                    .h(px(
+                        if matches!(
+                            self.kind,
+                            TextInputKind::Palette | TextInputKind::ProjectSearch
+                        ) {
+                            40.0
+                        } else {
+                            28.0
+                        },
+                    ))
                     .when(
                         self.fill_width
                             || matches!(
@@ -940,7 +972,8 @@ impl gpui::Render for TextInput {
                         |element| {
                             element.w(px(match self.kind {
                                 TextInputKind::Find => 260.0,
-                                _ => 220.0,
+                                TextInputKind::Search | TextInputKind::TaskSearch => 168.0,
+                                _ => 221.0,
                             }))
                         },
                     )
@@ -957,10 +990,14 @@ impl gpui::Render for TextInput {
                                 ),
                                 |field| field.rounded(px(6.)),
                             )
-                            .border_1()
-                            .border_color(rgb(if focused { ACCENT } else { LINE }))
-                            .bg(rgb(PANEL))
-                            .text_xs()
+                            .when(!on_stone, |field| {
+                                field
+                                    .rounded(px(5.))
+                                    .border_1()
+                                    .border_color(if focused { rgb(ACCENT) } else { rgb(FIELD) })
+                                    .bg(rgb(FIELD))
+                            })
+                            .text_size(px(UI_SIZE))
                     })
                     .when(self.plain, |element| element.h_auto().w_full())
                     .text_color(rgb(if self.content.is_empty() { MUTED } else { TEXT }))
@@ -984,8 +1021,9 @@ impl gpui::Render for TextInput {
                 let line_count = self.line_starts.len();
                 let input = cx.entity();
                 base.size_full()
+                    .rounded(px(5.))
                     .border_1()
-                    .border_color(rgb(if focused { ACCENT } else { LINE }))
+                    .border_color(rgb(if focused { ACCENT } else { PANEL }))
                     .bg(rgb(PANEL))
                     .font_family(crate::theme::CODE_FONT)
                     .text_sm()
@@ -1162,11 +1200,29 @@ impl Element for TextLineElement {
                             bounds.left() + shaped.x_for_index(local_cursor),
                             bounds.top(),
                         ),
-                        size(px(1.5), bounds.size.height),
+                        size(
+                            px(
+                                if input.brick.is_some() && local_cursor == shaped.text.len() {
+                                    9.
+                                } else {
+                                    1.5
+                                },
+                            ),
+                            bounds.size.height,
+                        ),
                     ),
                     rgb(ACCENT),
                 )
             });
+        if let (Some(brick), Some(caret)) = (&input.brick, &cursor)
+            && input.focus_handle.is_focused(window)
+        {
+            brick.offer(
+                Place::Caret(self.input.entity_id().as_u64()),
+                caret.bounds,
+                window,
+            );
+        }
         let selection = intersect_range(&input.selected_range, &byte_range).map(|selected| {
             fill(
                 Bounds::from_corners(
@@ -1179,7 +1235,7 @@ impl Element for TextLineElement {
                         bounds.bottom(),
                     ),
                 ),
-                rgba(0x3d7dba55),
+                rgba((ACCENT << 8) | 0x55),
             )
         });
         let matches = input
@@ -1198,7 +1254,7 @@ impl Element for TextLineElement {
                             bounds.bottom(),
                         ),
                     ),
-                    rgba(0xd29b3855),
+                    rgba((TEXT << 8) | 0x44),
                 )
             })
             .collect();
@@ -1223,6 +1279,7 @@ impl Element for TextLineElement {
     ) {
         let input = self.input.read(cx);
         let focus_handle = input.focus_handle.clone();
+        let brick = input.brick.clone();
         let is_cursor_line = input.line_for_offset(input.cursor_offset()) == self.line;
         if is_cursor_line {
             window.handle_input(
@@ -1250,7 +1307,16 @@ impl Element for TextLineElement {
         if focus_handle.is_focused(window)
             && let Some(cursor) = prepaint.cursor.take()
         {
-            window.paint_quad(cursor);
+            if let Some(brick) = brick {
+                brick.paint_at(
+                    &Place::Caret(self.input.entity_id().as_u64()),
+                    cursor.bounds,
+                    px(2.),
+                    window,
+                );
+            } else {
+                window.paint_quad(cursor);
+            }
         }
         let byte_range = prepaint.byte_range.clone();
         self.input.update(cx, |input, _| {

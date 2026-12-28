@@ -1,19 +1,28 @@
 use crate::ui::motion::FADE;
 use castle_runtime::{Task, TaskStatus};
 use chrono::NaiveDate;
-use gpui::{Context, Div, FontWeight, Role, SharedString, Stateful, div, prelude::*, px, rgb};
+use gpui::{
+    Context, Div, FontWeight, Role, SharedString, Stateful, div, prelude::*, px, rgb, rgba,
+};
 
 use super::{
     CastleApp, TASK_STATUSES, TaskViewport,
-    browser::{due_color, progress},
-    card_drag::CARD_GAP,
     ordering::TaskFace,
-    presentation::{due_label, task_date},
+    presentation::task_date,
     readable_status,
     relations::{parent_title, waiting_label},
-    status_color, status_icon,
+    stone::{self, task_mark},
 };
-use crate::{theme::*, ui::icons::icon};
+use crate::{
+    theme::*,
+    ui::{
+        brick::{CORNER, FADED_INK, GAP, GROUND, HELD, INK, POINTED, Place, Stone},
+        controls::focus_ring,
+    },
+};
+
+/// How much brighter a card is than the stones around it.
+const CARD: f32 = 6.;
 
 impl CastleApp {
     pub(super) fn render_task_board(
@@ -40,9 +49,8 @@ impl CastleApp {
             .min_w_0()
             .flex_1()
             .flex()
-            .gap_3()
-            .px_4()
-            .py_3()
+            .gap(px(GAP))
+            .bg(rgb(GROUND))
             .track_scroll(&self.tasks.board_horizontal_scroll)
             // A vertical wheel gesture belongs to the column under the
             // pointer. GPUI otherwise maps it to horizontal travel as well.
@@ -140,7 +148,7 @@ impl CastleApp {
                 } else {
                     return div().into_any_element();
                 };
-                div().pb(CARD_GAP).child(card).into_any_element()
+                div().pb(px(GAP)).child(card).into_any_element()
             }),
         );
         let list = div()
@@ -160,19 +168,32 @@ impl CastleApp {
             .flex_col()
             .child(
                 div()
-                    .h(px(36.))
+                    // Each status mark owns its check animation, including empty columns.
+                    .id(SharedString::from(format!(
+                        "task-column-heading-{}",
+                        status.as_str()
+                    )))
+                    .h(px(44.))
                     .flex_none()
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .px_1()
+                    .gap(px(9.))
+                    .px(px(13.))
                     .text_size(px(13.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(icon(status_icon(status), 12, status_color(status)))
+                    .line_height(px(18.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(QUIET))
+                    .child(task_mark(
+                        &Task {
+                            status,
+                            ..Default::default()
+                        },
+                        false,
+                    ))
                     .child(readable_status(status))
                     .child(
                         div()
-                            .text_xs()
+                            .figures()
                             .text_color(rgb(MUTED))
                             .child(count.to_string()),
                     ),
@@ -203,17 +224,21 @@ impl CastleApp {
                     / FADE.as_secs_f32();
                 gpui::ease_out_quint()(t.min(1.))
             });
+        let place = Place::Task(id.clone().into());
+        let on_white = self.brick.is_on(&place);
+        let selected = self.task_selected(&id);
+        let composing = self.tasks.form.as_ref().is_some_and(|form| form.is_entry());
+        let stone = self
+            .brick
+            .stone((selected && !composing).then_some(place))
+            .base(CARD);
         let card = self
-            .task_card_face(task, today)
-            .when(self.tasks_busy(&id), |card| card.border_color(rgb(ACCENT)))
+            .task_card_face(task, today, Some(stone), on_white)
             .id(card_id.clone())
             .debug_selector(move || card_id.to_string())
-            .when(self.task_selected(&id), |card| {
-                card.track_focus(&self.task_list_focus)
-            })
+            .when(selected, |card| card.track_focus(&self.task_list_focus))
             .cursor_pointer()
-            .hover(|card| card.bg(rgb(HOVER)))
-            .focus(|card| card.border_color(rgb(ACCENT_HOVER)))
+            .focus_visible(|card| card.shadow(focus_ring()))
             .tab_index(0)
             .role(Role::Button)
             .aria_label(format!("{}, {}", task.title, readable_status(task.status)))
@@ -240,46 +265,68 @@ impl CastleApp {
         self.task_reorderable(slot, task, TaskFace::Card(index), cx)
     }
 
-    /// What a card looks like, on the board and while it is dragged.
-    pub(super) fn task_card_face(&self, task: &Task, today: NaiveDate) -> Div {
+    /// What a card looks like. It is on a stone of the board, or without one
+    /// while it is dragged.
+    pub(super) fn task_card_face(
+        &self,
+        task: &Task,
+        today: NaiveDate,
+        stone: Option<Stone>,
+        on_white: bool,
+    ) -> Div {
         let all = self
             .library_state
             .snapshot()
             .map_or(&[][..], |library| library.tasks.as_slice());
-        let selected = self.task_selected(&task.id);
+        let quiet = if on_white { FADED_INK } else { MUTED };
+        let title = match (on_white, task.status.is_closed()) {
+            (true, _) => INK,
+            (_, true) => MUTED,
+            _ => TEXT,
+        };
+        let waiting = waiting_label(all, task);
+        let below = waiting
+            .clone()
+            .or_else(|| parent_title(all, task).map(str::to_owned));
         div()
-            .p_3()
-            .border_1()
-            .rounded_md()
-            .border_color(rgb(if selected { ACCENT } else { LINE }))
-            .bg(rgb(if selected { ACTIVE } else { PANEL }))
+            .relative()
+            .pt(px(11.))
+            .px(px(14.))
+            .pb(px(12.))
+            .rounded(CORNER)
+            .text_size(px(UI_SIZE))
+            .line_height(px(19.))
+            .map(|card| match stone {
+                Some(stone) => card.group("task-card").child(stone).child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(CORNER)
+                        .group_hover("task-card", |stone| stone.bg(rgba(POINTED))),
+                ),
+                None => card.bg(rgb(HELD)),
+            })
             .child(
                 div()
-                    .text_sm()
-                    .line_height(px(20.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .when(task.status == TaskStatus::Done, |title| {
-                        title.line_through().text_color(rgb(MUTED))
-                    })
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(title))
+                    .line_clamp(3)
                     .child(task.title.clone()),
             )
-            .when_some(parent_title(all, task), |card, parent| {
+            .when_some(below, |card, below| {
                 card.child(
                     div()
-                        .mt_1()
-                        .truncate()
-                        .text_xs()
-                        .text_color(rgb(MUTED))
-                        .child(parent.to_owned()),
-                )
-            })
-            .when_some(waiting_label(all, task), |card, waiting| {
-                card.child(
-                    div()
-                        .mt_1()
-                        .text_xs()
-                        .text_color(rgb(WAITING))
-                        .child(waiting),
+                        .mt(px(3.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .text_size(px(12.5))
+                        .line_height(px(18.))
+                        .text_color(rgb(quiet))
+                        .when(waiting.is_some(), |line| {
+                            line.child(task_mark(task, on_white))
+                        })
+                        .child(div().min_w_0().truncate().child(below)),
                 )
             })
             .when(
@@ -287,36 +334,13 @@ impl CastleApp {
                 |card| {
                     card.child(
                         div()
-                            .mt_3()
+                            .mt(px(10.))
+                            .h(px(20.))
                             .flex()
-                            .flex_wrap()
                             .items_center()
-                            .gap_2()
-                            .text_xs()
-                            .text_color(rgb(MUTED))
-                            .when(task_date(task).is_some(), |meta| {
-                                let color = due_color(task, today);
-                                meta.child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_1()
-                                        .text_color(rgb(color))
-                                        .child(icon("calendar", 12, color))
-                                        .child(due_label(task, today)),
-                                )
-                            })
-                            .when_some(progress(task), |meta, count| {
-                                meta.child(
-                                    div()
-                                        .ml_auto()
-                                        .flex()
-                                        .items_center()
-                                        .gap_1()
-                                        .child(icon("small-tick", 14, MUTED))
-                                        .child(count),
-                                )
-                            }),
+                            .justify_between()
+                            .child(stone::steps(task, on_white))
+                            .child(stone::due_tag(task, today, on_white)),
                     )
                 },
             )

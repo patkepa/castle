@@ -1,134 +1,214 @@
-//! The arrows between cards: the colours they take from the tasks they
-//! leave, how they are painted, and the marks and labels that sit on them.
+//! The lines between cards: how bright they are, how they are painted, and
+//! the marks and labels that sit in them.
 
-use castle_runtime::CanvasEdge;
+use std::ops::Range;
+
+use castle_runtime::{CanvasEdge, Task};
 use gpui::{
-    ClickEvent, Context, IntoElement, MouseButton, PathBuilder, Pixels, Point, SharedString,
-    Window, div, prelude::*, px, rgb, rgba,
+    ClickEvent, Context, FontWeight, IntoElement, MouseButton, PathBuilder, Pixels, Point,
+    SharedString, TextRun, Window, div, prelude::*, px, rgb, rgba,
 };
 
 use super::{
     CanvasText, CastleApp, OpenCanvas,
-    edge_path::{EdgeCurve, edge_arrow},
-    task_relations::{EdgeRelation, plain_ink},
+    edge_path::EdgePath,
+    edges::canvas_color,
+    task_relations::{EdgeRelation, relation_ink},
     view::CanvasTooltip,
     viewport::zoomed_font_size,
 };
-use crate::{theme::*, ui::icons::icon};
+use crate::{
+    theme::*,
+    ui::{brick, icons::icon},
+};
 
 /// Below this zoom a mark is too small to read or aim at.
 const MARK_ZOOM: f64 = 0.3;
+/// A line that joins the card at hand.
+const NEAR: u32 = 0xa8a8a8;
 
-/// An arrow as it is painted.
+// Board units.
+const WIDTH: f32 = 1.5;
+const HEAD: f32 = 8.;
+/// How high a mark is, and the size of its words.
+const MARK: f32 = 18.;
+const LABEL: f32 = 12.;
+const GLYPH: f32 = 12.;
+/// Space between a mark and its line.
+const AIR: f32 = 6.;
+
+/// A line as it is painted.
 pub(super) struct Arrow {
-    curve: EdgeCurve,
-    /// Its colour where it starts and where it ends.
-    inks: (u32, u32),
-    /// Whether it is selected and still needs its own colour, which says how
-    /// the task it leaves is doing. Light around the line marks it instead.
-    halo: bool,
-    /// Whether it is selected or joins the card under the pointer.
-    raised: bool,
+    path: EdgePath,
+    ink: u32,
     from_arrow: bool,
     to_arrow: bool,
     dash: Option<f32>,
+    /// The part of it that its mark takes, as distances from its start.
+    gap: Option<Range<f32>>,
+}
+
+/// What sits in a line: the sign of its relation, its label, or both.
+pub(super) struct Mark {
+    relation: Option<EdgeRelation>,
+    label: Option<SharedString>,
+    center: Point<Pixels>,
+    width: f32,
+    gap: Range<f32>,
+}
+
+/// How bright the line of `edge` is. It leaves the task `from`, if any.
+pub(super) fn ink(active: &OpenCanvas, edge: &CanvasEdge, from: Option<&Task>) -> u32 {
+    if active.selected_edge.as_deref() == Some(edge.id.as_str()) {
+        return ACCENT_HOVER;
+    }
+    let color = edge
+        .properties
+        .get("color")
+        .and_then(|color| color.as_str());
+    if color.is_some() && EdgeRelation::of(edge).is_none() {
+        return canvas_color(color, NEAR);
+    }
+    let at_hand =
+        |node: &String| active.selected.contains(node) || active.hovered.as_ref() == Some(node);
+    if at_hand(&edge.from_node) || at_hand(&edge.to_node) {
+        NEAR
+    } else {
+        relation_ink(edge, from)
+    }
+}
+
+impl Mark {
+    /// What sits in `path`, the line of `edge`, if anything does.
+    pub(super) fn of(
+        active: &OpenCanvas,
+        edge: &CanvasEdge,
+        path: &EdgePath,
+        window: &Window,
+    ) -> Option<Self> {
+        let zoom = active.viewport.zoom;
+        let relation = EdgeRelation::of(edge).filter(|_| zoom >= MARK_ZOOM);
+        let label = edge
+            .properties
+            .get("label")
+            .and_then(|label| label.as_str());
+        let label = label.filter(|label| !label.is_empty());
+        if relation.is_none() && label.is_none() {
+            return None;
+        }
+        let label = label.map(|label| SharedString::from(label.replace('\n', " ")));
+        let words = label.as_ref().map_or(0., |label| {
+            let mut font = gpui::font(UI_FONT);
+            font.weight = FontWeight::MEDIUM;
+            let run = TextRun {
+                len: label.len(),
+                font,
+                ..Default::default()
+            };
+            let line = window
+                .text_system()
+                .shape_line(label.clone(), px(LABEL), &[run], None);
+            f32::from(line.width).ceil().min(240.)
+        });
+        let sign = if relation.is_some() { GLYPH } else { 0. };
+        let between = if sign > 0. && words > 0. { 5. } else { 0. };
+        let width = (words + sign + between).max(MARK);
+        let scale = zoom as f32;
+        let along = mark_position(&active.document.data.edges, edge) * path.length();
+        let half = if path.sideways_at(along) {
+            width / 2. + AIR
+        } else {
+            MARK / 2. + 2.
+        } * scale;
+        Some(Self {
+            relation,
+            label,
+            center: path.at_distance(along),
+            width: width * scale,
+            gap: along - half..along + half,
+        })
+    }
 }
 
 impl Arrow {
-    /// The arrow for `edge`, with the colours its tasks give it, if any.
-    pub(super) fn new(
-        active: &OpenCanvas,
-        edge: &CanvasEdge,
-        curve: EdgeCurve,
-        inks: Option<(u32, u32)>,
-    ) -> Self {
+    /// The line of `edge` along `path`, with room for its `mark`.
+    pub(super) fn new(edge: &CanvasEdge, path: EdgePath, ink: u32, mark: Option<&Mark>) -> Self {
         let end = |key| edge.properties.get(key).and_then(|value| value.as_str());
-        let selected = active.selected_edge.as_deref() == Some(edge.id.as_str());
-        let near = active
-            .hovered
-            .as_ref()
-            .is_some_and(|node| *node == edge.from_node || *node == edge.to_node);
-        let plain = if selected {
-            ACCENT_HOVER
-        } else {
-            plain_ink(edge)
-        };
         Self {
-            curve,
-            inks: inks.unwrap_or((plain, plain)),
-            halo: selected && inks.is_some(),
-            raised: selected || near,
+            path,
+            ink,
             from_arrow: end("fromEnd") == Some("arrow"),
             to_arrow: end("toEnd") != Some("none"),
             dash: EdgeRelation::of(edge).and_then(EdgeRelation::dash),
+            gap: mark.map(|mark| mark.gap.clone()),
         }
     }
 
     /// The wire being drawn from a card.
-    pub(super) fn wire(curve: EdgeCurve) -> Self {
+    pub(super) fn wire(path: EdgePath) -> Self {
         Self {
-            curve,
-            inks: (ACCENT_HOVER, ACCENT_HOVER),
-            halo: false,
-            raised: true,
+            path,
+            ink: ACCENT_HOVER,
             from_arrow: false,
             to_arrow: true,
             dash: None,
+            gap: None,
         }
     }
 
     pub(super) fn paint(&self, origin: Point<Pixels>, zoom: f32, window: &mut Window) {
-        let start = origin + self.curve.from;
-        let end = origin + self.curve.to;
-        let control_from = origin + self.curve.control_from;
-        let control_to = origin + self.curve.control_to;
-        let whole = |width: f32| {
-            let mut path = PathBuilder::stroke(px(width * zoom));
-            path.move_to(start);
-            path.cubic_bezier_to(end, control_from, control_to);
-            path
+        let ink = rgb(self.ink);
+        let length = self.path.length();
+        // The gap around each card covers the ends of its lines.
+        let joint = brick::GAP * zoom;
+        let head = HEAD * zoom;
+        let reach = |arrow: bool| joint + if arrow { head } else { 0. };
+        let (start, end) = (reach(self.from_arrow), length - reach(self.to_arrow));
+        let pieces = match &self.gap {
+            Some(gap) => vec![start..gap.start.min(end), gap.end.max(start)..end],
+            None => vec![start..end],
         };
-        let mut paint = |path: PathBuilder, ink: gpui::Rgba| {
-            if let Ok(path) = path.build() {
+        // Any thinner, it would break up on the screen.
+        let width = px((WIDTH * zoom).max(1.));
+        for piece in pieces
+            .into_iter()
+            .filter(|piece| piece.end - piece.start > 0.5)
+        {
+            let mut stroke = PathBuilder::stroke(width);
+            if let Some(dash) = self.dash {
+                let dash = px((dash * zoom).max(1.));
+                stroke = stroke.dash_array(&[dash, dash]);
+            }
+            self.path.part(piece).trace(&mut stroke, origin, zoom);
+            if let Ok(path) = stroke.build() {
                 window.paint_path(path, ink);
             }
-        };
-        if self.halo {
-            paint(whole(10.), rgba(self.inks.0 << 8 | 0x40));
         }
-        let width = if self.raised { 2.8 } else { 2. };
-        match self.dash {
-            None => paint(whole(width), rgb(self.inks.0)),
-            Some(dash) => {
-                // Each end of a relation without a direction shows its own
-                // task's status.
-                let halves = if self.inks.0 == self.inks.1 {
-                    vec![(0., 1., self.inks.0)]
-                } else {
-                    vec![(0., 0.5, self.inks.0), (0.5, 1., self.inks.1)]
-                };
-                for (from, to, ink) in halves {
-                    let mut path = PathBuilder::stroke(px(width * zoom));
-                    dashed_curve(&mut path, self.curve, origin, dash * zoom, (from, to));
-                    paint(path, rgb(ink));
-                }
-            }
-        }
-        for (shown, control, tip, ink) in [
-            (self.from_arrow, control_from, start, self.inks.0),
-            (self.to_arrow, control_to, end, self.inks.1),
+        for (shown, tip, from) in [
+            (self.from_arrow, joint, joint + head),
+            (self.to_arrow, length - joint, length - joint - head),
         ] {
-            if shown {
-                let mut head = PathBuilder::fill();
-                edge_arrow(&mut head, control, tip, zoom);
-                paint(head, rgb(ink));
+            if !shown || length < joint + head {
+                continue;
+            }
+            let tip = self.path.at_distance(tip);
+            let back = self.path.at_distance(from);
+            let side = (tip - back) * 0.45;
+            let side = gpui::point(-side.y, side.x);
+            let mut path = PathBuilder::fill();
+            path.move_to(origin + back + side);
+            path.line_to(origin + tip);
+            path.line_to(origin + back - side);
+            path.close();
+            if let Ok(path) = path.build() {
+                window.paint_path(path, ink);
             }
         }
     }
 }
 
-/// How far along its curve the mark of `edge` sits. Two cards can be joined
-/// more than once, so their marks share the curve out between them.
+/// How far along its line the mark of `edge` sits. Two cards can be joined
+/// more than once, so their marks share the line out between them.
 pub(super) fn mark_position(edges: &[CanvasEdge], edge: &CanvasEdge) -> f32 {
     let beside = edges.iter().filter(|other| {
         (other.from_node == edge.from_node && other.to_node == edge.to_node)
@@ -142,7 +222,7 @@ pub(super) fn mark_position(edges: &[CanvasEdge], edge: &CanvasEdge) -> f32 {
         count += 1;
     }
     let along = (index + 1) as f32 / (count.max(1) + 1) as f32;
-    // Arrows in opposite directions measure the same curve from either end.
+    // Arrows in opposite directions measure the same line from either end.
     if edge.from_node <= edge.to_node {
         along
     } else {
@@ -150,137 +230,94 @@ pub(super) fn mark_position(edges: &[CanvasEdge], edge: &CanvasEdge) -> f32 {
     }
 }
 
-/// Traces the part of `curve` within `range` as dashes `dash` long with gaps
-/// as long, for relation arrows that are not blockers.
-fn dashed_curve(
-    path: &mut PathBuilder,
-    curve: EdgeCurve,
-    origin: Point<Pixels>,
-    dash: f32,
-    (from, to): (f32, f32),
-) {
-    const STEPS: usize = 96;
-    let dash = dash.max(1.);
-    let mut previous = curve.at(from);
-    let mut travelled = 0.;
-    let mut drawing = true;
-    path.move_to(origin + previous);
-    for step in 1..=STEPS {
-        let next = curve.at(from + (to - from) * step as f32 / STEPS as f32);
-        let delta = next - previous;
-        travelled += f32::from(delta.x).hypot(f32::from(delta.y));
-        if drawing {
-            path.line_to(origin + next);
-        }
-        if travelled >= dash {
-            travelled = 0.;
-            drawing = !drawing;
-            if drawing {
-                path.move_to(origin + next);
-            }
-        }
-        previous = next;
-    }
-}
-
 impl CastleApp {
-    /// What sits on an arrow: the mark of its relation and its label. A click
-    /// selects the arrow, and offers what it means when it joins two tasks.
+    /// The mark of a line. A click selects the line, and offers what it means
+    /// when it joins two tasks.
     pub(super) fn render_arrow_mark(
         &self,
         active: &OpenCanvas,
         edge: &CanvasEdge,
-        curve: EdgeCurve,
-        ink: Option<u32>,
+        mark: Mark,
+        ink: u32,
         cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
-        const HEIGHT: f32 = 20.;
+    ) -> impl IntoElement + use<> {
         let zoom = active.viewport.zoom;
-        let relation = EdgeRelation::of(edge).filter(|_| zoom >= MARK_ZOOM);
-        let label = edge
-            .properties
-            .get("label")
-            .and_then(|value| value.as_str())
-            .filter(|label| !label.is_empty());
-        if relation.is_none() && label.is_none() {
-            return None;
-        }
+        let scale = zoom as f32;
         let id = edge.id.clone();
         let selector = format!("canvas-edge-{id}");
         let selected = active.selected_edge.as_deref() == Some(&id);
         let placing = active.tool.is_some();
-        let ink = ink.unwrap_or(MUTED);
-        let scale = zoom as f32;
-        let text = label.map_or(0., |label| label.chars().count() as f32 * 6. + 16.);
-        let glyph = if relation.is_some() { HEIGHT } else { 0. };
-        let width = (text + glyph).clamp(HEIGHT, 250.) * scale;
-        let center = curve.at(mark_position(&active.document.data.edges, edge));
-        let described = relation
+        let words = if selected {
+            TEXT
+        } else if ink == NEAR {
+            0xcfcfcf
+        } else {
+            0x7a7a7a
+        };
+        let described = mark
+            .relation
             .zip(self.edge_titles(active, edge))
             .map(|(relation, (from, to))| SharedString::from(relation.describe(&from, &to)));
         let spoken = described
             .clone()
-            .or_else(|| label.map(|label| label.to_owned().into()))
+            .or_else(|| mark.label.clone())
             .unwrap_or_default();
-        Some(
-            div()
-                .id(SharedString::from(selector.clone()))
-                .debug_selector(move || selector)
-                .role(gpui::Role::Button)
-                .aria_label(spoken)
-                .absolute()
-                .left(center.x - px(width / 2.))
-                .top(center.y - px(HEIGHT * scale / 2.))
-                .w(px(width))
-                .h(px(HEIGHT * scale))
-                .flex()
-                .items_center()
-                .justify_center()
-                .overflow_hidden()
-                .text_size(zoomed_font_size(10., zoom))
-                .line_height(px(14. * scale))
-                .text_color(rgb(if selected { TEXT } else { TEXT_SECONDARY }))
-                .bg(rgb(0x101010))
-                .border(px(1.2 * scale))
-                .rounded(px(HEIGHT * scale / 2.))
-                .border_color(match (relation, selected) {
-                    (Some(_), _) => rgb(ink),
-                    (None, true) => rgb(ACCENT),
-                    (None, false) => rgb(LINE),
-                })
-                .when(selected, |mark| mark.bg(rgb(0x232323)))
-                .when_some(relation, |mark, relation| {
-                    mark.child(icon(relation.glyph(), 12, ink).size(px(11. * scale)))
-                })
-                .when_some(label, |mark, label| {
-                    mark.child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .when(relation.is_some(), |text| text.ml(px(5. * scale)))
-                            .child(CanvasText::new(label.to_owned(), zoom)),
-                    )
-                })
-                .when_some(described, |mark, described| {
-                    mark.tooltip(move |_, cx| cx.new(|_| CanvasTooltip(described.clone())).into())
-                })
-                .when(placing, |mark| mark.cursor_crosshair())
-                .when(!placing, |mark| {
-                    mark.cursor_pointer()
-                        .hover(|mark| mark.bg(rgb(0x2b2b2b)))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                            cx.stop_propagation();
-                            this.press_canvas_edge(
-                                &id,
-                                event.position(),
-                                event.click_count(),
-                                window,
-                                cx,
-                            );
-                        }))
-                }),
-        )
+        let height = px(MARK * scale);
+        // Easier to hit than the words alone.
+        let width = px(mark.width + 2. * AIR * scale);
+        div()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector)
+            .role(gpui::Role::Button)
+            .aria_label(spoken)
+            .absolute()
+            .left(mark.center.x - width / 2.)
+            .top(mark.center.y - height / 2.)
+            .w(width)
+            .h(height)
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(5. * scale))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .rounded(px(4. * scale))
+            .text_size(zoomed_font_size(LABEL.into(), zoom))
+            .line_height(height)
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(words))
+            .when(selected, |mark| mark.bg(rgb(ACTIVE)))
+            .when_some(mark.relation, |row, relation| {
+                let glyph = icon(relation.glyph(), 12, ink.max(0x6a6a6a));
+                row.child(glyph.size(px(GLYPH * scale)))
+            })
+            .when_some(mark.label, |row, label| {
+                row.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(CanvasText::new(label, zoom)),
+                )
+            })
+            .when_some(described, |mark, described| {
+                mark.tooltip(move |_, cx| cx.new(|_| CanvasTooltip(described.clone())).into())
+            })
+            .when(placing, |mark| mark.cursor_crosshair())
+            .when(!placing, |mark| {
+                mark.cursor_pointer()
+                    .hover(|mark| mark.bg(rgba(0xffffff1a)))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.press_canvas_edge(
+                            &id,
+                            event.position(),
+                            event.click_count(),
+                            window,
+                            cx,
+                        );
+                    }))
+            })
     }
 }
 

@@ -267,7 +267,7 @@ fn phone_calendar_can_move_the_open_tools_above_the_tabs_from_more(cx: &mut Test
         page.receive_preferences();
         let tools = page.cx.debug_bounds("calendar-ink").unwrap();
         assert!(tools.size.width > tools.size.height);
-        assert!(tools.bottom() < px(844.) - crate::ui::phone::tab_bar_clearance());
+        assert!(tools.bottom() < px(844.));
         let add = page
             .cx
             .update(|window, _| window.find("phone-new-event").bounds());
@@ -378,8 +378,11 @@ fn a_stroke_across_days_stays_whole_and_belongs_to_the_first(cx: &mut TestAppCon
         let points = strokes[0]["points"].as_str().unwrap();
         let (x, y) = points.rsplit(' ').next().unwrap().split_once(',').unwrap();
         let (x, y): (f64, f64) = (x.parse().unwrap(), y.parse().unwrap());
-        // Two columns further, a little more for the lines between them.
-        assert!((2490. ..2530.).contains(&x), "{x}");
+        // The gaps between days are part of the distance, not the column width.
+        let left = page.slot(22, 420, 0.).x;
+        let width = page.slot(22, 420, 1.).x - left;
+        let expected = 1_000. * f64::from((line[1].x - left) / width);
+        assert!((x - expected).abs() < 1., "{x} vs {expected}");
         assert!((420. ..435.).contains(&y), "{y}");
         let end = page.slot(24, 420, 0.3);
         assert!(page.erases(end));

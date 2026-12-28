@@ -3,7 +3,7 @@
 
 use std::{collections::HashMap, ops::Range};
 
-use castle_runtime::{ATOM, Atom, EditorState, Position, Selection};
+use castle_runtime::{ATOM, Atom, BlockId, EditorState, Position, Selection};
 use gpui::{
     Context, Div, Entity, Focusable, Hsla, Subscription, Window, div, prelude::*, rgb, rgba,
 };
@@ -14,7 +14,10 @@ use gpui_kit::component::{
 };
 use regex::RegexBuilder;
 
-use super::{FormFactor, Host, NoteEditor, blocks::leaf_key};
+use super::{
+    FormFactor, Host, NoteEditor,
+    blocks::{Cell, leaf_key},
+};
 use crate::{
     theme::*,
     ui::{actions::Cancel, icons::icon},
@@ -35,6 +38,13 @@ impl Find {
         self.matches
             .get(self.current)
             .is_some_and(|(_, hit)| *hit == selection)
+    }
+
+    /// Where the current match is in this block. Its letters are black.
+    pub(super) fn current_in(&self, block: BlockId) -> Option<(Cell, Range<usize>)> {
+        let (_, hit) = self.matches.get(self.current)?;
+        let at = hit.anchor;
+        (at.block == block).then_some((at.cell, at.offset..hit.head.offset))
     }
 
     pub(super) fn open(&self) -> bool {
@@ -144,9 +154,11 @@ impl Find {
         }
     }
 
+    /// `current` is the color behind the match that is selected.
     pub(super) fn highlight(
         &self,
         visible: Range<usize>,
+        current: Hsla,
         ranges: &mut HashMap<u64, Vec<(Range<usize>, Hsla)>>,
     ) {
         let start = self
@@ -161,14 +173,14 @@ impl Find {
         {
             let at = hit.anchor;
             let color = if index == self.current {
-                0xe6a13d99
+                current
             } else {
-                0xe6a13d44
+                rgba(0xffffff30).into()
             };
             ranges
                 .entry(leaf_key(at.block, at.cell))
                 .or_default()
-                .push((at.offset..hit.head.offset, rgba(color).into()));
+                .push((at.offset..hit.head.offset, color));
         }
     }
 }

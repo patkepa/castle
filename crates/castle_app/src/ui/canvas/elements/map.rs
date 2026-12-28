@@ -51,7 +51,7 @@ impl Widget for Map {
             .min_h_0()
             .flex()
             .flex_col()
-            .bg(rgb(0x18272c))
+            .bg(rgb(0x161616))
             .child(
                 div()
                     .relative()
@@ -75,10 +75,10 @@ impl Widget for Map {
                             .bg(gpui::rgba(0xffffff0a))
                     }))
                     .when(points.is_empty(), |pane| {
-                        pane.flex().justify_center().items_center().child(icon(
+                        pane.flex().justify_center().items_center().child(glyph(
                             "map-marker",
-                            24,
-                            TEXT_SECONDARY,
+                            24.,
+                            MUTED,
                         ))
                     })
                     .children(points.into_iter().map(|(x, y)| {
@@ -88,11 +88,9 @@ impl Widget for Map {
                             .top(gpui::relative(y))
                             .ml(-dot / 2.)
                             .mt(-dot / 2.)
-                            .rounded_full()
+                            .rounded(dot * 0.25)
                             .size(dot)
-                            .bg(rgb(ACCENT_HOVER))
-                            .border_1()
-                            .border_color(rgb(TEXT))
+                            .bg(rgb(TEXT))
                     })),
             )
             .child(
@@ -101,7 +99,7 @@ impl Widget for Map {
                     .px_3()
                     .py_2()
                     .text_size(px(12. * zoom))
-                    .text_color(rgb(TEXT_SECONDARY))
+                    .text_color(rgb(QUIET))
                     .truncate()
                     .child(label),
             )
@@ -199,22 +197,27 @@ impl Instance for MapInstance {
                             .flex()
                             .justify_end()
                             .child(
-                                div().bg(rgb(NAV)).max_w_full().overflow_hidden().child(
-                                    action(
-                                        "edit-selected-pin",
-                                        pin["label"]
-                                            .as_str()
-                                            .unwrap()
-                                            .chars()
-                                            .take(30)
-                                            .collect::<String>(),
-                                    )
-                                    .on_click(cx.listener(
-                                        move |this, _, window, cx| {
-                                            edit_form(this, Some(&pin), window, cx)
-                                        },
-                                    )),
-                                ),
+                                div()
+                                    .rounded(px(6.))
+                                    .bg(rgb(RAISED))
+                                    .max_w_full()
+                                    .overflow_hidden()
+                                    .child(
+                                        action(
+                                            "edit-selected-pin",
+                                            pin["label"]
+                                                .as_str()
+                                                .unwrap()
+                                                .chars()
+                                                .take(30)
+                                                .collect::<String>(),
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                edit_form(this, Some(&pin), window, cx)
+                                            }),
+                                        ),
+                                    ),
                             ),
                     )
                 })
@@ -233,7 +236,7 @@ impl Instance for MapInstance {
                     .justify_between()
                     .px_1()
                     .py_1()
-                    .bg(rgb(NAV))
+                    .bg(rgb(RAISED))
                     .child(
                         action("map-place", if placing { "Cancel pin" } else { "Drop pin" })
                             .on_click(cx.listener({
@@ -278,7 +281,7 @@ impl MapInstance {
                     div()
                         .px_2()
                         .py_1()
-                        .text_xs()
+                        .text_size(px(12.5))
                         .text_color(rgb(MUTED))
                         .child("Exact coordinates are saved in this canvas."),
                 )
@@ -286,7 +289,7 @@ impl MapInstance {
                     list.child(
                         div()
                             .p_3()
-                            .text_sm()
+                            .text_size(px(UI_SIZE))
                             .text_color(rgb(MUTED))
                             .child("Drop a pin or enter coordinates."),
                     )
@@ -303,20 +306,23 @@ impl MapInstance {
                         .flex()
                         .items_center()
                         .px_2()
-                        .py_1()
-                        .border_b_1()
-                        .border_color(rgb(LINE))
+                        .py(px(6.))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_sm()
+                                .text_size(px(UI_SIZE))
                                 .overflow_hidden()
                                 .child(div().truncate().child(title.clone()))
                                 .child(
-                                    div().text_xs().text_color(rgb(MUTED)).truncate().child(
-                                        format!("{}, {}", pin["latitude"], pin["longitude"]),
-                                    ),
+                                    div()
+                                        .text_size(px(12.5))
+                                        .text_color(rgb(MUTED))
+                                        .truncate()
+                                        .child(format!(
+                                            "{}, {}",
+                                            pin["latitude"], pin["longitude"]
+                                        )),
                                 ),
                         )
                         .child(

@@ -86,7 +86,7 @@ fn holding_either_toolbar_swaps_its_edge_without_editing_the_board(cx: &mut Test
     let tools = cx.debug_bounds("canvas-tools").unwrap();
     let ink = cx.debug_bounds("canvas-drawing-tools").unwrap();
 
-    hold(cx, "canvas-tool-document");
+    hold(cx, "canvas-tool-text");
     touch(cx, TouchPhase::Moved, ink.center());
     frame(cx);
     let moved_tools = cx.debug_bounds("canvas-tools").unwrap();

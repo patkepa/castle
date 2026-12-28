@@ -126,10 +126,6 @@ impl CastleApp {
             .debug_selector(move || format!("{name}-area"))
             .absolute()
             .inset_0()
-            .bottom(self.scroll_clearance())
-            .when(matches!(page, Page::Calendar), |area| {
-                self.clear_phone_orb(area)
-            })
             .flex()
             .items_center()
             .gap(px(8.))

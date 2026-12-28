@@ -177,7 +177,7 @@ impl CastleApp {
             "Save draft as context"
         };
         let target = path.clone();
-        let mut actions = row().flex_wrap().child(
+        let mut actions = row().flex_wrap().ml(px(-8.)).child(
             button("code-memorize", label)
                 .disabled(t.draft.read(cx).value().trim().is_empty())
                 .on_click(cx.listener(move |app, _, _, cx| {
@@ -192,9 +192,10 @@ impl CastleApp {
                     .id("code-context-preview")
                     .max_h(px(100.))
                     .overflow_y_scroll()
-                    .rounded_md()
-                    .p_2()
-                    .bg(gpui::rgb(crate::theme::PANEL))
+                    .rounded(px(5.))
+                    .px(px(14.))
+                    .py(px(10.))
+                    .bg(gpui::rgb(crate::theme::FIELD))
                     .child(caption(saved.clone())),
             );
             actions = actions

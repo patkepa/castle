@@ -8,11 +8,15 @@ use std::{collections::HashMap, rc::Rc};
 
 use super::{
     CastleApp,
-    structured::{BoardRows, Cell, MarkdownLayout, RowKind},
+    structured::{
+        BoardRows, CARD_LINE, CARD_SIDES, CARD_TEXT, CARD_TOP, Cell, MarkdownLayout, RowKind,
+        card_heading,
+    },
 };
 use crate::{
     theme::*,
     ui::{
+        brick::Inks,
         markdown::{self, Block, Inline, TableAlignment},
         media::markdown_image::local_markdown_image,
         notes::{
@@ -55,19 +59,29 @@ impl MarkdownCache {
     }
 }
 
+pub(super) struct CardLayout {
+    pub inner_width: f64,
+    pub ink: Option<super::drawing::NoteLayout>,
+    pub inks: Inks,
+}
+
 impl CastleApp {
     pub(super) fn render_canvas_markdown(
         &self,
         blocks: Rc<[Block]>,
         source_id: &str,
         library: &AppSnapshot,
-        (card_inner_width, ink): (f64, Option<super::drawing::NoteLayout>),
+        CardLayout {
+            inner_width,
+            ink,
+            inks,
+        }: CardLayout,
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let zoom = self.canvas.zoom();
-        let scale = |size| px((size * zoom) as f32);
-        let width = px((card_inner_width - 32.).max(0.) as f32);
+        let scale = |size: f32| px(size * zoom as f32);
+        let width = px((inner_width as f32 - 2. * CARD_SIDES).max(0.));
         let content_width = width * zoom as f32;
         let footnotes =
             matches!(blocks.last(), Some(Block::Footnotes(_))).then(FootnoteNavigation::default);
@@ -78,18 +92,19 @@ impl CastleApp {
             .min_w_0()
             .flex_1()
             .overflow_y_scroll()
-            .px(scale(16.))
-            .pt(scale(if source_id.is_empty() { 14. } else { 8. }))
-            .pb(scale(14.))
+            .px(scale(CARD_SIDES))
+            .pt(scale(if source_id.is_empty() { CARD_TOP } else { 5. }))
+            .pb(scale(CARD_TOP))
             .flex()
             .flex_col()
             .gap(scale(6.))
-            .text_size(super::viewport::zoomed_font_size(12., zoom))
+            .text_color(rgb(inks.body))
+            .text_size(scale(CARD_TEXT))
             // GPUI snaps each editor line to a device pixel before measuring a paragraph.
             .line_height(if source_id.is_empty() {
-                window.pixel_snap(scale(18.))
+                window.pixel_snap(scale(CARD_LINE))
             } else {
-                scale(18.)
+                scale(CARD_LINE)
             });
         // Long notes can extend many screens below a card. Keep footnote
         // navigation on the scroll container that owns its anchor locations.
@@ -118,6 +133,7 @@ impl CastleApp {
                             zoom,
                             width,
                             measuring: false,
+                            inks,
                             text: window.text_system(),
                             heights: heights.block(index),
                         },
@@ -148,6 +164,7 @@ impl CastleApp {
             zoom,
             width,
             measuring: false,
+            inks,
             text: window.text_system(),
             heights: None,
         };
@@ -181,6 +198,7 @@ impl CastleApp {
                     .collect();
                 content.child(BoardRows {
                     kind: RowKind::Note,
+                    inks,
                     zoom,
                     rows,
                 })
@@ -245,30 +263,28 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> Div {
         let zoom = layout.zoom;
+        let inks = layout.inks;
         let scale = |size| px((size * zoom) as f32);
         match block {
             Block::Heading { level, parts, .. } => div()
+                .font_family(HEAD_FONT)
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_size(super::viewport::zoomed_font_size(
-                    match level {
-                        1 => 17.,
-                        2 => 15.,
-                        _ => 13.,
-                    },
-                    zoom,
-                ))
-                .text_color(rgb(TEXT))
-                .child(
-                    self.canvas_inline_row(parts.clone(), source_id, footnotes, zoom, cx)
-                        .text_color(rgb(TEXT)),
-                ),
+                .text_size(px(card_heading(*level) * zoom as f32))
+                .text_color(rgb(inks.title))
+                .child(self.canvas_inline_row(
+                    parts.clone(),
+                    source_id,
+                    footnotes,
+                    (zoom, inks),
+                    cx,
+                )),
             Block::Paragraph(parts) => {
-                self.canvas_inline_row(parts.clone(), source_id, footnotes, zoom, cx)
+                self.canvas_inline_row(parts.clone(), source_id, footnotes, (zoom, inks), cx)
             }
             Block::Quote(blocks) => div()
                 .pl(scale(7.))
                 .border_l(scale(2.))
-                .border_color(rgb(ACCENT))
+                .border_color(rgb(inks.faint))
                 .children(self.canvas_markdown_children(
                     blocks,
                     source_id,
@@ -283,10 +299,14 @@ impl CastleApp {
                     .enumerate()
                     .map(|(index, item)| {
                         let marker = markdown::list_marker_label(*start, index, item.checked);
-                        let run = gpui::TextStyle::default().to_run(marker.len());
+                        let run = gpui::TextStyle {
+                            font_family: UI_FONT.into(),
+                            ..Default::default()
+                        }
+                        .to_run(marker.len());
                         let marker_width = layout
                             .text
-                            .shape_line(marker.clone().into(), px(12.), &[run], None)
+                            .shape_line(marker.clone().into(), px(CARD_TEXT), &[run], None)
                             .width
                             .ceil();
                         let body_left = px(13.) + marker_width;
@@ -330,14 +350,18 @@ impl CastleApp {
                     .collect();
                 div().child(BoardRows {
                     kind: RowKind::List,
+                    inks: layout.inks,
                     zoom,
                     rows,
                 })
             }
             Block::Code { code, .. } => div()
-                .p(scale(6.))
-                .bg(rgb(NAV))
+                .px(scale(8.))
+                .py(scale(6.))
+                .rounded(scale(4.))
+                .bg(gpui::rgba(inks.ground))
                 .font_family(CODE_FONT)
+                .text_size(scale(12.))
                 .child(super::CanvasText::new(code.clone(), zoom)),
             Block::Table {
                 alignments,
@@ -368,7 +392,7 @@ impl CastleApp {
                                                     parts.clone(),
                                                     source_id,
                                                     footnotes,
-                                                    cell.zoom,
+                                                    (cell.zoom, inks),
                                                     cx,
                                                 ),
                                             ))
@@ -388,6 +412,7 @@ impl CastleApp {
                     .collect();
                 div().child(BoardRows {
                     kind: RowKind::Table,
+                    inks: layout.inks,
                     zoom,
                     rows,
                 })
@@ -406,7 +431,7 @@ impl CastleApp {
                         .on_mouse_down(gpui::MouseButton::Left, cx.listener(Self::pan_canvas_image))
                         .child(local_markdown_image(path, Some(scale(300.)), None))
                 } else {
-                    div().text_color(rgb(MUTED)).child(if alt.is_empty() {
+                    div().text_color(rgb(inks.faint)).child(if alt.is_empty() {
                         source.clone()
                     } else {
                         alt.clone()
@@ -423,7 +448,7 @@ impl CastleApp {
                     .collect()
                 })
             }
-            Block::Rule => div().border_t(scale(1.)).border_color(rgb(LINE)),
+            Block::Rule => div().border_t(scale(1.)).border_color(rgb(inks.line)),
         }
     }
 }

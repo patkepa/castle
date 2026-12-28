@@ -12,7 +12,10 @@ use gpui_kit::component::{
 };
 
 use super::{FormFactor, NoteEditor, Step};
-use crate::{theme::*, ui::icons::icon};
+use crate::{
+    theme::*,
+    ui::{icons::icon, panel::afloat},
+};
 
 #[derive(Clone, Copy)]
 enum Kind {
@@ -756,16 +759,12 @@ pub(super) fn floating(
 }
 
 pub(super) fn panel() -> Div {
-    div()
+    afloat(div())
         .occlude()
         .cursor_default()
-        .bg(rgb(RAISED))
         .text_color(rgb(TEXT_SECONDARY))
-        .text_sm()
-        .rounded_lg()
-        .border_1()
-        .border_color(rgb(LINE))
-        .shadow_md()
+        .text_size(px(UI_SIZE))
+        .line_height(px(UI_LINE))
         .on_mouse_down(MouseButton::Left, |_, window, cx| {
             window.prevent_default();
             cx.stop_propagation();

@@ -67,7 +67,6 @@ pub(in crate::ui) struct Metrics {
     pub library_page: Rems,
     /// Space below a library page. Lists scroll through it.
     pub library_page_bottom: Rems,
-    pub library_heading: Pixels,
     /// Inset of the playlist controls within a library page.
     pub library_inset_x: Rems,
     pub library_inset_top: Rems,
@@ -91,19 +90,22 @@ pub(in crate::ui) struct Metrics {
     pub task_relation_row: Pixels,
     pub canvas_action: Pixels,
     pub sidebar_row: Pixels,
+    /// A row of a menu that opens above the page.
+    pub menu_row: Pixels,
+    /// Height of the stones in a row above a page.
+    pub course: Pixels,
 }
 
 const DESKTOP_METRICS: Metrics = Metrics {
     library_page: rems(2.),
     library_page_bottom: rems(4.),
-    library_heading: px(26.),
     library_inset_x: rems(0.),
     library_inset_top: rems(0.),
     framed_lists: true,
-    reader_inset_x: rems(2.5),
-    reader_inset_y: rems(2.),
-    note_title_size: px(40.),
-    note_title_line_height: px(46.),
+    reader_inset_x: rems(2.75),
+    reader_inset_y: rems(3.625),
+    note_title_size: px(34.),
+    note_title_line_height: px(41.),
     note_touch_target: px(44.),
     editor_bar_inset_x: rems(2.),
     editor_bar_top: rems(1.5),
@@ -113,26 +115,29 @@ const DESKTOP_METRICS: Metrics = Metrics {
     task_relation_row: px(28.),
     canvas_action: px(32.),
     sidebar_row: px(30.),
+    menu_row: px(34.),
+    course: px(42.),
 };
 
 const TABLET_METRICS: Metrics = Metrics {
     sidebar_row: px(44.),
+    menu_row: px(44.),
     task_relation_row: px(44.),
-    canvas_action: px(36.),
+    canvas_action: px(44.),
+    course: px(44.),
     ..DESKTOP_METRICS
 };
 
 const PHONE_METRICS: Metrics = Metrics {
     library_page: rems(0.),
     library_page_bottom: rems(0.),
-    library_heading: px(22.),
     library_inset_x: rems(1.),
     library_inset_top: rems(0.5),
     framed_lists: false,
     reader_inset_x: rems(1.),
     reader_inset_y: rems(1.25),
-    note_title_size: px(30.),
-    note_title_line_height: px(35.),
+    note_title_size: px(26.),
+    note_title_line_height: px(32.),
     note_touch_target: px(44.),
     editor_bar_inset_x: rems(0.75),
     editor_bar_top: rems(0.5),
@@ -140,8 +145,10 @@ const PHONE_METRICS: Metrics = Metrics {
     editor_bottom: rems(0.5),
     controls_fill_width: true,
     task_relation_row: px(44.),
-    canvas_action: px(36.),
+    canvas_action: px(44.),
     sidebar_row: px(44.),
+    menu_row: px(44.),
+    course: px(44.),
 };
 
 /// Behaviour that differs between layouts.
@@ -161,7 +168,7 @@ pub(in crate::ui) struct Policy {
     /// The library always shows a list, whatever the saved view mode.
     pub fixed_list_view: bool,
     /// Library pages offer the Add menu. The phone offers
-    /// a floating orb instead.
+    /// a dedicated action row instead.
     pub library_creation_buttons: bool,
     /// Focusing a text field raises the on-screen keyboard.
     pub requests_virtual_keyboard: bool,
@@ -224,16 +231,6 @@ impl CastleApp {
 
     pub(in crate::ui) fn policy(&self) -> &'static Policy {
         self.form_factor.policy()
-    }
-
-    /// The bottom padding that keeps a scroll view's last row clear of the
-    /// phone's tab bar.
-    pub(in crate::ui) fn scroll_clearance(&self) -> Pixels {
-        if self.on_phone() {
-            super::phone::tab_bar_clearance()
-        } else {
-            px(0.)
-        }
     }
 }
 

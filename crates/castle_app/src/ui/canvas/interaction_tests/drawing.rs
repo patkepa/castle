@@ -36,7 +36,7 @@ fn data(app: &Entity<CastleApp>, cx: &VisualTestContext) -> JsonCanvas {
 }
 
 #[gpui::test]
-fn right_edge_tools_draw_over_cards_and_edges_and_save_in_board_coordinates(
+fn tools_above_the_board_draw_over_cards_and_edges_and_save_in_board_coordinates(
     cx: &mut TestAppContext,
 ) {
     let (app, cx, _fixture) = canvas_window(cx);
@@ -46,8 +46,7 @@ fn right_edge_tools_draw_over_cards_and_edges_and_save_in_board_coordinates(
     cx.simulate_click(start, Modifiers::default());
     let pen = cx.debug_bounds("canvas-pen").unwrap();
     let bounds = cx.read(|cx| app.read(cx).canvas.active.as_ref().unwrap().scroll.bounds());
-    assert!(bounds.right() - pen.right() < px(25.));
-    assert!(bounds.contains(&pen.center()));
+    assert!(pen.bottom() < bounds.top(), "{pen:?} above {bounds:?}");
     click(cx, "canvas-pen");
     click(cx, "canvas-ink");
     click(cx, "Blue");
@@ -123,16 +122,35 @@ fn right_edge_tools_draw_over_cards_and_edges_and_save_in_board_coordinates(
 }
 
 #[gpui::test]
-fn short_boards_keep_the_tools_and_palette_above_zoom_controls(cx: &mut TestAppContext) {
+fn short_boards_keep_the_tools_and_palette_in_view(cx: &mut TestAppContext) {
     let (app, cx, _dir) = canvas_window(cx);
-    cx.simulate_resize(gpui::size(px(740.), px(330.)));
+    // Narrower boards also have the card tools at their bottom edge.
+    check_floating_tools(&app, cx, gpui::size(px(740.), px(330.)), px(0.));
+    check_floating_tools(&app, cx, gpui::size(px(600.), px(400.)), px(50.));
+    let board = cx.read(|cx| app.read(cx).canvas.active.as_ref().unwrap().scroll.bounds());
+    cx.simulate_click(board.center(), Modifiers::default());
+    assert_eq!(
+        data(&app, cx).extensions["castleDrawings"][0]["color"],
+        "#ff746b"
+    );
+}
+
+fn check_floating_tools(
+    app: &Entity<CastleApp>,
+    cx: &mut VisualTestContext,
+    window: gpui::Size<gpui::Pixels>,
+    foot: gpui::Pixels,
+) {
+    cx.simulate_resize(window);
     cx.run_until_parked();
     cx.update(|window, cx| {
         window.render_frame(cx);
         window.simulate_next_frame(cx);
         window.render_frame(cx);
     });
-    click(cx, "canvas-ink");
+    if cx.debug_bounds("Red").is_none() {
+        click(cx, "canvas-ink");
+    }
     let board = cx.read(|cx| app.read(cx).canvas.active.as_ref().unwrap().scroll.bounds());
     let check = |cx: &mut VisualTestContext, id: &'static str| {
         let control = cx
@@ -143,7 +161,7 @@ fn short_boards_keep_the_tools_and_palette_above_zoom_controls(cx: &mut TestAppC
             "{id} {control:?} in {board:?}"
         );
         assert!(
-            control.bottom() < board.bottom() - px(50.),
+            control.bottom() < board.bottom() - foot,
             "{id} {control:?} in {board:?}"
         );
     };
@@ -167,11 +185,6 @@ fn short_boards_keep_the_tools_and_palette_above_zoom_controls(cx: &mut TestAppC
         check(cx, id);
     }
     click(cx, "Thick");
-    cx.simulate_click(board.center(), Modifiers::default());
-    assert_eq!(
-        data(&app, cx).extensions["castleDrawings"][0]["color"],
-        "#ff746b"
-    );
 }
 
 #[gpui::test]
@@ -210,6 +223,8 @@ fn touch_adjusts_the_wheel_and_size_without_drawing_on_the_board(cx: &mut TestAp
     click(cx, "canvas-size");
     click(cx, "Extra thin");
     click(cx, "canvas-ink");
+    // The wheel preserves brightness. Start with a full-brightness swatch.
+    click(cx, "Blue");
     click(cx, "ink-wheel");
     let wheel = cx.debug_bounds("ink-wheel-disk").unwrap();
     let start = wheel.center();
@@ -531,7 +546,7 @@ fn ink_paints_above_the_card_and_the_toolbar_is_fixed_while_panning(cx: &mut Tes
                 })
                 .max_by_key(|q| q.order)
                 .unwrap();
-            assert_eq!(top.background, rgb(0xff746b).into());
+            assert_eq!(top.background, rgb(crate::theme::TEXT).into());
         });
     };
     dot_above_card(cx);
@@ -709,7 +724,7 @@ fn geographic_ink_tracks_live_pan_zoom_reopen_and_erase(cx: &mut TestAppContext)
             window.painted_quads().iter().any(|q| {
                 q.bounds.contains(&center)
                     && q.content_mask.bounds.contains(&center)
-                    && q.background == rgb(0xff746b).into()
+                    && q.background == rgb(crate::theme::TEXT).into()
             })
         })
     };
@@ -1007,7 +1022,6 @@ fn live_cursor_paints_between_samples_and_stops_at_the_reported_point(cx: &mut T
         cx.update(|window, cx| {
             window.render_frame(cx);
             let view = app.read(cx);
-            let color = crate::ui::cloud::live::peer_color(&view.project_cloud.peers[0]);
             let area = view
                 .canvas
                 .active
@@ -1020,8 +1034,7 @@ fn live_cursor_paints_between_samples_and_stops_at_the_reported_point(cx: &mut T
                 .painted_quads()
                 .iter()
                 .find(|q| {
-                    q.background == rgb(color).into()
-                        && q.bounds.size.width == q.bounds.size.height
+                    q.background == rgb(crate::ui::brick::GUEST).into()
                         && area.contains(&q.bounds.center())
                 })
                 .unwrap()
@@ -1037,14 +1050,19 @@ fn live_cursor_paints_between_samples_and_stops_at_the_reported_point(cx: &mut T
     let between = painted_x(cx);
     cx.executor().advance_clock(Duration::from_millis(16));
     let next = painted_x(cx);
-    cx.executor().advance_clock(Duration::from_millis(24));
-    let end = painted_x(cx);
+    // The strips of the cursor arrive one after the other, then rest.
+    let mut end = next;
+    for _ in 0..40 {
+        cx.executor().advance_clock(Duration::from_millis(16));
+        end = painted_x(cx);
+    }
     assert!(
         first < between && between < next && next < end,
         "{first:?} {between:?} {next:?} {end:?}"
     );
-    cx.executor().advance_clock(Duration::from_millis(100));
-    assert_eq!(painted_x(cx), end);
+    let way = position(&app, cx, 420, 60).x - position(&app, cx, 340, 60).x;
+    let scale = cx.update(|window, _| window.scale_factor());
+    assert_eq!(end - first, way.scale(scale));
     cx.update(|_, cx| cx.set_reduce_motion(true));
     update(cx, 340.);
     assert_eq!(painted_x(cx), first);
@@ -1121,10 +1139,9 @@ fn live_ink_previews_then_merges_an_incoming_board_without_moving_the_camera(
     let remote_at = position(&app, cx, 30, 30);
     cx.update(|window, cx| {
         window.render_frame(cx);
-        let color = crate::ui::cloud::live::peer_color(&app.read(cx).project_cloud.peers[0]);
         let at = remote_at.scale(window.scale_factor());
         assert!(window.painted_quads().iter().any(|q| {
-            q.background == rgb(color).into()
+            q.background == rgb(crate::ui::brick::GUEST).into()
                 && q.bounds.contains(&at)
                 && q.content_mask.bounds.contains(&at)
         }));

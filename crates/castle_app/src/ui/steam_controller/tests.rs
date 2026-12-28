@@ -31,9 +31,12 @@ fn steam_controller_browses_the_library_and_respects_search_and_text_focus(
         });
         cx.run_until_parked();
     };
+    // As with the arrow keys, the first press picks the first entry.
+    press(cx, Right);
+    assert_eq!(app.read_with(cx, |app, _| app.library_selection), Some(0));
     press(cx, Right);
     let selected = app.read_with(cx, |app, cx| {
-        assert_eq!(app.library_selection, 1);
+        assert_eq!(app.library_selection, Some(1));
         app.selected_library_route(cx).unwrap()
     });
     press(cx, Open);

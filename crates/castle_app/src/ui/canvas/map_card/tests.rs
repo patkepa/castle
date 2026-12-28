@@ -335,7 +335,7 @@ fn preview_pan_and_zoom_use_displayed_size_and_wait_for_save(cx: &mut gpui::Test
             let place = Location::read(active.selected_node().unwrap()).unwrap();
             assert_eq!(place.label, "Market");
             assert_eq!(place.zoom, 12.);
-            assert!((place.point.lon + 478. / 4. * 360. / (256. * 1024.)).abs() < 1e-6);
+            assert!((place.point.lon + 474. / 4. * 360. / (256. * 1024.)).abs() < 1e-6);
             assert_eq!(active.undo.len(), 1);
         });
     });
