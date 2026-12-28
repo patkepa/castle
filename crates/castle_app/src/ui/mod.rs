@@ -6,6 +6,8 @@ mod canvas;
 pub(crate) use canvas::CanvasTextRaster;
 mod cloud;
 mod coding;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+mod controller;
 mod controls;
 mod dictation;
 mod document_tabs;
@@ -85,6 +87,8 @@ use route_history::{Navigation, RouteHistory};
 use text_input::{TextInput, TextInputKind};
 
 pub(crate) fn bind_keys(cx: &mut gpui::App) {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    controller::install(cx);
     dictation::install(cx);
     actions::bind_keys(cx);
     text_input::bind_keys(cx);

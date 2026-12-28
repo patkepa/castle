@@ -1437,6 +1437,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "castle-3d",
+ "castle-controller",
  "castle-runtime",
  "castle-server",
  "cc",
@@ -1497,6 +1498,15 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "castle-controller"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "cc",
+ "gpui",
 ]
 
 [[package]]

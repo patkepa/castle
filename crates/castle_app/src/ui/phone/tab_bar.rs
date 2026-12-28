@@ -41,7 +41,7 @@ const BADGE: u32 = 0xff453a;
 
 impl CastleApp {
     /// Opens `tab`, or returns it to its root when it is already showing.
-    pub(super) fn tap_phone_tab(
+    pub(in crate::ui) fn tap_phone_tab(
         &mut self,
         tab: PhoneTab,
         window: &mut Window,

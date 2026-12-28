@@ -20,6 +20,10 @@ castle_app (GPUI) ──► castle_runtime ──► castle_core
 - `crates/castle_app` owns navigation, views and platform integration. Mac and
   iPad use the desktop layout. iPhone uses the phone shell. The macOS WebKit
   adapters provide Canvas previews and embedded video playback.
+- `crates/castle_controller` owns gamepad discovery, input mapping, repeat
+  timing and the Apple GameController bridge. Its optional GPUI integration
+  routes events to the active window. The app supplies focus actions, the
+  scroll target and handlers for navigation and push-to-talk.
 - `crates/castle_runtime` serializes edits in a live session. The app reads
   immutable snapshots in memory and rejects updates from retired sessions.
   Body edits can share lookup tables and title order when indexed keys,

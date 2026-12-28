@@ -63,6 +63,45 @@ Outside text fields, **⌘⇧←** and **⌘⇧→** also cycle through tabs.
 On Mac, **⌘W** archives the selected Agents thread. Elsewhere, it closes the current tab when the item has one. Otherwise
 it closes the window.
 
+## Game controllers
+
+Castle uses the first controller that Apple recognizes as an
+[extended gamepad](https://developer.apple.com/documentation/gamecontroller/gcextendedgamepad).
+Connect it before launch or while Castle is open. Only the active Castle
+window responds. The same layout covers the 8BitDo Pro 2, DualShock 4,
+DualSense, and a wired Xbox 360 controller on Macs that recognize it
+(macOS 15 or later). Wireless Xbox 360 pads do not pair over Bluetooth.
+
+For the [8BitDo Pro 2](https://manual.8bitdo.com/pro2/pro2_bluetooth_apple.html),
+set the back switch to **D**, press **Start**, then hold **Pair** for three
+seconds and choose **8BitDo Pro 2** in Bluetooth settings. The positions
+below assume the standard layout. System or controller remapping can change
+which printed button performs an action.
+
+| Position | Pro 2 | Xbox | PlayStation | Action |
+| --- | --- | --- | --- | --- |
+| Bottom | B | A | × | Confirm (Return) |
+| Right | A | B | ○ | Cancel (Escape) |
+| Left | Y | X | □ | Search |
+| Top | X | Y | △ | Hold to dictate, release to insert |
+
+- Tilt the **left stick** down or right to focus the next control, up or left
+  for the previous one. Use the **D-pad** like arrow keys inside a list,
+  grid or text field. Hold a direction to repeat.
+- Use the **right stick** to scroll. Press the left or right stick to move
+  focus to the sidebar or back to the main area on Mac and iPad.
+- **L / R** switch apps, following your tab order on iPhone. **L2 / R2**
+  cycle through open document tabs on Mac and iPad.
+- **Start / Menu** toggles the sidebar or phone menu. **Select / Back**
+  goes back in history when the controller provides that button.
+
+To search by voice, press the left face button, hold the top button, wait
+for **Listening**, speak, then release. On Mac and iPad use the D-pad to
+highlight a result and press the bottom button to open it. In Agents, review
+the draft before pressing Return or its controller equivalent. Releasing
+the talk button alone never sends a message. Press the right face button
+to discard speech. Disconnecting while holding the button cancels it too.
+
 ## Dictation
 
 On macOS 26, iOS 26 and later, focus a text field and press **Control-Shift-D**

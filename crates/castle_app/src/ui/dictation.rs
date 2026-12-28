@@ -30,7 +30,14 @@ pub(super) fn install(cx: &mut gpui::App) {
 pub(super) struct Dictation {
     pub(super) preferences: Preferences,
     session: Option<Session>,
-    pressed: Option<Instant>,
+    pressed: Option<Press>,
+}
+
+#[derive(Clone, Copy)]
+enum Press {
+    Keyboard(Instant),
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    PushToTalk,
 }
 
 impl Dictation {
@@ -74,6 +81,35 @@ impl Session {
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+impl CastleApp {
+    pub(super) fn start_push_to_talk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dictation.session.is_some() {
+            return;
+        }
+        if !available() {
+            self.show_context_feedback("On-device dictation is unavailable.", cx);
+            return;
+        }
+        self.toggle_dictation(&ToggleDictation, window, cx);
+        if self.dictation.session.is_some() {
+            self.dictation.pressed = Some(Press::PushToTalk);
+        }
+    }
+
+    pub(super) fn end_push_to_talk(&mut self, cancel: bool, cx: &mut Context<Self>) {
+        if !matches!(self.dictation.pressed, Some(Press::PushToTalk)) {
+            return;
+        }
+        self.dictation.pressed = None;
+        if cancel {
+            self.cancel_dictation(cx);
+        } else {
+            self.finish_dictation(cx);
+        }
+    }
+}
+
 impl CastleApp {
     pub(super) fn check_dictation(&mut self, window: &Window) {
         if self
@@ -104,7 +140,7 @@ impl CastleApp {
         }
         self.toggle_dictation(&ToggleDictation, window, cx);
         if self.dictation.session.is_some() {
-            self.dictation.pressed = Some(Instant::now());
+            self.dictation.pressed = Some(Press::Keyboard(Instant::now()));
         }
     }
 
@@ -118,10 +154,12 @@ impl CastleApp {
             .keystroke
             .key
             .eq_ignore_ascii_case(self.dictation.preferences.key())
-            && let Some(started) = self.dictation.pressed.take()
-            && started.elapsed() >= Duration::from_millis(350)
+            && let Some(Press::Keyboard(started)) = self.dictation.pressed
         {
-            self.finish_dictation(cx);
+            self.dictation.pressed = None;
+            if started.elapsed() >= Duration::from_millis(350) {
+                self.finish_dictation(cx);
+            }
         }
     }
 
