@@ -18,6 +18,7 @@ mod recovery;
 #[cfg(not(target_os = "ios"))]
 mod remote;
 mod repository;
+mod resume;
 mod review;
 mod settings;
 mod sidebar;
@@ -75,6 +76,7 @@ pub(super) struct Coding {
     close_confirmed: bool,
     journal: Option<gpui::Task<()>>,
     ticker: Option<gpui::Task<()>>,
+    resume_timer: Option<(i64, gpui::Task<()>)>,
     dirty: bool,
     visible: bool,
     pending_task: Option<CastleContext>,
@@ -147,6 +149,8 @@ struct Thread {
     queue: VecDeque<Message>,
     steering: Option<Message>,
     dispatch: bool,
+    local_turn: Option<Options>,
+    resume: Option<resume::Pending>,
     queue_paused: bool,
     last_question: Option<u64>,
     started: Option<std::time::Instant>,
@@ -267,6 +271,8 @@ impl Thread {
             queue: VecDeque::new(),
             steering: None,
             dispatch: false,
+            local_turn: None,
+            resume: None,
             queue_paused: false,
             last_question: None,
             started: None,
@@ -321,6 +327,7 @@ impl Thread {
     /// Changes the project and keeps the message, except what belongs to the
     /// project before.
     fn move_to(&mut self, folder: Workspace) {
+        self.resume = None;
         let old = self.folder.replace(folder);
         self.worktree = None;
         let old = old.as_ref().map(Workspace::path);
@@ -552,6 +559,7 @@ impl Thread {
                 self.activity = Activity::Idle;
             }
             Update::Missing(message) => {
+                self.resume = None;
                 self.id = None;
                 self.permissions = Permissions::Workspace;
                 self.title = None;
@@ -1079,9 +1087,13 @@ impl Coding {
             update,
             Update::Opened { .. } | Update::Model(_) | Update::Archived
         );
+        let refresh_limits = thread.check_limit(&update, backend.account_usage.as_ref());
         thread.update(update);
         if placed {
             backend.remember_worktree(thread);
+        }
+        if refresh_limits {
+            self.send_to(agent, Action::Limits);
         }
         if settings_changed {
             self.remember_settings(index);

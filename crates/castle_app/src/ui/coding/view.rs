@@ -175,6 +175,17 @@ impl CastleApp {
                     ),
             );
         }
+        if let Some(pending) = &thread.resume {
+            let key = thread.key();
+            body = body.child(
+                row()
+                    .gap_2()
+                    .child(caption(pending.label()).flex_1())
+                    .child(button("code-cancel-resume", "Cancel auto-resume").on_click(
+                        cx.listener(move |app, _, window, cx| app.stop_code(key, window, cx)),
+                    )),
+            );
+        }
         let mut visible_approval = None;
         if ready && thread.panel == Panel::Settings && !blocked {
             body = body.child(self.code_panel(thread, cx));

@@ -344,6 +344,7 @@ impl CastleApp {
                 thread.title = Some(saved.title);
             }
         }
+        self.resume_limited_chats(chrono::Local::now().timestamp(), window, cx);
         let mut work = vec![];
         let mut refresh = vec![];
         for t in &mut self.coding.threads {
@@ -412,12 +413,12 @@ impl CastleApp {
                     .coding
                     .threads
                     .iter()
-                    .any(|t| t.busy() || t.has_draft(cx)))
+                    .any(|t| t.busy() || t.resume.is_some() || t.has_draft(cx)))
         {
             return true;
         }
         self.close_prompt_open = true;
-        let detail = "Active turns and terminal sessions will stop. Edits remain in your checkout. Text drafts are saved locally when signed in. Pasted images expire on close.";
+        let detail = "Active turns and terminal sessions will stop. Scheduled resumes will be canceled. Edits remain in your checkout. Text drafts are saved locally when signed in. Pasted images expire on close.";
         let answer = window.prompt(
             PromptLevel::Warning,
             "Close Castle with unfinished coding work?",

@@ -105,6 +105,12 @@ forms are declined. Unsupported callbacks return an error.
   answer stays in view, and a failed step is counted on the folded line.
 - Point at an answer for its actions: copy, edit the prompt again, save a
   note or create a task. The latest answer always shows them.
+- When a local turn hits a usage limit, Castle shows the reset time and
+  sends a continuation in the same chat when usage returns. Keep Castle
+  open. You can switch chats, choose **Cancel auto-resume**, or send a
+  message yourself to replace the scheduled continuation. Drafts stay
+  untouched and the queue stays paused. If the agent supplies no reset
+  time, resume manually.
 - **Stop** interrupts the turn and leaves applied edits in place. After
   interruption or failure, review the paused queue before choosing
   **Send next**. Pending requests stay with the originating thread.

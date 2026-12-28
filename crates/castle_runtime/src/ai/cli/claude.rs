@@ -217,12 +217,20 @@ fn limits(usage: &Value) -> Vec<UsageLimit> {
 /// Applies the limits that come with each turn. Returns whether any changed.
 pub(crate) fn update_limits(groups: &mut Vec<UsageLimit>, info: &Value) -> bool {
     let windows = &info["unifiedWindows"];
-    let read = |label: &str, value: &Value| {
+    let read = |label: &str, kind: &str| {
+        let value = &windows[kind];
+        // A rejection can identify just the blocked window, without utilization.
+        if info["status"] == "rejected" && info["rateLimitType"] == kind {
+            let reset = info["resetsAt"]
+                .as_i64()
+                .or_else(|| value["resetsAt"].as_i64());
+            return Some(window(label, 100., reset));
+        }
         let used = value["utilization"].as_f64()? * 100.;
         Some(window(label, used, value["resetsAt"].as_i64()))
     };
-    let primary = read("5h", &windows["five_hour"]);
-    let secondary = read("7d", &windows["seven_day"]);
+    let primary = read("5h", "five_hour");
+    let secondary = read("7d", "seven_day");
     if primary.is_none() && secondary.is_none() {
         return false;
     }
@@ -430,5 +438,16 @@ mod tests {
         assert_eq!(groups[0].primary.as_ref().unwrap().remaining_percent, 50);
         assert_eq!(groups[0].secondary.as_ref().unwrap().remaining_percent, 73);
         assert!(!update_limits(&mut groups, &json!({"status":"allowed"})));
+        assert!(update_limits(
+            &mut groups,
+            &json!({
+                "status":"rejected", "rateLimitType":"seven_day", "resetsAt":1798179010
+            })
+        ));
+        let blocked = groups[0].secondary.as_ref().unwrap();
+        assert_eq!(
+            (blocked.remaining_percent, blocked.resets_at),
+            (0, Some(1798179010))
+        );
     }
 }
