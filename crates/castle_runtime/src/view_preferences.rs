@@ -29,6 +29,7 @@ show_note_drawing_tools = true
 show_calendar_drawing_tools = true
 note_drawing_edge = "right"
 calendar_drawing_edge = "right"
+canvas_tool_edges = ["bottom", "right"]
 
 [task_groups]
 "#;
@@ -67,6 +68,10 @@ pub enum DrawingEdge {
     Top,
 }
 
+fn default_canvas_tool_edges() -> [DrawingEdge; 2] {
+    [DrawingEdge::Bottom, DrawingEdge::Right]
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct ViewPreferences {
     /// The project's top bar icon. Older projects use the app's default mark.
@@ -102,6 +107,9 @@ pub struct ViewPreferences {
     pub note_drawing_edge: DrawingEdge,
     #[serde(default)]
     pub calendar_drawing_edge: DrawingEdge,
+    /// Placement and drawing tools, saved together so a swap is atomic.
+    #[serde(default = "default_canvas_tool_edges")]
+    pub canvas_tool_edges: [DrawingEdge; 2],
 }
 
 fn enabled_by_default() -> bool {
@@ -128,6 +136,7 @@ impl Default for ViewPreferences {
             show_calendar_drawing_tools: enabled_by_default(),
             note_drawing_edge: DrawingEdge::default(),
             calendar_drawing_edge: DrawingEdge::default(),
+            canvas_tool_edges: default_canvas_tool_edges(),
         }
     }
 }
@@ -144,6 +153,7 @@ pub enum UpdateViewPreference {
     ToggleCalendarDrawingTools,
     NoteDrawingEdge(DrawingEdge),
     CalendarDrawingEdge(DrawingEdge),
+    CanvasToolEdges([DrawingEdge; 2]),
     LibraryMode(LibraryViewMode),
     TaskMode(TaskViewMode),
     ToggleEmptyTaskColumns,
@@ -233,6 +243,10 @@ fn top_level_update(
         }
         UpdateViewPreference::CalendarDrawingEdge(edge) => {
             ("calendar_drawing_edge", serde_json::to_string(&edge)?)
+        }
+        UpdateViewPreference::CanvasToolEdges(edges) => {
+            ensure!(edges[0] != edges[1], "Canvas toolbars need separate edges");
+            ("canvas_tool_edges", serde_json::to_string(&edges)?)
         }
         UpdateViewPreference::LibraryMode(mode) => {
             ("library_view_mode", serde_json::to_string(&mode)?)
@@ -423,6 +437,7 @@ fn parse(source: &str) -> Result<ViewPreferences> {
                 | "show_calendar_drawing_tools"
                 | "note_drawing_edge"
                 | "calendar_drawing_edge"
+                | "canvas_tool_edges"
         ) {
             let value =
                 serde_json::from_str(value).with_context(|| format!("invalid {key} setting"))?;
@@ -448,6 +463,9 @@ fn parse(source: &str) -> Result<ViewPreferences> {
     fields.insert("task_groups".into(), Value::Object(groups));
     let mut preferences: ViewPreferences =
         serde_json::from_value(Value::Object(fields)).context("invalid Castle view settings")?;
+    if preferences.canvas_tool_edges[0] == preferences.canvas_tool_edges[1] {
+        preferences.canvas_tool_edges = default_canvas_tool_edges();
+    }
     for entries in [
         &mut preferences.sidebar_hidden_apps,
         &mut preferences.pinned_note_ids,
@@ -477,6 +495,25 @@ fn assignment(line: &str) -> Option<(Cow<'_, str>, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn canvas_toolbars_remember_distinct_edges_in_one_project() {
+        use DrawingEdge::*;
+        use UpdateViewPreference::CanvasToolEdges;
+        let project = tempfile::tempdir().unwrap();
+        let path = project.path();
+        let older = DEFAULT_SETTINGS.replace("canvas_tool_edges = [\"bottom\", \"right\"]\n", "");
+        assert_eq!(parse(&older).unwrap().canvas_tool_edges, [Bottom, Right]);
+        update(path, CanvasToolEdges([Right, Bottom])).unwrap();
+        assert!(update(path, CanvasToolEdges([Left, Left])).is_err());
+        assert_eq!(read(path).unwrap().canvas_tool_edges, [Right, Bottom]);
+        assert_eq!(
+            read(tempfile::tempdir().unwrap().path())
+                .unwrap()
+                .canvas_tool_edges,
+            [Bottom, Right]
+        );
+    }
 
     #[test]
     fn drawing_tools_default_to_the_right_and_remember_each_views_edge_while_hidden() {

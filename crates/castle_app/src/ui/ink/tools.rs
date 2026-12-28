@@ -1,8 +1,8 @@
 use super::{Kind, Mark, Nib, Position};
 use crate::{theme::*, ui::controls::toolbar_button};
 use gpui::{
-    App, Div, HitboxBehavior, Pixels, SharedString, Size, TouchDragEvent, TouchPhase, Window,
-    canvas, div, prelude::*, px, rgb, svg,
+    App, Div, HitboxBehavior, Pixels, SharedString, TouchDragEvent, TouchPhase, Window, canvas,
+    div, prelude::*, px, rgb, svg,
 };
 use gpui_kit::{
     assets::IconName,
@@ -211,7 +211,10 @@ fn button(
 
 /// Keep touches on the toolbar out of GPUI's pan recognizer. A finger can
 /// move past the scroll threshold while still firmly inside a single button.
-pub(super) fn activate(button: Button, run: impl Fn(&mut Window, &mut App) + 'static) -> Button {
+pub(in crate::ui) fn activate(
+    button: Button,
+    run: impl Fn(&mut Window, &mut App) + 'static,
+) -> Button {
     let run = Rc::new(run);
     let touch = run.clone();
     button.on_click(move |_, window, cx| run(window, cx)).child(
@@ -262,45 +265,6 @@ fn swatch(color: u32) -> Div {
         .border_color(rgb(if color == 0x121212 { MUTED } else { color }))
 }
 
-pub(in crate::ui) struct ToolbarLayout {
-    /// The side of a color, which the tools' buttons surround with some room.
-    action: Pixels,
-    columns: usize,
-    top: Pixels,
-    pub(in crate::ui) width: Pixels,
-}
-
-impl ToolbarLayout {
-    pub(in crate::ui) fn new(room: Size<Pixels>, action: Pixels) -> Self {
-        let size = action + px(8.);
-        let foot = if room.width < px(440.) {
-            px(104.)
-        } else {
-            px(60.)
-        };
-        let available = (room.height - foot - px(8.)).max(px(0.));
-        // Keep the rail clear of the zoom controls, even in a short window.
-        let rows = ((f32::from(available - px(16.)) / f32::from(size)) as usize)
-            .saturating_sub(1)
-            .max(1);
-        let columns = if room.height == px(0.) {
-            1
-        } else {
-            TOOLS.len().div_ceil(rows)
-        };
-        let height = size * (TOOLS.len().div_ceil(columns) + 1) as f32 + px(16.);
-        let top = ((room.height - height) / 2.)
-            .min(available - height)
-            .max(px(6.));
-        Self {
-            action,
-            columns,
-            top,
-            width: size * columns as f32 + px(8.),
-        }
-    }
-}
-
 type Act = Rc<dyn Fn(Action, &mut Window, &mut App)>;
 
 type ToolSpec = (Tool, &'static str, &'static str, IconName, &'static str);
@@ -339,7 +303,7 @@ fn palette(tools: &Tools, name: &str, size: Pixels) -> Button {
 
 /// The pencil expands into the same tools as Canvas. A close button
 /// takes its place so it is distinct from the pen in the open toolbar.
-pub(super) fn draw_button(id: &'static str, on: bool, size: Pixels) -> Button {
+pub(super) fn draw_button(id: &'static str, on: bool, size: Pixels, hold: bool) -> Button {
     let label = if on { "Stop drawing" } else { "Draw" };
     let glyph = if on {
         crate::ui::icons::icon("cross", 16, TEXT_SECONDARY)
@@ -349,40 +313,23 @@ pub(super) fn draw_button(id: &'static str, on: bool, size: Pixels) -> Button {
             .size(px(19.))
             .text_color(rgb(TEXT_SECONDARY))
     };
-    let modifier = if cfg!(target_os = "macos") {
-        "Option"
+    let gesture = if hold {
+        "Hold and drag"
+    } else if cfg!(target_os = "macos") {
+        "Option-drag"
     } else {
-        "Alt"
+        "Alt-drag"
     };
     button(id, label, size, false)
         .toggled(on)
         .aria_expanded(on)
-        .tooltip(format!("{label} · {modifier}-drag to move"))
+        .tooltip(format!("{label} · {gesture} to move"))
         .child(glyph)
-}
-
-/// The Canvas rail, with space below it for the board controls.
-pub(in crate::ui) fn toolbar(
-    tools: &Tools,
-    name: &str,
-    layout: ToolbarLayout,
-    act: impl Fn(Action, &mut Window, &mut App) + 'static,
-) -> Div {
-    let (rail, palette) = panels(tools, name, layout.action, layout.columns, false, None, act);
-    div()
-        .absolute()
-        .right(px(14.))
-        .top(layout.top)
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .children(palette)
-        .child(rail.w(layout.width))
 }
 
 /// Canvas always shows the tools. Calendar and Notes add a toggle and
 /// turn the rail sideways when attached to a horizontal edge.
-pub(super) fn panels(
+pub(in crate::ui) fn panels(
     tools: &Tools,
     name: &str,
     action: Pixels,

@@ -17,6 +17,7 @@ impl CastleApp {
         &self,
         library: &AppSnapshot,
         active: &OpenCanvas,
+        _tool_insets: &gpui::Edges<gpui::Pixels>,
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -30,7 +31,7 @@ impl CastleApp {
         let mut spatial = active.spatial.borrow_mut();
         let (nodes, edge_indices) = spatial.candidates(active);
         #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-        self.prepare_browsers(active, &nodes);
+        self.prepare_browsers(active, &nodes, _tool_insets);
         let room = active.scroll.bounds().size;
         // The tasks the arrows on screen join, by card.
         let mut tasks = HashMap::new();
@@ -360,7 +361,7 @@ impl CastleApp {
             )
             .child(active.render_drawings())
             .children(self.canvas_peers(active, cx))
-            .when(active.drawing.tool.is_some(), |stage| stage.child(self.drawing_input(active, window, cx)))
+            .when(drawing, |stage| stage.child(self.drawing_input(active, window, cx)))
             .children(active.drag_guides(&nodes))
             .children(self.render_resize_handles(active, cx))
             .children(self.render_port(active, cx))

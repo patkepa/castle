@@ -12,7 +12,7 @@ use widget::{Clip, Widget};
 
 pub(super) use super::super::ink::Tool;
 use super::{
-    super::ink::{self, Action, ERASER_RADIUS, Kind, Mark, Nib, Pointer, ToolbarLayout, Tools},
+    super::ink::{self, Action, ERASER_RADIUS, Kind, Mark, Nib, Pointer, Tools},
     CastleApp, JsonCanvas, OpenCanvas,
     geometry::Rect,
     gestures::SurfaceGesture,
@@ -276,24 +276,12 @@ impl OpenCanvas {
 }
 
 impl CastleApp {
-    pub(super) fn render_drawing_tools(
-        &self,
-        active: &OpenCanvas,
+    pub(super) fn use_drawing_tools(
+        &mut self,
+        action: Action,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> gpui::Div {
-        let layout = ToolbarLayout::new(active.scroll.bounds().size, self.metrics().canvas_action);
-        let app = cx.weak_entity();
-        ink::toolbar(
-            &active.drawing,
-            "canvas",
-            layout,
-            move |action, window, cx| {
-                let _ = app.update(cx, |this, cx| this.use_drawing_tools(action, window, cx));
-            },
-        )
-    }
-
-    fn use_drawing_tools(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+    ) {
         if let Action::Tool(tool) = action {
             return self.choose_drawing_tool(tool, window, cx);
         }

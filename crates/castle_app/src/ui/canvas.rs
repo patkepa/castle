@@ -45,6 +45,7 @@ mod selection;
 mod sidebar;
 mod spatial;
 mod surface;
+mod toolbars;
 mod view;
 pub(super) mod viewport;
 mod web_preview;

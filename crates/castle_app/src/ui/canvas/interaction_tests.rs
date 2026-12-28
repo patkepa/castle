@@ -12,6 +12,7 @@ mod quality;
 mod rename;
 mod resize;
 mod tasks;
+mod toolbars;
 mod widgets;
 
 pub(super) fn canvas_window(

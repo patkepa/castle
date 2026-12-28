@@ -393,6 +393,7 @@ impl CastleApp {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let (layout, toolbars) = self.canvas_toolbars(active, window, cx);
         let toolbar = self
             .canvas_toolbar()
             .id("board-toolbar")
@@ -481,16 +482,14 @@ impl CastleApp {
                     .min_h_0()
                     .min_w_0()
                     .overflow_hidden()
-                    .child(self.render_canvas_surface(library, active, window, cx))
-                    .child(self.render_canvas_tools(active, cx))
-                    .child(self.render_drawing_tools(active, cx))
+                    .child(self.render_canvas_surface(library, active, &layout.insets, window, cx))
                     .when_some(active.tool, |stage, tool| {
                         let target = tool.spec().hint;
                         stage.child(
                             div()
                                 .absolute()
-                                .left_2()
-                                .top_2()
+                                .left(layout.insets.left + px(8.))
+                                .top(layout.insets.top + px(8.))
                                 .px_3()
                                 .py_2()
                                 .bg(rgb(NAV))
@@ -502,12 +501,17 @@ impl CastleApp {
                                 )),
                         )
                     })
-                    .child(self.render_canvas_zoom(active, cx))
+                    .when_some(layout.zoom_bottom, |stage, bottom| {
+                        stage.child(self.render_canvas_zoom(active, bottom, cx))
+                    })
+                    .child(toolbars)
                     .when(
                         !active.inline_text
                             && !active.menu_open()
                             && (!active.selected.is_empty() || active.selected_edge.is_some()),
-                        |stage| stage.child(self.render_selection_controls(active, cx)),
+                        |stage| {
+                            stage.child(self.render_selection_controls(active, &layout.insets, cx))
+                        },
                     )
                     .when(active.details_open, |stage| {
                         stage.child(crate::ui::motion::floating_panel(
@@ -612,74 +616,17 @@ impl CastleApp {
         }
     }
 
-    fn render_canvas_tools(&self, active: &OpenCanvas, cx: &mut Context<Self>) -> Div {
-        let tools = tools().filter_map(|s| {
-            let label = match s.tool {
-                PlacementTool::Map => "Pinned location",
-                _ => s.shortcut?.1,
-            };
-            Some((s.icon, label, Some(s.tool)))
-        });
-        let tools = std::iter::once(("select", "Select (V)", None))
-            .chain(tools)
-            .collect::<Vec<_>>();
-        let count = (tools.len() + 1) as f32;
-        let room = f32::from(active.scroll.bounds().size.width);
-        let compact = room > 0. && room < count * 48. + 420.;
-        let size = if compact { 36. } else { 48. };
-        let width = count * size + 2.;
+    fn render_canvas_zoom(
+        &self,
+        active: &OpenCanvas,
+        bottom: gpui::Pixels,
+        cx: &mut Context<Self>,
+    ) -> Div {
         div()
-            .absolute()
-            .when(compact, |bar| bar.left(px(6.)))
-            .when(!compact, |bar| {
-                bar.left(gpui::relative(0.5)).ml(px(-width / 2.))
-            })
-            .bottom(px(15.))
-            .flex()
-            .bg(rgb(0x101010))
-            .border_1()
-            .border_color(rgb(LINE))
-            .occlude()
-            .children(tools.into_iter().map(|(name, label, tool)| {
-                let selected = active.tool == tool && active.drawing.tool.is_none();
-                icon_button(name, name, label, selected, size)
-                    .aria_toggled((selected).into())
-                    .border_r_1()
-                    .border_color(rgb(if selected { ACCENT } else { LINE }))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if let Some(tool) = tool {
-                            this.select_element_tool(tool, cx);
-                        } else {
-                            this.choose_canvas_tool(None, cx);
-                        }
-                        if let Some(active) = &this.canvas.active {
-                            active.focus.focus(window, cx)
-                        }
-                    }))
-            }))
-            .child(
-                Button::new("canvas-add-element")
-                    .ghost()
-                    .size(px(size))
-                    .accessibility_label("Add element")
-                    .tooltip(if active.drawing.tool.is_some() {
-                        "Add element"
-                    } else {
-                        "Add element (A)"
-                    })
-                    .child(icon("plus", 16, TEXT_SECONDARY))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_element_picker(None, window, cx)
-                    })),
-            )
-    }
-
-    fn render_canvas_zoom(&self, active: &OpenCanvas, cx: &mut Context<Self>) -> Div {
-        let room = f32::from(active.scroll.bounds().size.width);
-        div()
+            .debug_selector(|| "canvas-zoom-controls".into())
             .absolute()
             .right(px(14.))
-            .bottom(px(if room > 0. && room < 440. { 62. } else { 15. }))
+            .bottom(bottom)
             .occlude()
             .flex()
             .bg(rgb(0x101010))

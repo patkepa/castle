@@ -168,6 +168,44 @@ fn alt_drag_docks_the_pencil_and_open_tools_without_drawing(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn tablet_hold_moves_the_note_pencil_without_opening_it(cx: &mut TestAppContext) {
+    use gpui::{TouchEvent, TouchId, TouchPhase};
+
+    let (library, cx) = open_in_layout(
+        "notes/walk.md",
+        "notes/walk",
+        &walk(),
+        FormFactor::Tablet,
+        cx,
+    );
+    let page = cx.debug_bounds("note-ink-area").unwrap();
+    let from = cx.debug_bounds("note-draw").unwrap().center();
+    let to = point(page.left(), page.center().y);
+    for (phase, position) in [
+        (TouchPhase::Started, from),
+        (TouchPhase::Moved, to),
+        (TouchPhase::Ended, to),
+    ] {
+        cx.simulate_event(TouchEvent {
+            id: TouchId(1),
+            position,
+            phase,
+            ..Default::default()
+        });
+        if phase == TouchPhase::Started {
+            cx.executor().advance_clock(Duration::from_millis(550));
+        }
+        library.settle(cx);
+    }
+    assert_eq!(
+        cx.debug_bounds("note-ink").unwrap().left(),
+        page.left() + px(14.)
+    );
+    assert!(cx.debug_bounds("note-ink-pen").is_none());
+    assert!(library.strokes(cx).is_empty());
+}
+
+#[gpui::test]
 fn note_tools_fit_a_short_window_without_resizing_the_page(cx: &mut TestAppContext) {
     let (library, cx) = open_in_app(&walk(), cx);
     for height in [350., 278.] {

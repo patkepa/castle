@@ -1,12 +1,11 @@
 //! The floating pencil on notes and the calendar. Only the chosen edge is
 //! saved. The drag belongs to the page and disappears when the page does.
+mod drag;
 use super::{Action, Tools, tools};
-use crate::{theme::ACCENT, ui::CastleApp};
+use crate::ui::CastleApp;
 use castle_runtime::{DrawingEdge as Edge, UpdateViewPreference, ViewPreferences};
-use gpui::{
-    App, Bounds, Context, CursorStyle, Div, Entity, MouseButton, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, Size, WeakEntity, Window, canvas, div, prelude::*, px, rgb,
-};
+pub(in crate::ui) use drag::Dock;
+use gpui::{App, Context, Div, Window, div, prelude::*, px};
 
 #[derive(Clone, Copy)]
 pub(in crate::ui) enum Page {
@@ -49,31 +48,6 @@ pub(in crate::ui) fn next_edge(edge: Edge) -> Edge {
     }
 }
 
-#[derive(Default)]
-struct Dock {
-    room: Size<Pixels>,
-    drag: Option<Drag>,
-}
-
-#[derive(Clone, Copy)]
-struct Drag {
-    start: Point<Pixels>,
-    edge: Edge,
-}
-
-fn nearest_edge(area: Bounds<Pixels>, at: Point<Pixels>) -> Edge {
-    [
-        (area.right() - at.x, Edge::Right),
-        (area.bottom() - at.y, Edge::Bottom),
-        (at.x - area.left(), Edge::Left),
-        (at.y - area.top(), Edge::Top),
-    ]
-    .into_iter()
-    .min_by_key(|(distance, _)| *distance)
-    .unwrap()
-    .1
-}
-
 impl CastleApp {
     pub(in crate::ui) fn floating_ink_tools(
         &self,
@@ -92,9 +66,9 @@ impl CastleApp {
             Page::Note => ("note-draw", "note-ink"),
             Page::Calendar => ("calendar-draw", "calendar-ink"),
         };
-        let dock = window.use_keyed_state(name, cx, |_, _| Dock::default());
+        let dock = window.use_keyed_state(name, cx, Dock::new);
         let state = dock.read(cx);
-        let edge = state.drag.map_or(saved, |drag| drag.edge);
+        let edge = state.edge(saved);
         let horizontal = matches!(edge, Edge::Top | Edge::Bottom);
         let action = self.metrics().canvas_action;
         let size = action + px(8.);
@@ -118,29 +92,24 @@ impl CastleApp {
             4 / along_edge
         };
         let button = tools::activate(
-            tools::draw_button(id, tools.tool.is_some(), size),
+            tools::draw_button(
+                id,
+                tools.tool.is_some(),
+                size,
+                self.policy().hold_to_move_tools,
+            ),
             move |window, cx| toggle(&(), window, cx),
         );
         let (rail, palette) =
             tools::panels(tools, name, action, columns, horizontal, Some(button), act);
-        let press = dock.clone();
-        let rail = rail
-            .debug_selector(move || name.into())
-            .when(state.drag.is_some(), |rail| rail.border_color(rgb(ACCENT)))
-            .capture_any_mouse_down(move |event, window, cx| {
-                if event.button == MouseButton::Left && event.modifiers.alt {
-                    // Claim the press before a tool or the page can use it.
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    press.update(cx, |state, cx| {
-                        state.drag = Some(Drag {
-                            start: event.position,
-                            edge,
-                        });
-                        cx.notify();
-                    });
-                }
-            });
+        let rail = Dock::rail(
+            &dock,
+            rail.debug_selector(move || name.into()),
+            saved,
+            None,
+            self,
+            cx,
+        );
         let area = div()
             .debug_selector(move || format!("{name}-area"))
             .absolute()
@@ -160,88 +129,12 @@ impl CastleApp {
             Edge::Top => area.flex_col(),
             Edge::Bottom => area.flex_col_reverse(),
         };
-        let dragging = state.drag.is_some();
-        Some(
-            area.child(rail)
-                .children(palette)
-                .when(dragging, |area| {
-                    area.child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .occlude()
-                            .cursor(CursorStyle::ClosedHand),
-                    )
-                })
-                .child(drag_region(page, saved, dock, cx.weak_entity())),
-        )
+        Some(area.child(rail).children(palette).child(Dock::region(
+            dock,
+            cx,
+            move |app, drag, cx| {
+                app.update_preference(page.move_to(drag.destination(saved)), cx);
+            },
+        )))
     }
-}
-
-/// Use the actual page bounds, excluding sidebars, headers and phone tabs.
-/// A drag keeps receiving the pointer after it leaves the original button.
-fn drag_region(
-    page: Page,
-    saved: Edge,
-    dock: Entity<Dock>,
-    app: WeakEntity<CastleApp>,
-) -> impl IntoElement {
-    canvas(
-        |_, _, _| (),
-        move |area, (), window, cx| {
-            if dock.read(cx).room != area.size {
-                let measure = dock.clone();
-                cx.defer(move |cx| {
-                    measure.update(cx, |state, cx| {
-                        state.room = area.size;
-                        cx.notify();
-                    })
-                });
-            }
-            let moves = dock.clone();
-            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
-                if !phase.capture() || moves.read(cx).drag.is_none() {
-                    return;
-                }
-                cx.stop_propagation();
-                moves.update(cx, |state, cx| {
-                    let Some(drag) = &mut state.drag else { return };
-                    if event.pressed_button != Some(MouseButton::Left) {
-                        state.drag = None;
-                        cx.notify();
-                    } else {
-                        let edge = nearest_edge(area, event.position);
-                        if edge != drag.edge {
-                            drag.edge = edge;
-                            cx.notify();
-                        }
-                    }
-                });
-            });
-            window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-                if !phase.capture() || event.button != MouseButton::Left {
-                    return;
-                }
-                let Some(drag) = dock.read(cx).drag else {
-                    return;
-                };
-                window.prevent_default();
-                cx.stop_propagation();
-                dock.update(cx, |state, cx| {
-                    state.drag = None;
-                    cx.notify();
-                });
-                let edge = if (event.position - drag.start).magnitude() < 4. {
-                    next_edge(saved)
-                } else {
-                    nearest_edge(area, event.position)
-                };
-                if edge != saved {
-                    let _ = app.update(cx, |app, cx| app.update_preference(page.move_to(edge), cx));
-                }
-            });
-        },
-    )
-    .absolute()
-    .inset_0()
 }

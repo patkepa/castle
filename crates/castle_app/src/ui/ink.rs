@@ -9,13 +9,13 @@ mod saving;
 mod surface;
 mod tools;
 
-pub(super) use dock::{Page, next_edge};
+pub(super) use dock::{Dock, Page, next_edge};
 pub(super) use layer::{Change, Frame, Layer};
 pub(super) use mark::{Kind, Mark, Position};
 pub(super) use nib::Nib;
 pub(super) use saving::Saves;
 pub(super) use surface::{Pointer, keys, surface};
-pub(super) use tools::{Action, Tool, ToolbarLayout, Tools, toolbar};
+pub(super) use tools::{Action, Tool, Tools, activate, panels};
 
 /// How far around the pointer the eraser reaches, in pixels.
 pub(super) const ERASER_RADIUS: f64 = 8.;

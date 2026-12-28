@@ -245,7 +245,13 @@ text card, pasting inserts the image at the cursor.
   ten units. Dragging a group moves cards fully inside its frame when the
   drag begins. Resizing the frame leaves its contents in place.
 
-Use the tools on the right edge to draw over the board. Choose **Pen (P)**,
+The canvas tools start at the bottom center and the drawing tools on the
+right. On iPad, touch and hold either toolbar until its border lights up,
+then drag it to an edge. Pinch to zoom on iPad. On desktop, hold **Alt**
+(**Option** on Mac) while dragging a toolbar. Dropping one toolbar on the
+other swaps their positions. Each project remembers both positions.
+
+To draw over the board, choose **Pen (P)**,
 **Highlighter (H)** or **Arrow**, then drag across empty space, cards or
 connections. While drawing, press **A** to switch to arrows.
 The color dot opens the ink and thickness controls. Use
@@ -358,8 +364,9 @@ Canvas. While drawing, dragging selects no text and creates no events, and
 scrolling still moves the page. **⌘Z** and **⇧⌘Z** step through strokes. Press
 **Esc** or click **×** to stop.
 
-Hold **Alt** (**Option** on Mac) and drag the pencil or the open toolbar to
-any edge. Alt-click to cycle through right, bottom, left and top. The **…**
+On iPad, touch and hold the pencil or the open toolbar, then drag it to
+any edge. On desktop, hold **Alt** (**Option** on Mac) while dragging.
+Alt-click to cycle through right, bottom, left and top. The **…**
 menu also lets you move the tools, hide them or show them again. Hiding them
 stops drawing and leaves existing ink visible. Each project remembers these
 choices separately for Notes and Calendar.

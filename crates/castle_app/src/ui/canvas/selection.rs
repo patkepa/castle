@@ -246,6 +246,7 @@ impl CastleApp {
     pub(super) fn render_selection_controls(
         &self,
         active: &super::OpenCanvas,
+        insets: &gpui::Edges<gpui::Pixels>,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         use super::view::icon_button;
@@ -294,12 +295,14 @@ impl CastleApp {
             .selected_node()
             .and_then(|n| n.text("color"))
             .or_else(|| edge.and_then(|e| e.properties.get("color")?.as_str()));
+        let min_x = f32::from(insets.left) + 4.;
+        let min_y = f32::from(insets.top) + 4.;
+        let max_x = f32::from(room.width - insets.right) - width - 4.;
+        let max_y = f32::from(room.height - insets.bottom) - size - 16.;
         div()
             .absolute()
-            .left(px(x.clamp(4., (f32::from(room.width) - width - 4.).max(4.))))
-            .top(px(
-                (top - size - 10. - gap).clamp(4., (f32::from(room.height) - size - 80.).max(4.))
-            ))
+            .left(px(x.clamp(min_x, max_x.max(min_x))))
+            .top(px((top - size - 10. - gap).clamp(min_y, max_y.max(min_y))))
             .occlude()
             .flex()
             .items_center()
