@@ -14,6 +14,8 @@ pub(super) enum Section {
     Project,
     Motion,
     Dictation,
+    #[cfg(target_os = "macos")]
+    Controller,
 }
 
 impl Section {
@@ -22,6 +24,8 @@ impl Section {
             Self::Project => "Project",
             Self::Motion => "Motion",
             Self::Dictation => "Dictation",
+            #[cfg(target_os = "macos")]
+            Self::Controller => "Controller",
         }
     }
 }
@@ -41,11 +45,15 @@ impl CastleApp {
             Section::Project => self.project_settings(height, cx),
             Section::Motion => self.motion_settings(cx),
             Section::Dictation => self.dictation_settings(height, cx),
+            #[cfg(target_os = "macos")]
+            Section::Controller => self.controller_settings(cx),
         };
         let sections = [
             ("settings-project", Section::Project),
             ("settings-motion", Section::Motion),
             ("settings-dictation", Section::Dictation),
+            #[cfg(target_os = "macos")]
+            ("settings-controller", Section::Controller),
         ]
         .into_iter()
         .filter(|(_, section)| {
@@ -122,7 +130,11 @@ impl CastleApp {
             .occlude()
             .w(px(560.))
             .max_w(window.viewport_size().width * 0.94)
-            .h(px(408.))
+            .h(px(match active {
+                #[cfg(target_os = "macos")]
+                Section::Controller => 512.,
+                Section::Project | Section::Motion | Section::Dictation => 408.,
+            }))
             .max_h(window.viewport_size().height * 0.9)
             .rounded(outer)
             .bg(rgb(brick::GROUND))

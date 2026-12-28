@@ -314,6 +314,8 @@ impl Render for CastleApp {
                 .pb(effective.bottom)
                 .pl(effective.left)
         };
+        #[cfg(target_os = "macos")]
+        let shell = shell.children(self.controller_cursor(window));
         match fullscreen {
             Some(player) => shell.child(player),
             None if let Some(phone) = &self.phone => {

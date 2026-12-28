@@ -11,7 +11,7 @@ use crate::{
     ui::{CastleApp, brick::GAP},
 };
 
-fn open<'a>(
+pub(in crate::ui) fn open<'a>(
     cx: &'a mut gpui::TestAppContext,
     temp: &Path,
 ) -> (Entity<CastleApp>, &'a mut VisualTestContext, LibrarySession) {
