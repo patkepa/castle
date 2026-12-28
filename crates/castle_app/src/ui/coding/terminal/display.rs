@@ -28,19 +28,19 @@ pub(super) fn palette(index: usize) -> Rgb {
     const ANSI: [u32; 16] = [
         PANEL,
         DANGER,
-        0x94c789,
-        0xe9c279,
-        ACCENT_HOVER,
-        0xc994e8,
-        0x67c5ca,
+        0xa4bf9d,
+        0xd6c08f,
+        0xa9b6cc,
+        0xc0abc9,
+        0x9fc0c2,
         TEXT_SECONDARY,
-        0x777e89,
+        MUTED,
         0xff9098,
-        0xafe3a6,
-        0xffda92,
-        0x94c4ff,
-        0xe4b4fa,
-        0x8be4e7,
+        0xbdd6b7,
+        0xeadbb2,
+        0xc3cfe2,
+        0xd8c6e0,
+        0xb9d6d8,
         TEXT,
     ];
     match index {
@@ -109,7 +109,7 @@ fn spans(content: RenderableContent<'_>, focused: bool) -> Vec<Span> {
             std::mem::swap(&mut fg, &mut bg);
         }
         if content.selection.is_some_and(|s| s.contains(cell.point)) {
-            bg = unpack(0x28517f);
+            bg = unpack(0x404040);
             fg = unpack(TEXT);
         }
         if focused

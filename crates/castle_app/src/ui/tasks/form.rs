@@ -29,11 +29,13 @@ use crate::{
         haptics,
         icons::icon,
         note_editor::FieldInput,
+        panel::PANEL_INSET,
         text_input::{TextInput, TextInputKind},
     },
 };
 
 mod inspector;
+mod summary;
 mod recovery;
 pub(super) use recovery::FormRecovery;
 mod schedule;
@@ -788,7 +790,9 @@ impl CastleApp {
                 .child(self.task_schedule_choices(form, cx))
                 .child(self.render_task_relations(form, library, cx))
             });
-        task_panel("task-form-panel", layout)
+        self.task_panel("task-form-panel", layout)
+            .p(px(PANEL_INSET))
+            .gap_3()
             .when(desktop, |panel| {
                 panel.child(
                     div()
@@ -995,62 +999,15 @@ fn form_error(text: &str) -> Div {
         .child(text.to_owned())
 }
 
-fn task_panel(id: &'static str, layout: super::PanelLayout) -> Stateful<Div> {
-    div()
-        .id(id)
-        .w(px(super::INSPECTOR_WIDTH))
-        .min_h_0()
-        .flex_none()
-        .when(layout == super::PanelLayout::FullScreen, |panel| {
-            panel.w_full().flex_1()
-        })
-        .flex()
-        .flex_col()
-        .gap_3()
-        .border_l_1()
-        .border_color(rgb(LINE))
-        .bg(rgb(PANEL))
-        .p_4()
-}
-
-fn inspector_metadata(task: &Task) -> [(&'static str, String); 7] {
-    let tags = task
-        .tags
-        .iter()
-        .filter(|tag| !is_reserved(tag))
-        .cloned()
-        .collect::<Vec<_>>()
-        .join(", ");
-    let target = task
-        .people
-        .first()
-        .map_or_else(String::new, |person| person.name.clone());
-    let cooperators = task
-        .people
-        .iter()
-        .skip(1)
-        .map(|person| person.name.clone())
-        .collect::<Vec<_>>()
-        .join(", ");
-    [
-        ("Final deadline", reserved_value(&task.tags, DEADLINE)),
-        (
-            "Repeat",
-            task.recurrence
-                .map(|r| repeat_label(Some(r)).to_owned())
-                .unwrap_or_default(),
-        ),
-        (
-            "Reminder",
-            task.reminder_minutes
-                .map(|n| reminder_label(Some(n)))
-                .unwrap_or_default(),
-        ),
-        ("Group", reserved_value(&task.tags, GROUP)),
-        ("Tags", tags),
-        ("Assignee", target),
-        ("Collaborators", cooperators),
-    ]
+impl CastleApp {
+    /// What holds the details of a task, or the form that edits it.
+    fn task_panel(&self, id: &'static str, layout: super::PanelLayout) -> Stateful<Div> {
+        self.side_panel()
+            .id(id)
+            .w_full()
+            .min_h_0()
+            .when(layout == super::PanelLayout::FullScreen, |panel| panel.flex_1())
+    }
 }
 
 /// The library supplies a reading prompt when a task has no preview. Leave

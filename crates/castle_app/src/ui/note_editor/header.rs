@@ -3,7 +3,8 @@
 
 use castle_runtime::{NoteForm, Selection, Unit};
 use gpui::{
-    AnyElement, Context, Entity, Focusable, FontWeight, Subscription, Window, div, prelude::*, rgb,
+    AnyElement, Bounds, Context, Entity, Focusable, Pixels, Subscription, Window, div, prelude::*,
+    px, rgb,
 };
 use gpui_kit::component::{
     Sizable, Size,
@@ -11,15 +12,21 @@ use gpui_kit::component::{
 };
 
 use super::{FormFactor, NoteEditor, NoteEvent};
-use crate::theme::*;
+use crate::{
+    theme::*,
+    ui::{notes::title_font, reading},
+};
 
 mod fields;
+mod sentence;
 
 pub(super) struct Header {
     fields: fields::Fields,
     pub(super) title: Entity<TextareaState>,
     refresh: bool,
     problem: Option<String>,
+    /// Where it was in the last frame.
+    pub(super) bounds: Option<Bounds<Pixels>>,
     _subscription: Subscription,
 }
 
@@ -87,6 +94,7 @@ impl NoteEditor {
             title,
             refresh: false,
             problem: None,
+            bounds: None,
             _subscription: subscription,
         });
     }
@@ -178,39 +186,12 @@ impl NoteEditor {
             return top.into_any_element();
         };
         let title = header.title.clone();
-        let title_row = div()
-            .w_full()
-            .text_size(metrics.note_title_size)
-            .line_height(metrics.note_title_line_height)
-            .font_weight(FontWeight::BOLD)
-            .text_color(rgb(TEXT));
-        let title_input = if let Some(form) = header.fields.form {
-            let label = match form {
-                NoteForm::Person => "Edit person",
-                NoteForm::Task => "Edit task",
-                NoteForm::Event => "Edit event",
-            };
-            let app = self.host.app.clone();
-            let button =
-                fields::control("note-record-form", label, label).on_click(move |_, window, cx| {
-                    let app = app.clone();
-                    window.defer(cx, move |window, cx| {
-                        let _ = app.update(cx, |app, cx| app.open_note_form(form, window, cx));
-                    });
-                });
-            div()
-                .child(
-                    title_row
-                        .debug_selector(|| "note-locked-title".into())
-                        .child(self.state.title().0.to_owned()),
-                )
-                .child(
-                    div().mt_1().flex().child(
-                        div()
-                            .debug_selector(|| "note-record-form".into())
-                            .child(button),
-                    ),
-                )
+        let gray = self.pen.gray(header.bounds).unwrap_or(TEXT);
+        let title_row = title_font(div(), metrics).w_full().text_color(rgb(gray));
+        let title_input = if header.fields.form.is_some() {
+            title_row
+                .debug_selector(|| "note-locked-title".into())
+                .child(self.state.title().0.to_owned())
         } else {
             // Textarea keeps an internal text inset even without its frame.
             let size = Size::XSmall;
@@ -231,25 +212,26 @@ impl NoteEditor {
                 }))
                 .child(
                     div().mx(-size.input_px()).child(
-                        Textarea::new(&title)
-                            .with_size(size)
-                            .appearance(false)
-                            .bordered(false)
-                            .w_full()
-                            .text_size(metrics.note_title_size)
-                            .line_height(metrics.note_title_line_height)
-                            .aria_label("Note title"),
+                        title_font(
+                            Textarea::new(&title)
+                                .with_size(size)
+                                .appearance(false)
+                                .bordered(false),
+                            metrics,
+                        )
+                        .w_full()
+                        .aria_label("Note title"),
                     ),
                 )
         };
+        let away = !self.focus.is_focused(window);
         top.w_full()
+            .pb(px(reading::FIRST_GAP))
+            .group(fields::HEAD)
             .key_context("CastleNoteHeader")
             // Kit propagates submit so a containing form can accept it.
             // This row is the form. It must not reach the body's Enter key.
             .on_action(|_: &input::Enter, _, _| {})
-            .pb_5()
-            .border_b_1()
-            .border_color(rgb(LINE))
             .capture_action(cx.listener(|view, _: &input::Undo, _, cx| {
                 cx.stop_propagation();
                 view.undo(true, cx);
@@ -267,7 +249,7 @@ impl NoteEditor {
                 window.focus_prev(cx);
             }))
             .child(title_input)
-            .child(header.fields.render(&self.state, &self.host, window, cx))
+            .child(header.fields.render(&self.state, &self.host, away, window, cx))
             .when_some(header.problem.clone(), |row, problem| {
                 row.child(
                     div()

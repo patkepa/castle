@@ -28,6 +28,30 @@ pub(super) fn plain_preview(source: &str) -> String {
         .replace('`', "")
 }
 
+/// The first paragraph of a note as plain words, without its headings,
+/// pictures, lists and tables.
+pub(super) fn opening(content: &str) -> Option<String> {
+    static EMPHASIS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(^|[\s(])[*_]([^*_\s][^*_\n]*)[*_]").unwrap());
+    static LISTED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^(#|\||>|!\[|[-*+]\s|\d+[.)]\s|-{3,}$|<)").unwrap());
+    let mut fenced = false;
+    let mut paragraph = String::new();
+    for line in content.lines().map(str::trim) {
+        let fence = line.starts_with("```") || line.starts_with("~~~");
+        fenced ^= fence;
+        let text = !fence && !fenced && !line.is_empty() && !LISTED.is_match(line);
+        if text {
+            paragraph.push_str(line);
+            paragraph.push(' ');
+        } else if !paragraph.is_empty() {
+            break;
+        }
+    }
+    let text = EMPHASIS.replace_all(&plain_preview(&paragraph), "$1$2").into_owned();
+    (!text.is_empty()).then_some(text)
+}
+
 /// The byte ranges of `text` that spell one of `tokens`, matched the way
 /// search matches: ignoring case and accents. Ranges are sorted and merged.
 pub(super) fn marks(text: &str, tokens: &[&str]) -> Vec<Range<usize>> {
@@ -72,6 +96,17 @@ pub(super) fn marks(text: &str, tokens: &[&str]) -> Vec<Range<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_note_opens_with_its_first_whole_paragraph() {
+        let note = "# Garden\n\n![A bench](assets/bench.webp)\n\n- [ ] Water\n\n\
+            Tall grasses create a *quiet corner*\nwithout a [wall](/note/wall). \n\nMore.";
+        assert_eq!(
+            opening(note).as_deref(),
+            Some("Tall grasses create a quiet corner without a wall.")
+        );
+        assert_eq!(opening("# Only a title\n\n```\ncode\n```\n"), None);
+    }
 
     #[test]
     fn previews_keep_meaning_without_markdown_destinations_or_checkboxes() {

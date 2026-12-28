@@ -9,7 +9,7 @@ use gpui::{
 use gpui_kit::base::text::editor_host::Caret;
 
 use super::{FormFactor, NoteEditor};
-use crate::theme::ACCENT;
+use crate::ui::brick::WHITE;
 
 mod keyboard;
 
@@ -163,8 +163,8 @@ impl NoteEditor {
                 handle.knob - point(radius, radius),
                 size(radius * 2., radius * 2.),
             );
-            window.paint_quad(fill(handle.stem, rgb(ACCENT)));
-            window.paint_quad(fill(circle, rgb(ACCENT)).corner_radii(radius));
+            window.paint_quad(fill(handle.stem, rgb(WHITE)));
+            window.paint_quad(fill(circle, rgb(WHITE)).corner_radii(radius));
         }
     }
 

@@ -1,6 +1,7 @@
 //! Changes: every edited file in one scroll, with comments on its lines.
 use super::view::{caption, column, row, thread_item};
 use super::{
+    composer::tool,
     review::{Place, Target},
     transcript::change_counts,
     *,
@@ -8,16 +9,21 @@ use super::{
 use crate::{
     theme::*,
     ui::{
-        controls::{button, icon_button, toolbar_button},
+        brick,
+        controls::{button, compact_button, icon_button, toolbar_button},
         icons::icon,
+        panel::PANEL_INSET,
+        sentence::{self, Sentence, count},
     },
 };
 use gpui::{
-    AnyElement, Div, ElementId, FontWeight, ListHorizontalSizingBehavior, SharedString, div, rgb,
+    AnyElement, Corners, Div, ElementId, ListHorizontalSizingBehavior, SharedString, div, rgb,
     uniform_list,
 };
+use gpui_kit::base::StyledExt;
 use gpui_kit::component::{
     Disableable,
+    button::Button,
     diff::{Diff, DiffAnnotation, DiffFile, DiffHunkSeparator},
     menu::DropdownMenu,
     tooltip::Tooltip,
@@ -35,6 +41,29 @@ pub(super) fn line_counts(status: &castle_runtime::coding::git::Status) -> (usiz
         })
 }
 
+/// "42 lines added and 11 removed in 3 files on main."
+fn summary(status: &castle_runtime::coding::git::Status) -> Sentence {
+    let (added, removed) = line_counts(status);
+    let lines = |number: usize| count(number as i64, "One line", "lines");
+    let sentence = Sentence::default();
+    let sentence = match (added, removed) {
+        (0, 0) => sentence.words("Changes"),
+        (_, 0) => sentence.strong(lines(added)).words("added"),
+        (0, _) => sentence.strong(lines(removed)).words("removed"),
+        _ => sentence
+            .strong(lines(added))
+            .words("added and")
+            .strong(removed.to_string())
+            .words("removed"),
+    };
+    sentence
+        .words("in")
+        .strong(count(status.changes.len() as i64, "one file", "files"))
+        .words("on")
+        .strong(status.branch.clone())
+        .words(".")
+}
+
 /// Draws one part of the diff, unless there is nothing to show there.
 type Draw<'a> =
     &'a mut dyn FnMut(&CastleApp, &Thread, &mut Context<CastleApp>) -> Option<AnyElement>;
@@ -43,89 +72,43 @@ type Draw<'a> =
 fn mark(status: &str) -> (&'static str, &'static str, u32) {
     match status.trim() {
         "??" | "A" | "AM" => ("A", "Added", patch::ADDED),
-        "D" | "AD" | "MD" => ("D", "Deleted", patch::REMOVED),
-        "UU" | "AA" | "DD" | "AU" | "UA" | "DU" | "UD" => ("!", "Conflicted", WAITING),
-        _ => ("M", "Modified", ACCENT_HOVER),
+        "D" | "AD" | "MD" => ("D", "Deleted", MUTED),
+        "UU" | "AA" | "DD" | "AU" | "UA" | "DU" | "UD" => ("!", "Conflicted", DANGER),
+        _ => ("M", "Modified", MUTED),
     }
 }
 
 impl CastleApp {
-    /// Beside the panel's title.
-    pub(super) fn code_changes_summary(
-        &self,
-        t: &Thread,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let Some(status) = &t.repo.status else {
-            return vec![];
-        };
-        let count = status.changes.len();
+    /// Folds or opens every file at once. Stands beside the panel's title.
+    pub(super) fn code_changes_fold(&self, t: &Thread, cx: &mut Context<Self>) -> Option<Button> {
         let diff = t.review.diff.read(cx);
-        let paths = t.repo.patches.iter().map(|patch| &patch.path);
-        let all_collapsed = paths.clone().all(|path| diff.is_file_collapsed(path));
-        let label = if all_collapsed {
-            "Expand all"
-        } else {
-            "Collapse all"
-        };
-        let mut views = vec![];
-        if count > 0 {
-            let files = if count == 1 { "file" } else { "files" };
-            let (added, removed) = line_counts(status);
-            let counts = change_counts(added, removed);
-            views.push(
-                caption(format!("{count} {files}"))
-                    .flex_none()
-                    .into_any_element(),
-            );
-            views.extend(counts.map(IntoElement::into_any_element));
+        let mut paths = t.repo.patches.iter().map(|patch| &patch.path);
+        if t.repo.source.is_some() || paths.len() < 2 {
+            return None;
         }
-        views.push(div().flex_1().into_any_element());
-        if t.repo.source.is_none() && paths.len() > 1 {
-            views.push(
-                button("code-collapse", label)
-                    .text_color(rgb(MUTED))
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        let diff = app.coding.current().review.diff.clone();
-                        diff.update(cx, |diff, cx| {
-                            diff.set_all_files_collapsed(!all_collapsed, cx);
-                        });
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-            );
-        }
-        views
+        let folded = paths.all(|path| diff.is_file_collapsed(path));
+        let label = if folded { "Expand all" } else { "Collapse all" };
+        Some(
+            tool("code-collapse")
+                .debug_selector(|| "code-collapse".into())
+                .label(label)
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    let diff = app.coding.current().review.diff.clone();
+                    diff.update(cx, |diff, cx| {
+                        diff.set_all_files_collapsed(!folded, cx);
+                    });
+                    cx.notify();
+                })),
+        )
     }
 
-    pub(super) fn code_changes(&self, t: &Thread, cx: &mut Context<Self>) -> Div {
-        if let Some(source) = &t.repo.source {
-            return self.code_source(t, source, cx);
+    /// Below the title, what changed in one sentence and what to do with it.
+    pub(super) fn code_changes_about(&self, t: &Thread, cx: &mut Context<Self>) -> Option<Div> {
+        let status = t.repo.status.as_ref()?;
+        if t.repo.source.is_some() || status.changes.is_empty() {
+            return None;
         }
-        let view = column().flex_1().min_h_0();
-        let Some(status) = &t.repo.status else {
-            let view = view.children(self.outside_comments(t, cx));
-            return view.child(caption(if t.repo.loading {
-                "Reading Git status…"
-            } else {
-                "No Git status available. Turn patches are shown in the conversation."
-            }));
-        };
-        if status.changes.is_empty() {
-            return view.children(self.outside_comments(t, cx)).child(
-                column()
-                    .flex_1()
-                    .items_center()
-                    .justify_center()
-                    .child(icon("tick-circle", 20, MUTED))
-                    .child(div().text_sm().child("No changes"))
-                    .child(caption(format!(
-                        "Edits on {} will show here.",
-                        status.branch
-                    ))),
-            );
-        }
-        let mut drafts = row().flex_wrap().gap_1();
+        let mut drafts = row().flex_wrap().gap(px(6.));
         for (id, label, text) in [
             (
                 "code-commit-draft",
@@ -139,7 +122,8 @@ impl CastleApp {
             ),
         ] {
             drafts = drafts.child(
-                button(id, label)
+                compact_button(id, label, false)
+                    .debug_selector(move || id.into())
                     .disabled(t.busy() || t.has_draft(cx))
                     .on_click(cx.listener(move |app, _, window, cx| {
                         let beside = app.code_review_width(window).is_some();
@@ -154,20 +138,67 @@ impl CastleApp {
                     })),
             );
         }
-        let committed = status.base != status.head;
-        let view = view
-            .child(drafts)
-            .when(committed, |view| {
-                view.child(
-                    caption("Includes commits since this worktree branched off.")
-                        .debug_selector(|| "code-changes-since".into()),
-                )
-            })
-            .children(self.outside_comments(t, cx));
-        if t.repo.patches.is_empty() {
-            return view.child(caption("Reading changes…"));
+        let sentence = self.sentence("code-changes", &summary(status), sentence::ASIDE, cx);
+        Some(
+            column()
+                .gap(px(14.))
+                .child(sentence)
+                .when(status.base != status.head, |view| {
+                    view.child(
+                        caption("Includes commits since this worktree branched off.")
+                            .debug_selector(|| "code-changes-since".into()),
+                    )
+                })
+                .child(drafts),
+        )
+    }
+
+    /// The files with their changed lines. Beside the conversation they lie on
+    /// a stone of their own.
+    pub(super) fn code_changes(&self, t: &Thread, beside: bool, cx: &mut Context<Self>) -> Div {
+        let (ground, inset) = if beside {
+            (PANEL, PANEL_INSET)
+        } else {
+            (CANVAS, 0.)
+        };
+        let view = column()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .bg(rgb(ground))
+            .when(beside, |view| {
+                view.corner_radii(Corners {
+                    bottom_right: brick::OUTER_CORNER,
+                    ..Corners::all(brick::CORNER)
+                })
+            });
+        if let Some(source) = &t.repo.source {
+            return view.child(self.code_source(t, source, inset, cx));
         }
-        view.child(self.code_diff(t, cx))
+        let view = view.when(t.repo.patches.is_empty() && beside, |view| view.pt(px(16.)));
+        let Some(status) = &t.repo.status else {
+            let view = view.children(self.outside_comments(t, cx));
+            let text = if t.repo.loading {
+                "Reading Git status…"
+            } else {
+                "This folder has no Git repository. What an agent changes shows in the conversation."
+            };
+            return view.child(caption(text).px(px(inset)));
+        };
+        if status.changes.is_empty() {
+            return view.children(self.outside_comments(t, cx)).child(
+                caption(format!(
+                    "Nothing has changed yet. Edits on {} will show here.",
+                    status.branch
+                ))
+                .px(px(inset)),
+            );
+        }
+        let view = view.children(self.outside_comments(t, cx));
+        if t.repo.patches.is_empty() {
+            return view.child(caption("Reading changes…").px(px(inset)));
+        }
+        view.child(self.code_diff(t, ground, cx))
     }
 
     /// Comments whose file is no longer among the changes.
@@ -179,7 +210,7 @@ impl CastleApp {
             .collect()
     }
 
-    fn code_diff(&self, t: &Thread, cx: &mut Context<Self>) -> Div {
+    fn code_diff(&self, t: &Thread, ground: u32, cx: &mut Context<Self>) -> Div {
         let mut annotations = vec![];
         // Comments off their own line say which one they were written on.
         let mut moved = HashSet::new();
@@ -218,11 +249,12 @@ impl CastleApp {
             })
             .child(
                 Diff::new(&t.review.diff)
-                    .rounded_md()
+                    .border_0()
                     .overflow_hidden()
-                    .bg(rgb(CANVAS))
+                    .bg(rgb(ground))
                     .font_family(CODE_FONT)
-                    .text_size(px(12.))
+                    .text_size(px(11.5))
+                    .line_height(px(20.))
                     .soft_wrap(true)
                     // The line numbers say how much was left out.
                     .hunk_separator(DiffHunkSeparator::Simple)
@@ -282,9 +314,8 @@ impl CastleApp {
                 div()
                     .id(("code-file-status", index))
                     .flex_none()
-                    .w(px(12.))
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .w(px(14.))
+                    .text_size(px(12.))
                     .text_color(rgb(color))
                     .aria_label(what)
                     .child(letter),
@@ -298,6 +329,7 @@ impl CastleApp {
                             .max_w_full()
                             .truncate()
                             .text_size(px(13.))
+                            .text_color(rgb(TEXT))
                             .child(SharedString::from(name.to_owned())),
                     )
                     .child(caption(folder.to_owned()).min_w_0().truncate()),
@@ -384,14 +416,24 @@ impl CastleApp {
             .into_any_element()
     }
 
-    fn code_source(&self, t: &Thread, source: &repository::Source, cx: &mut Context<Self>) -> Div {
+    fn code_source(
+        &self,
+        t: &Thread,
+        source: &repository::Source,
+        inset: f32,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let target = Target::file(source.path.to_string());
         let (path, lines, line) = (source.path.clone(), source.lines.clone(), source.line);
         column()
             .flex_1()
             .min_h_0()
+            .gap(px(4.))
             .child(
                 row()
+                    .flex_none()
+                    .px(px((inset - 7.).max(0.)))
+                    .pt(px(8.))
                     .child(
                         icon_button("code-back-files", "arrow-left", "Back to changes", false)
                             .on_click(cx.listener(|app, _, _, cx| {
@@ -404,7 +446,7 @@ impl CastleApp {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_sm()
+                            .text_size(px(13.))
                             .child(source.path.clone()),
                     )
                     .child(
@@ -414,19 +456,16 @@ impl CastleApp {
                             })),
                     ),
             )
-            .children(self.source_comments(t, &source.path, cx))
+            .children(self.source_comments(t, &source.path, cx).into_iter().map(|comment| {
+                div().px(px(inset)).child(comment)
+            }))
             .child(
                 div()
                     .debug_selector(|| "code-source".into())
                     .flex_1()
                     .min_h_0()
-                    .py_2()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(rgb(LINE))
-                    .bg(rgb(PANEL))
                     .overflow_hidden()
-                    .text_size(px(12.))
+                    .text_size(px(11.5))
                     .line_height(px(19.))
                     .font_family(CODE_FONT)
                     .child(
@@ -452,6 +491,33 @@ impl CastleApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_summary_leaves_out_what_did_not_happen() {
+        use castle_runtime::coding::git::{Change, Status};
+        let change = |added, removed| Change {
+            path: "src/a.rs".into(),
+            status: "M".into(),
+            added,
+            removed,
+        };
+        for (changes, expected) in [
+            (
+                vec![change(40, 11), change(2, 0)],
+                "42 lines added and 11 removed in 2 files on main.",
+            ),
+            (vec![change(1, 0)], "One line added in one file on main."),
+            (vec![change(0, 3)], "3 lines removed in one file on main."),
+            (vec![change(0, 0)], "Changes in one file on main."),
+        ] {
+            let status = Status {
+                branch: "main".into(),
+                changes,
+                ..Default::default()
+            };
+            assert_eq!(summary(&status).text(), expected);
+        }
+    }
 
     #[test]
     fn marks_name_what_happened_to_a_file() {

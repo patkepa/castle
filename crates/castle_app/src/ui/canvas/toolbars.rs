@@ -4,7 +4,7 @@ use super::{CastleApp, OpenCanvas, PlacementTool, elements::tools};
 use crate::{
     theme::*,
     ui::{
-        icons::icon,
+        icons::glyph,
         ink::{self, Dock},
     },
 };
@@ -216,25 +216,54 @@ impl CastleApp {
         active: &OpenCanvas,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> (Layout, Div) {
+    ) -> (Layout, Vec<Div>, Div) {
         let dock = window.use_keyed_state("canvas-toolbars", cx, Dock::new);
         let saved = self.library_state.canvas_tool_edges();
         let edges = saved.map(|edge| dock.read(cx).edge(edge));
         let room = active.scroll.bounds().size;
-        let layout = Layout::new(
+        let fit = active.fit();
+        // Keep the default tools above a wide board. A custom placement or
+        // a touch hold uses the board edges, including during drag previews.
+        let above = edges == [Edge::Bottom, Edge::Right] && !self.policy().hold_to_move_tools;
+        let cards = above && fit.cards;
+        let pens = above && fit.pens;
+        let mut layout = Layout::new(
             room,
             self.metrics().canvas_action,
-            self.policy().show_canvas_zoom_controls,
+            !fit.cards && self.policy().show_canvas_zoom_controls,
             edges,
         );
-        let placement = layout.placement.container().child(Dock::rail(
+        let mut header = Vec::new();
+        let mut layer = div().absolute().inset_0();
+        let placement = if cards {
+            layout.insets.bottom = px(0.);
+            let stones = self.card_tools(active, fit.map, px(42.), cx);
+            div()
+                .debug_selector(|| "canvas-tools".into())
+                .flex()
+                .flex_none()
+                .gap(px(crate::ui::brick::GAP))
+                .children(
+                    stones
+                        .into_iter()
+                        .map(|(button, on)| self.on_choice(button, on)),
+                )
+        } else {
+            self.placement_tools(active, &layout.placement, cx)
+        };
+        let placement = Dock::rail(
             &dock,
-            self.placement_tools(active, &layout.placement, cx),
+            placement,
             saved[0],
-            Some((layout.drawing.edge, layout.drawing.bounds)),
+            (!pens).then_some((layout.drawing.edge, layout.drawing.bounds)),
             self,
             cx,
-        ));
+        );
+        if cards {
+            header.push(placement);
+        } else {
+            layer = layer.child(layout.placement.container().child(placement));
+        }
 
         let app = cx.weak_entity();
         let ink = ink::Toolbar::new(
@@ -246,37 +275,41 @@ impl CastleApp {
             },
         );
         let drawing = &layout.drawing;
-        let rail = ink
-            .rail(drawing.columns, horizontal(drawing.edge), None)
-            .debug_selector(|| "canvas-drawing-tools".into());
-        let drawing = drawing
-            .container()
-            .child(Dock::rail(
-                &dock,
-                rail,
-                saved[1],
-                Some((layout.placement.edge, layout.placement.bounds)),
-                self,
-                cx,
-            ))
-            .children(ink.settings(
+        let rail = if pens {
+            layout.insets.right = px(0.);
+            ink.stones(self)
+        } else {
+            ink.rail(drawing.columns, horizontal(drawing.edge), None)
+        };
+        let rail = Dock::rail(
+            &dock,
+            rail.debug_selector(|| "canvas-drawing-tools".into()),
+            saved[1],
+            (!cards).then_some((layout.placement.edge, layout.placement.bounds)),
+            self,
+            cx,
+        );
+        let saved_colors = &self.library_state.preferences().saved_drawing_colors;
+        if pens {
+            let palette = ink.settings(room, saved_colors, cx);
+            header.push(rail.relative().children(palette.map(|settings| {
+                super::course::below("canvas-ink-in", gpui::Anchor::TopRight, settings)
+            })));
+        } else {
+            layer = layer.child(drawing.container().child(rail).children(ink.settings(
                 drawing.settings_room(room, &layout.insets),
-                &self.library_state.preferences().saved_drawing_colors,
+                saved_colors,
                 cx,
-            ));
-        let layer = div()
-            .absolute()
-            .inset_0()
-            .child(placement)
-            .child(drawing)
-            .child(Dock::region(dock, cx, move |app, drag, cx| {
-                let edges = saved.map(|edge| drag.destination(edge));
-                if app.update_preference(UpdateViewPreference::CanvasToolEdges(edges), cx) {
-                    app.library_state.move_canvas_tools(edges);
-                    cx.notify();
-                }
-            }));
-        (layout, layer)
+            )));
+        }
+        let layer = layer.child(Dock::region(dock, cx, move |app, drag, cx| {
+            let edges = saved.map(|edge| drag.destination(edge));
+            if app.update_preference(UpdateViewPreference::CanvasToolEdges(edges), cx) {
+                app.library_state.move_canvas_tools(edges);
+                cx.notify();
+            }
+        }));
+        (layout, header, layer)
     }
 
     fn placement_tools(&self, active: &OpenCanvas, layout: &Rail, cx: &Context<Self>) -> Div {
@@ -317,7 +350,11 @@ impl CastleApp {
                             .when(!across, |b| b.border_l_2())
                     })
                     .border_color(rgb(if selected { ACCENT } else { LINE }))
-                    .child(icon(name, 16, if selected { ACCENT_HOVER } else { MUTED }));
+                    .child(glyph(
+                        if name == "select" { "pointer" } else { name },
+                        15.,
+                        if selected { TEXT } else { QUIET },
+                    ));
                 let app = cx.weak_entity();
                 ink::activate(control, move |window, cx| {
                     let _ = app.update(cx, |this, cx| {
@@ -337,7 +374,7 @@ impl CastleApp {
             .when(active.drawing.tool.is_none(), |b| {
                 b.tooltip("Add element (A)")
             })
-            .child(icon("plus", 16, TEXT_SECONDARY));
+            .child(glyph("plus", 15., TEXT_SECONDARY));
         let app = cx.weak_entity();
         rail.child(ink::activate(add, move |window, cx| {
             let _ = app.update(cx, |this, cx| this.open_element_picker(None, window, cx));

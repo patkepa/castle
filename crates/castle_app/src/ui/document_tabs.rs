@@ -11,6 +11,7 @@ use super::{
     controls::toolbar_button,
     icons::icon,
     notes::reader_note,
+    panel::afloat,
     route_history::{Destination, Navigation},
 };
 use crate::{route::Route, theme::*};
@@ -621,15 +622,13 @@ impl Render for TabPreview {
             .position(window.mouse_position() + gpui::point(px(10.), px(12.)))
             .snap_to_window_with_margin(px(4.))
             .child(
-                div()
+                afloat(div())
                     .debug_selector(|| "tab-drag-preview".into())
-                    .px_3()
-                    .py_1()
-                    .rounded_md()
-                    .bg(rgb(ACTIVE))
-                    .shadow_md()
+                    .px(px(14.))
+                    .py(px(6.))
                     .text_color(rgb(TEXT))
-                    .text_size(px(13.))
+                    .text_size(px(UI_SIZE))
+                    .line_height(px(UI_LINE))
                     .max_w(px(180.))
                     .truncate()
                     .child(self.0.clone()),

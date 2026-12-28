@@ -1,5 +1,5 @@
-//! How a task card looks: its frame in the colour of its status, and a face
-//! whose status, title, date, estimate and checklist are edited in place.
+//! How a task card looks: its mark and title, then what is known about it.
+//! Status, title, date, estimate and checklist are edited in place.
 
 use std::time::Duration;
 
@@ -8,15 +8,19 @@ use castle_runtime::{
 };
 use chrono::Local;
 use gpui::{
-    Animation, AnimationExt, AnyElement, BoxShadow, Context, Div, FontWeight, MouseButton, Pixels,
-    Role, SharedString, Stateful, Window, div, ease_out_quint, point, prelude::*, px, relative,
-    rgb, rgba,
+    Animation, AnimationExt, AnyElement, Context, Div, FontWeight, MouseButton, Role, SharedString,
+    Stateful, Window, div, ease_out_quint, prelude::*, px, rgb, rgba,
 };
 
 use super::{
     super::{
-        CanvasText, CastleApp, OpenCanvas, connections::Source, edge_path::Side, geometry::Rect,
-        geometry::display, structured::MarkdownLayout, viewport::zoomed_font_size,
+        CanvasText, CastleApp, OpenCanvas,
+        connections::Source,
+        edge_path::Side,
+        frame::CARD_BORDER,
+        geometry::{Rect, display},
+        structured::{CARD_LINE, CARD_SIDES, CARD_TEXT, CARD_TOP, MarkdownLayout},
+        viewport::zoomed_font_size,
     },
     TASK_CARD_SIZE, TaskLink,
     menu::TaskField,
@@ -24,13 +28,13 @@ use super::{
 use crate::{
     theme::*,
     ui::{
-        icons::{icon, motion},
+        brick::{INK, Inks},
+        icons::icon,
         tasks::{
-            due_color, due_label,
             fields::estimate_label,
             readable_status,
             relations::{parent_title, waiting_label},
-            status_color, status_icon, task_date,
+            stone,
         },
     },
 };
@@ -38,45 +42,25 @@ use crate::{
 /// Below this zoom the controls are too small to aim at, so the whole card
 /// is a handle for selecting and moving it.
 pub(in crate::ui::canvas) const CONTROL_ZOOM: f64 = 0.45;
-const SURFACE: u32 = 0x151515;
-/// A chip that offers to set something, on the card's surface.
-const UNSET: u32 = 0x8c8c8c;
 const PULSE: Duration = Duration::from_millis(700);
 
 // Board units.
-const PADDING: f64 = 13.;
-const HEADER: f64 = 20.;
-const TITLE_LINE: f64 = 19.;
-const LINE: f64 = 18.;
-const CHIP: f64 = 22.;
-const BAR: f64 = 3.;
-const GAP: f64 = 7.;
-/// The checkbox and the space after it.
-const INDENT: f64 = 27.;
+const TITLE_LINE: f64 = 20.;
+/// The status and the task this one is part of.
+const DETAILS: f64 = 20.;
+const LINE: f64 = CARD_LINE as f64;
+/// The date, the estimate and the steps at the bottom of the card.
+const FOOT: f64 = 22.;
+const GAP: f64 = 5.;
+/// The mark and the space after it.
+const INDENT: f64 = 25.;
+/// How far the ground of a word reaches beyond it.
+const REACH: f64 = 6.;
 
-/// The colour a status gives a card's frame and the arrows leaving it.
-pub(in crate::ui::canvas) fn status_ink(status: TaskStatus) -> u32 {
-    match status {
-        // Work not started stays quiet beside work under way.
-        TaskStatus::Todo => 0x9a9a9a,
-        status => status_color(status),
-    }
-}
-
-/// A card lit in the colour of the status just chosen on it.
+/// A card lit because a status was just chosen on it.
 pub(in crate::ui::canvas) struct Pulse {
     task_id: String,
-    ink: u32,
     serial: u64,
-}
-
-/// What the frame of a task card shows besides its status.
-#[derive(Clone, Copy)]
-pub(in crate::ui::canvas) struct FrameState {
-    /// The colour the card was given on the board.
-    pub(in crate::ui::canvas) accent: Option<u32>,
-    pub(in crate::ui::canvas) selected: bool,
-    pub(in crate::ui::canvas) hovered: bool,
 }
 
 /// How far a task has come: its sub-tasks and checklist items done, of all.
@@ -96,16 +80,20 @@ pub(super) fn progress(library: &AppSnapshot, task: &Task) -> (usize, usize) {
     (done, total)
 }
 
-/// How many lines fit between the title and the chips of a card.
-pub(super) fn body_lines(size: (i64, i64), title: &str, progress: bool) -> usize {
-    let width = (size.0 as f64 - 2. * PADDING - INDENT).max(1.);
-    let title_lines = if title.chars().count() as f64 * 7.6 > width {
+/// How wide the words on a card can be.
+fn text_width(width: i64) -> f64 {
+    (width as f64 - 2. * (CARD_BORDER + CARD_SIDES as f64) - INDENT).max(1.)
+}
+
+/// How many lines fit between the status and the date of a card.
+pub(super) fn body_lines(size: (i64, i64), title: &str) -> usize {
+    let title_lines = if title.chars().count() as f64 * 8.4 > text_width(size.0) {
         2.
     } else {
         1.
     };
-    let bar = if progress { BAR + GAP } else { 0. };
-    let taken = 2. * PADDING + HEADER + title_lines * TITLE_LINE + CHIP + bar + 3. * GAP;
+    let around = 2. * (CARD_BORDER + CARD_TOP as f64);
+    let taken = around + title_lines * TITLE_LINE + DETAILS + FOOT + 2. * GAP;
     ((size.1 as f64 - taken) / LINE).floor().max(0.) as usize
 }
 
@@ -129,46 +117,15 @@ fn next_items(items: &[TaskSubtask], shown: usize) -> Vec<(usize, &TaskSubtask)>
     listed
 }
 
-/// The round status mark on a task card and in its menu.
-pub(super) fn status_mark(status: TaskStatus, scale: impl Fn(f64) -> Pixels) -> Div {
-    let ink = status_ink(status);
-    let mark = div()
-        .relative()
-        .size(scale(16.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .border(scale(1.6))
-        .border_color(rgb(ink));
-    match status {
-        TaskStatus::Todo => mark,
-        TaskStatus::InProgress => mark.child(div().size(scale(7.)).rounded_full().bg(rgb(ink))),
-        TaskStatus::InReview => mark.child(
-            div()
-                .size(scale(7.))
-                .rounded_full()
-                .border(scale(1.6))
-                .border_color(rgb(ink)),
-        ),
-        TaskStatus::Blocked => {
-            mark.child(div().w(scale(7.)).h(scale(2.)).rounded_full().bg(rgb(ink)))
-        }
-        TaskStatus::Done => mark.bg(rgb(ink)),
-        TaskStatus::Failed | TaskStatus::Cancelled => mark
-            .border_0()
-            .child(icon(status_icon(status), 16, ink).size(scale(16.))),
-    }
-    .child(motion::check(
-        status == TaskStatus::Done,
-        scale(14.),
-        CANVAS,
-    ))
-}
-
 /// A clickable part of a card, which moves the card only when it is not live.
-fn control(name: &str, node: &str, label: String, live: bool, tab_stop: bool) -> Stateful<Div> {
+fn control(
+    name: &str,
+    node: &str,
+    label: String,
+    inks: Inks,
+    live: bool,
+    tab_stop: bool,
+) -> Stateful<Div> {
     let id = SharedString::from(format!("canvas-task-{name}-{node}"));
     let selector = id.to_string();
     div()
@@ -184,76 +141,38 @@ fn control(name: &str, node: &str, label: String, live: bool, tab_stop: bool) ->
         .when(live && tab_stop, |control| {
             control
                 .tab_index(0)
-                .focus_visible(|control| control.bg(rgba(0xffffff2e)))
+                .focus_visible(move |control| control.bg(rgba(inks.pointed)))
         })
 }
 
 impl CastleApp {
-    /// Gives a card the frame of a task: rounded, raised off the board, and
-    /// outlined in the colour of its status.
+    /// Lets a card know when it is pointed at, and lights it for a moment
+    /// when its status changes.
     pub(in crate::ui::canvas) fn frame_task_card(
         &self,
         card: Stateful<Div>,
         active: &OpenCanvas,
         node: &CanvasNode,
         task: &Task,
-        state: FrameState,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let zoom = active.viewport.zoom;
-        let scale = |size: f64| px(display(size * zoom));
-        let ink = status_ink(task.status);
-        let raised = state.hovered || state.selected;
-        let shadow = |color: gpui::Rgba, y: f64, blur: f64, spread: f64| BoxShadow {
-            color: color.into(),
-            offset: point(px(0.), scale(y)),
-            blur_radius: scale(blur),
-            spread_radius: scale(spread),
-            inset: false,
-        };
-        let mut shadows = vec![if raised {
-            shadow(rgba(0x000000b0), 10., 26., 0.)
-        } else {
-            shadow(rgba(0x00000080), 3., 10., 0.)
-        }];
-        if raised {
-            // Light in the status colour lifts the card under the pointer.
-            shadows.push(shadow(rgba(ink << 8 | 0x2e), 0., 22., 1.));
-        }
-        if state.selected {
-            shadows.push(shadow(rgb(ACCENT_HOVER), 0., 0., 1.8));
-        }
-        let tint = state
-            .accent
-            .map_or(rgba(ink << 8 | 0x0f), |accent| rgba(accent << 8 | 0x24));
         let id = node.id.clone();
+        let light = self.card_inks(node).title << 8 | 0x3a;
         let pulse = active
             .pulse
             .as_ref()
             .filter(|pulse| pulse.task_id == task.id && !cx.reduce_motion())
             .map(|pulse| {
-                div()
-                    .absolute()
-                    .inset_0()
-                    .rounded(scale(11.))
-                    .border(scale(2.))
-                    .border_color(rgb(pulse.ink))
-                    .bg(rgba(pulse.ink << 8 | 0x33))
-                    .with_animation(
-                        ("canvas-task-pulse", pulse.serial),
-                        Animation::new(PULSE).with_easing(ease_out_quint()),
-                        |light, shown| light.opacity(1. - shown),
-                    )
+                div().absolute().inset_0().bg(rgba(light)).with_animation(
+                    ("canvas-task-pulse", pulse.serial),
+                    Animation::new(PULSE).with_easing(ease_out_quint()),
+                    |light, shown| light.opacity(1. - shown),
+                )
             });
-        card.border(scale(1.2))
-            .border_color(rgba(ink << 8 | if raised { 0xe6 } else { 0x73 }))
-            .rounded(scale(12.))
-            .bg(rgb(SURFACE).blend(tint))
-            .shadow(shadows)
-            .on_hover(
-                cx.listener(move |this, over: &bool, _, cx| this.hover_task_card(&id, *over, cx)),
-            )
-            .children(pulse)
+        card.on_hover(
+            cx.listener(move |this, over: &bool, _, cx| this.hover_task_card(&id, *over, cx)),
+        )
+        .children(pulse)
     }
 
     fn hover_task_card(&mut self, node: &str, over: bool, cx: &mut Context<Self>) {
@@ -285,7 +204,6 @@ impl CastleApp {
         let serial = active.pulse.as_ref().map_or(0, |pulse| pulse.serial) + 1;
         active.pulse = Some(Pulse {
             task_id: task_id.to_owned(),
-            ink: status_ink(status),
             serial,
         });
         let timer = cx.background_executor().timer(PULSE);
@@ -319,14 +237,13 @@ impl CastleApp {
     ) -> AnyElement {
         let zoom = active.viewport.zoom;
         let scale = |size: f64| px(display(size * zoom));
-        let (done, total) = progress(library, task);
-        let ink = status_ink(task.status);
         let rect = active.rect_for(node);
-        let lines = body_lines((rect.width, rect.height), &task.title, total > 0);
+        let lines = body_lines((rect.width, rect.height), &task.title);
         let layout = MarkdownLayout {
             zoom,
-            width: px((rect.width as f64 - 2. * PADDING - INDENT).max(1.) as f32),
+            width: px(text_width(rect.width) as f32),
             measuring: false,
+            inks: self.card_inks(node),
             text: window.text_system(),
             heights: None,
         };
@@ -334,37 +251,14 @@ impl CastleApp {
         div()
             .size_full()
             .min_h_0()
-            .p(scale(PADDING))
+            .px(scale(CARD_SIDES.into()))
+            .py(scale(CARD_TOP.into()))
             .flex()
             .flex_col()
-            .gap(scale(GAP))
-            .child(self.task_card_header(library, active, node, task, window, cx))
             .child(self.task_card_title(active, node, task, window, cx))
+            .child(self.task_card_details(library, active, node, task, window, cx))
             .child(body)
-            .when(total > 0, |face| {
-                let share = done as f32 / total as f32;
-                let ink = if done == total {
-                    status_ink(TaskStatus::Done)
-                } else {
-                    ink
-                };
-                face.child(
-                    div()
-                        .flex_none()
-                        .h(scale(BAR))
-                        .w_full()
-                        .rounded_full()
-                        .bg(rgba(0xffffff1a))
-                        .child(
-                            div()
-                                .h_full()
-                                .w(relative(share))
-                                .rounded_full()
-                                .bg(rgb(ink)),
-                        ),
-                )
-            })
-            .child(self.task_card_chips(active, node, task, (done, total), window, cx))
+            .child(self.task_card_foot(library, active, node, task, window, cx))
             .into_any_element()
     }
 
@@ -379,7 +273,7 @@ impl CastleApp {
 
     /// The status, which opens the other statuses, then the parent's title
     /// and, under the pointer, a sub-task to add and the task's details.
-    fn task_card_header(
+    fn task_card_details(
         &self,
         library: &AppSnapshot,
         active: &OpenCanvas,
@@ -390,38 +284,31 @@ impl CastleApp {
     ) -> Div {
         let zoom = active.viewport.zoom;
         let scale = |size: f64| px(display(size * zoom));
-        let ink = status_ink(task.status);
+        let inks = self.card_inks(node);
         let selected = active.selected.contains(&node.id);
         let live = self.task_controls_live(active, task);
         let open = active.task_menu_on(&node.id, TaskField::Status);
-        let pill = control(
+        let status = control(
             "status",
             &node.id,
             format!("Status, {}", readable_status(task.status)),
+            inks,
             live,
             selected,
         )
-        .h(scale(HEADER))
-        .pl(scale(8.))
-        .pr(scale(5.))
-        .flex()
-        .items_center()
-        .gap(scale(3.))
-        .rounded_full()
-        .bg(rgba(ink << 8 | if open { 0x4d } else { 0x26 }))
-        .text_color(rgb(ink))
-        .text_size(zoomed_font_size(10.5, zoom))
-        .line_height(scale(HEADER))
+        .px(scale(REACH))
+        .rounded(scale(5.))
+        .when(open, |status| status.bg(rgba(inks.pointed)))
+        .text_color(rgb(inks.body))
         .font_weight(FontWeight::MEDIUM)
         .child(CanvasText::new(readable_status(task.status), zoom))
-        .child(icon("chevron-down", 12, ink).size(scale(11.)))
-        .when(live, |pill| {
-            pill.hover(|pill| pill.bg(rgba(ink << 8 | 0x47)))
+        .when(live && !open, |status| {
+            status.hover(move |status| status.bg(rgba(inks.pointed)))
         });
         let shown = active.shows_card_tools(&node.id);
         let tool = |name: &'static str, glyph: &'static str, label: &'static str| {
-            control(name, &node.id, label.to_owned(), live && shown, selected)
-                .size(scale(HEADER))
+            control(name, &node.id, label.to_owned(), inks, live && shown, selected)
+                .size(scale(DETAILS))
                 .flex_none()
                 .flex()
                 .items_center()
@@ -429,9 +316,9 @@ impl CastleApp {
                 .rounded(scale(5.))
                 .opacity(if shown { 1. } else { 0. })
                 .when(live && shown, |tool| {
-                    tool.hover(|tool| tool.bg(rgba(0xffffff1f)))
+                    tool.hover(move |tool| tool.bg(rgba(inks.pointed)))
                 })
-                .child(icon(glyph, 14, TEXT_SECONDARY).size(scale(13.)))
+                .child(icon(glyph, 14, inks.body).size(scale(13.)))
         };
         let bounds = Rect::from(node);
         let below = Rect {
@@ -451,17 +338,19 @@ impl CastleApp {
         let details = node.id.clone();
         div()
             .flex_none()
-            .h(scale(HEADER))
+            .h(scale(DETAILS))
+            .pl(scale(INDENT - REACH))
             .flex()
             .items_center()
-            .gap(scale(6.))
+            .text_size(zoomed_font_size(12., zoom))
+            .line_height(scale(DETAILS))
             .child(self.task_field(
                 active,
                 node,
                 task,
                 TaskField::Status,
                 live,
-                pill,
+                status,
                 window,
                 cx,
             ))
@@ -469,21 +358,12 @@ impl CastleApp {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(scale(4.))
-                    .text_size(zoomed_font_size(10., zoom))
-                    .line_height(scale(HEADER))
-                    .text_color(rgb(MUTED))
-                    .when_some(parent_title(&library.tasks, task), |row, parent| {
-                        row.child(icon("diagram-tree", 11, MUTED).size(scale(10.)))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(CanvasText::new(parent.to_owned(), zoom)),
-                            )
-                    }),
+                    .truncate()
+                    .text_color(rgb(inks.faint))
+                    .children(
+                        parent_title(&library.tasks, task)
+                            .map(|parent| CanvasText::new(format!("Part of {parent}"), zoom)),
+                    ),
             )
             .child(
                 tool("add", "plus", "Add a sub-task").when(live && shown, |tool| {
@@ -500,17 +380,19 @@ impl CastleApp {
                 }),
             )
             .child(
-                tool("details", "more", "Task details").when(live && shown, |tool| {
-                    tool.on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.activate_canvas_card(&details, window, cx);
-                    }))
-                }),
+                tool("details", "more", "Task details")
+                    .mr(scale(-4.))
+                    .when(live && shown, |tool| {
+                        tool.on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.activate_canvas_card(&details, window, cx);
+                        }))
+                    }),
             )
     }
 
-    /// The checkbox, which finishes or reopens the task, and the title,
-    /// which a double-click renames.
+    /// The mark, which finishes or reopens the task, and the title, which a
+    /// double-click renames.
     fn task_card_title(
         &self,
         active: &OpenCanvas,
@@ -521,6 +403,7 @@ impl CastleApp {
     ) -> Div {
         let zoom = active.viewport.zoom;
         let scale = |size: f64| px(display(size * zoom));
+        let inks = self.card_inks(node);
         let done = task.status == TaskStatus::Done;
         let live = self.task_controls_live(active, task);
         let selected = active.selected.contains(&node.id);
@@ -533,16 +416,26 @@ impl CastleApp {
             } else {
                 format!("Complete {}", task.title)
             },
+            inks,
             live,
             selected,
         )
-        .mt(scale(1.5))
+        // The ground of the mark reaches 3 beyond it on each side.
+        .mx(scale(-3.))
+        .size(scale(TITLE_LINE))
         .flex_none()
-        .rounded_full()
-        .child(status_mark(task.status, scale))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(scale(6.))
+        .child(stone::scaled_task_mark(
+            task,
+            inks == Inks::ON_WHITE,
+            zoom as f32,
+        ))
         .when(live, |check| {
             check
-                .hover(|check| check.bg(rgba(status_ink(TaskStatus::Done) << 8 | 0x66)))
+                .hover(move |check| check.bg(rgba(inks.pointed)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     let next = if done {
@@ -562,12 +455,16 @@ impl CastleApp {
                 move || selector
             })
             .min_w_0()
-            .text_size(zoomed_font_size(14.5, zoom))
+            .font_family(HEAD_FONT)
+            .text_size(zoomed_font_size(15., zoom))
             .line_height(scale(TITLE_LINE))
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(rgb(if done { MUTED } else { TEXT }))
-            .when(done, |title| title.line_through())
+            .text_color(rgb(match (inks == Inks::ON_WHITE, task.status.is_closed()) {
+                (false, true) => inks.faint,
+                _ => inks.title,
+            }))
             .line_clamp(2)
+            .text_ellipsis()
             .child(CanvasText::new(task.title.clone(), zoom))
             .when(live, |title| {
                 title.on_click(
@@ -583,7 +480,7 @@ impl CastleApp {
             .flex_none()
             .flex()
             .items_start()
-            .gap(scale(INDENT - 16.))
+            .gap(scale(INDENT - 14.))
             .child(check)
             .child(
                 div()
@@ -613,43 +510,31 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> Div {
         let zoom = layout.zoom;
+        let inks = layout.inks;
+        let on_white = inks == Inks::ON_WHITE;
         let scale = |size: f64| px(display(size * zoom));
         let live = self.task_controls_live(active, task);
         let mut body = div()
             .flex_1()
             .min_h_0()
             .overflow_hidden()
+            .mt(scale(GAP))
+            .mb(scale(GAP))
             .pl(scale(INDENT))
             .flex()
             .flex_col()
-            .text_size(zoomed_font_size(11.5, zoom))
-            .line_height(scale(LINE));
-        let row = |glyph: &'static str, size: f64, ink: u32, text: String| {
+            .text_size(zoomed_font_size(CARD_TEXT.into(), zoom))
+            .line_height(scale(LINE))
+            .text_color(rgb(inks.body));
+        let words = |text: String| {
             div()
                 .min_w_0()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(scale(6.))
-                .text_color(rgb(ink))
-                .child(
-                    div()
-                        .w(scale(12.))
-                        .flex_none()
-                        .flex()
-                        .justify_center()
-                        .child(icon(glyph, 12, ink).size(scale(size))),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .child(CanvasText::new(text, zoom)),
-                )
+                .truncate()
+                .child(CanvasText::new(text, zoom))
         };
-        if let Some(waiting) = waiting_label(&library.tasks, task) {
-            body = body.child(row("time", 11., WAITING, waiting));
-            lines = lines.saturating_sub(1);
+        if let Some(waiting) = waiting_label(&library.tasks, task).filter(|_| lines > 0) {
+            body = body.child(words(waiting).flex_none());
+            lines -= 1;
         }
         if task.subtasks.is_empty() {
             let written = !task.description.is_empty() && task.description != NO_EXCERPT;
@@ -676,25 +561,29 @@ impl CastleApp {
         let shown = listed(task.subtasks.len(), lines);
         for (index, item) in next_items(&task.subtasks, shown) {
             let (task_id, item_id) = (task.id.clone(), item.id.clone());
-            let (glyph, size, ink) = if item.completed {
-                ("small-tick", 13., MUTED)
-            } else {
-                ("circle", 9., TEXT_SECONDARY)
-            };
-            let line = row(glyph, size, ink, item.title.clone());
+            let line = div()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(scale(9.))
+                .child(stone::step_square(item.completed, on_white, zoom as f32))
+                .child(words(item.title.clone()));
             body = body.child(
                 control(
                     &format!("item-{index}"),
                     &node.id,
                     item.title.clone(),
+                    inks,
                     live,
                     false,
                 )
                 .min_w_0()
                 .flex_none()
-                .when(item.completed, |line| line.line_through())
+                .rounded(scale(4.))
+                .when(item.completed, |line| line.text_color(rgb(inks.faint)))
                 .when(live, |line| {
-                    line.hover(|line| line.opacity(0.75)).on_click(cx.listener(
+                    let ground = rgba(inks.ground);
+                    line.hover(move |line| line.bg(ground)).on_click(cx.listener(
                         move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.mutate_task(
@@ -715,89 +604,91 @@ impl CastleApp {
             body.child(
                 div()
                     .pl(scale(18.))
-                    .text_color(rgb(MUTED))
-                    .child(CanvasText::new(format!("+{hidden} more"), zoom)),
+                    .text_color(rgb(inks.faint))
+                    .child(CanvasText::new(format!("{hidden} more"), zoom)),
             )
         })
     }
 
     /// When the task is due and how long it takes, each opening its editor,
     /// and how much of it is done.
-    fn task_card_chips(
+    fn task_card_foot(
         &self,
+        library: &AppSnapshot,
         active: &OpenCanvas,
         node: &CanvasNode,
         task: &Task,
-        (done, total): (usize, usize),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let zoom = active.viewport.zoom;
         let scale = |size: f64| px(display(size * zoom));
+        let inks = self.card_inks(node);
+        let on_white = inks == Inks::ON_WHITE;
         let live = self.task_controls_live(active, task);
         let selected = active.selected.contains(&node.id);
+        let shown = active.shows_card_tools(&node.id);
         let today = Local::now().date_naive();
-        let chip = |field: TaskField, glyph: &'static str, label: Option<String>, ink: u32| {
+        let late = stone::is_late(task, today);
+        let word = |field: TaskField, label: Option<String>| {
             let (name, empty, spoken) = match field {
                 TaskField::Due => ("due", "Date", "Due date"),
                 _ => ("estimate", "Estimate", "Estimate"),
             };
-            let ink = if label.is_some() { ink } else { UNSET };
-            let rest = match (&label, ink) {
-                (None, _) => rgba(0xffffff00),
-                (Some(_), DANGER | ACCENT_HOVER) => rgba(ink << 8 | 0x24),
-                (Some(_), _) => rgba(0xffffff12),
-            };
             let open = active.task_menu_on(&node.id, field);
+            // What isn't set only offers itself on the card in use.
+            let there = label.is_some() || shown || open;
+            let live = live && there;
+            let late = late && field == TaskField::Due;
             control(
                 name,
                 &node.id,
                 format!("{spoken}, {}", label.as_deref().unwrap_or("not set")),
+                inks,
                 live,
                 selected,
             )
-            .h(scale(CHIP))
-            .px(scale(7.))
-            .flex()
-            .items_center()
-            .gap(scale(5.))
-            .rounded(scale(6.))
-            .bg(if open { rgba(0xffffff2e) } else { rest })
-            .text_color(rgb(ink))
-            .text_size(zoomed_font_size(11., zoom))
-            .line_height(scale(CHIP))
-            .when(live, |chip| chip.hover(|chip| chip.bg(rgba(0xffffff24))))
-            .child(icon(glyph, 12, ink).size(scale(11.)))
+            .h(scale(FOOT))
+            .px(scale(REACH))
+            .rounded(scale(5.))
+            .text_size(zoomed_font_size(12.5, zoom))
+            .line_height(scale(FOOT))
+            .text_color(rgb(match &label {
+                Some(_) => inks.body,
+                None => inks.faint,
+            }))
+            .opacity(if there { 1. } else { 0. })
+            .when(late, |date| {
+                // A date that has passed sits a little crooked.
+                date.top(scale(3.))
+                    .left(scale(2.))
+                    .px(scale(9.))
+                    .bg(rgb(if on_white { INK } else { stone::LOOSE_CARD }))
+                    .text_color(rgb(TEXT))
+                    .font_weight(FontWeight::SEMIBOLD)
+            })
+            .when(open && !late, |word| word.bg(rgba(inks.pointed)))
+            .when(live && !open && !late, |word| {
+                word.hover(move |word| word.bg(rgba(inks.pointed)))
+            })
             .child(CanvasText::new(
                 label.unwrap_or_else(|| empty.to_owned()),
                 zoom,
             ))
         };
-        let due = chip(
-            TaskField::Due,
-            if task.recurrence.is_some() {
-                "repeat"
-            } else {
-                "calendar"
-            },
-            task_date(task).map(|_| due_label(task, today)),
-            match due_color(task, today) {
-                MUTED => TEXT_SECONDARY,
-                urgent => urgent,
-            },
-        );
-        let estimate = chip(
+        let due = word(TaskField::Due, stone::due_word(task, today));
+        let estimate = word(
             TaskField::Estimate,
-            "stopwatch",
             (task.estimate_minutes > 0).then(|| estimate_label(task.estimate_minutes)),
-            TEXT_SECONDARY,
         );
+        let (done, total) = progress(library, task);
         div()
             .flex_none()
-            .h(scale(CHIP))
+            .h(scale(FOOT))
+            .pl(scale(INDENT - REACH))
             .flex()
             .items_center()
-            .gap(scale(6.))
+            .gap(scale(4.))
             .child(self.task_field(active, node, task, TaskField::Due, live, due, window, cx))
             .child(self.task_field(
                 active,
@@ -809,15 +700,20 @@ impl CastleApp {
                 window,
                 cx,
             ))
-            .when(total > 0, |row| {
-                row.child(div().flex_1()).child(
+            .child(div().flex_1())
+            .when(total > stone::MOST_STEPS, |foot| {
+                foot.child(
                     div()
                         .flex_none()
-                        .text_size(zoomed_font_size(11., zoom))
-                        .line_height(scale(CHIP))
-                        .text_color(rgb(MUTED))
-                        .child(CanvasText::new(format!("{done}/{total}"), zoom)),
+                        .text_size(zoomed_font_size(12.5, zoom))
+                        .line_height(scale(FOOT))
+                        .text_color(rgb(inks.faint))
+                        .child(CanvasText::new(format!("{done} of {total}"), zoom)),
                 )
+            })
+            .when((1..=stone::MOST_STEPS).contains(&total), |foot| {
+                let steps = (0..total).map(|step| step < done);
+                foot.child(stone::squares(steps, on_white, zoom as f32).flex_none())
             })
     }
 
@@ -866,12 +762,11 @@ mod tests {
     #[test]
     fn taller_cards_and_shorter_titles_leave_more_lines() {
         let title = "Sketch the homepage";
-        assert_eq!(body_lines(TASK_CARD_SIZE, title, true), 2);
-        assert_eq!(body_lines(TASK_CARD_SIZE, title, false), 3);
+        assert_eq!(body_lines(TASK_CARD_SIZE, title), 3);
         let long = "Sketch the homepage with the new navigation and hero";
-        assert!(body_lines(TASK_CARD_SIZE, long, true) < 2);
-        assert_eq!(body_lines((300, 80), title, false), 0);
-        assert!(body_lines((300, 320), title, true) > 8);
+        assert_eq!(body_lines(TASK_CARD_SIZE, long), 2);
+        assert_eq!(body_lines((300, 80), title), 0);
+        assert!(body_lines((300, 320), title) > 8);
     }
 
     #[test]

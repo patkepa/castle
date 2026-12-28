@@ -2,6 +2,7 @@
 //! it shows the chat. The composer's menu changes the project until the first
 //! message.
 use super::{
+    composer::tool,
     projects::name,
     view::{caption, row, thread_item},
     *,
@@ -9,7 +10,7 @@ use super::{
 use crate::{
     theme::*,
     ui::{
-        controls::{primary_action, toolbar_button},
+        controls::primary_action,
         icons::icon,
     },
 };
@@ -70,7 +71,7 @@ impl CastleApp {
             |folder| format!("Project · {}", folder.path().display()),
         );
         let app = cx.weak_entity();
-        toolbar_button("code-project-menu")
+        tool("code-project-menu")
             .debug_selector(|| "code-project-menu".into())
             .accessibility_label(title.clone())
             .tooltip(title)
@@ -81,10 +82,8 @@ impl CastleApp {
                 div()
                     .truncate()
                     .min_w_0()
-                    .text_sm()
                     .child(label.unwrap_or_else(|| "Choose project".into())),
             )
-            .child(icon("chevron-down", 12, MUTED))
             .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, cx| {
                 let Some(view) = app.upgrade() else {
                     return menu;

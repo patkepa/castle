@@ -1,31 +1,22 @@
 //! The conversation title and branch, followed by its Git totals and actions.
-use super::view::{caption, row, worktree_mark};
+use super::view::{row, worktree_mark};
 use super::*;
 use crate::{
     theme::*,
-    ui::{controls::toolbar_button, icons::motion},
-};
-use gpui::{Div, FontWeight, div, rgb, svg};
-use gpui_kit::{
-    assets::IconName,
-    component::{
-        Disableable, Selectable,
-        button::Button,
-        input::{Enter, Input, InputState},
-        menu::ContextMenuExt,
-        tooltip::Tooltip,
+    ui::{
+        brick::{GAP, aside},
+        controls::{glyph_button, stone_button, toolbar_button, words},
+        icons::glyph,
     },
 };
-
-/// Keep the sidebar actions and thread controls on the same baseline.
-pub(super) fn header_row() -> Div {
-    row()
-        .h(px(46.))
-        .gap_1()
-        .flex_none()
-        .border_b_1()
-        .border_color(rgb(LINE_SOFT))
-}
+use gpui::{Div, div, rgb};
+use gpui_kit::component::{
+    Disableable, Selectable,
+    button::Button,
+    input::{Enter, Input, InputState},
+    menu::ContextMenuExt,
+    tooltip::Tooltip,
+};
 
 impl CastleApp {
     pub(in crate::ui) fn toggle_agent_changes(
@@ -47,8 +38,10 @@ impl CastleApp {
         let thread = coding.current();
         let open = coding.open();
         let mut title = row()
-            .flex_1()
-            .gap_1()
+            .size_full()
+            .gap(px(4.))
+            .pl(px(6.))
+            .pr(px(15.))
             .child(self.code_thread_name(thread, cx));
         if open && let Some(branch) = coding.branch(thread) {
             let worktree = thread.place().is_some_and(Workspace::in_worktree);
@@ -56,59 +49,58 @@ impl CastleApp {
                 row()
                     .id("code-branch")
                     .debug_selector(|| "code-branch".into())
-                    .gap_1()
+                    .gap(px(5.))
                     .flex_none()
                     .max_w(gpui::relative(0.45))
-                    .child(
-                        svg()
-                            .path(IconName::GitBranch.path())
-                            .size(px(14.))
-                            .flex_none()
-                            .text_color(rgb(MUTED)),
-                    )
-                    .child(caption(branch.clone()).min_w_0().truncate())
+                    .child(aside(format!("on {branch}")).min_w_0().truncate())
                     .when(worktree, |row| {
-                        row.child(caption("·"))
-                            .child(worktree_mark("code-worktree".into()))
+                        row.child(worktree_mark("code-worktree".into()))
                     })
                     .tooltip(move |window, cx| Tooltip::new(branch.clone()).build(window, cx)),
             );
         }
         let key = thread.key();
-        header_row()
+        div()
             .id("code-header")
             .debug_selector(|| "code-header".into())
             .w_full()
-            .px_3()
+            .flex_none()
+            .flex()
+            .gap(px(GAP))
+            .pb(px(GAP))
             .when(thread.renaming.is_none(), |bar| {
                 self.document_drag_source(bar, cx)
             })
-            .child(title)
+            .child(self.on_stone(title).flex_1().min_w_0())
             .when(open && thread.folder.is_some(), |bar| {
                 #[cfg(target_os = "macos")]
-                let bar = bar.child(self.code_open_in(thread, cx));
-                bar.child(self.code_changes_button(thread, cx))
+                let bar = bar.child(self.on_stone(self.code_open_in(thread, cx)));
+                bar.child(self.on_choice(
+                    self.code_changes_button(thread, cx),
+                    thread.panel == Panel::Changes,
+                ))
             })
             .when(open && thread.id.is_some(), |bar| {
                 let pinned = coding.pinned(thread);
                 let label = if pinned { "Unpin thread" } else { "Pin thread" };
                 bar.child(
-                    toolbar_button("code-pin")
-                        .debug_selector(|| "code-pin".into())
-                        .size(px(28.))
-                        .p_0()
-                        .accessibility_label(label)
-                        .tooltip(label)
-                        .selected(pinned)
-                        .toggled(pinned)
-                        .when(pinned, |button| button.bg(rgb(ACTIVE)))
-                        .child(motion::pin(format!("code-pin-{key}"), pinned))
-                        .on_click(cx.listener(|app, _, _, cx| app.pin_code_thread(cx))),
+                    self.on_choice(
+                        glyph_button("code-pin", "pin", label, pinned, cx)
+                            .toggled(pinned)
+                            .bg(gpui::transparent_black())
+                            .on_click(cx.listener(|app, _, _, cx| app.pin_code_thread(cx))),
+                        pinned,
+                    ),
                 )
                 .child(
-                    self.code_archive_button("code-archive", key, cx)
-                        .debug_selector(|| "code-archive".into())
-                        .disabled(!thread.can_archive(cx)),
+                    self.on_stone(
+                        self.code_archive_button("code-archive", key, QUIET, cx)
+                            .debug_selector(|| "code-archive".into())
+                            .h_full()
+                            .w(px(42.))
+                            .rounded(px(4.))
+                            .disabled(!thread.can_archive(cx)),
+                    ),
                 )
             })
             .context_menu(thread_menu::build(cx.weak_entity(), key))
@@ -116,25 +108,20 @@ impl CastleApp {
 
     fn code_changes_button(&self, thread: &Thread, cx: &Context<Self>) -> Button {
         let shown = thread.panel == Panel::Changes;
-        let button = toolbar_button("code-changes")
+        let button = stone_button("code-changes", cx)
             .debug_selector(|| "code-changes".into())
             .disabled(!self.coding.ready() || thread.blocked())
             .selected(shown)
             .toggled(shown)
-            .when(shown, |button| button.bg(rgb(ACTIVE)))
+            .when(shown, |button| button.bg(gpui::transparent_black()))
             .on_click(
                 cx.listener(|app, _, window, cx| app.set_code_panel(Panel::Changes, window, cx)),
             );
+        let ink = rgb(if shown { TEXT } else { QUIET });
         let Some(status) = &thread.repo.status else {
             return button
                 .accessibility_label("Changes")
-                .tooltip("Changes")
-                .child(
-                    svg()
-                        .path(IconName::Diff.path())
-                        .size(px(16.))
-                        .text_color(rgb(MUTED)),
-                );
+                .child(words("Changes").text_color(ink));
         };
         let (added, removed) = changes::line_counts(status);
         let files = match status.changes.len() {
@@ -142,31 +129,30 @@ impl CastleApp {
             1 => "Changes in 1 file".into(),
             n => format!("Changes in {n} files"),
         };
+        let counts = match status.changes.len() {
+            0 => files.clone(),
+            _ => transcript::in_words(added, removed),
+        };
         button
             .accessibility_label(format!(
                 "{files}, lines added {added}, lines removed {removed}"
             ))
             .tooltip(files)
-            .children(transcript::change_counts(added, removed))
+            .child(words(counts).figures().text_color(ink))
     }
 
     pub(super) fn code_archive_button(
         &self,
         id: impl Into<gpui::ElementId>,
         key: Key,
+        color: u32,
         cx: &Context<Self>,
     ) -> Button {
-        toolbar_button(id)
-            .size(px(28.))
-            .p_0()
+        stone_button(id, cx)
+            .px_0()
             .accessibility_label("Archive thread")
             .tooltip("Archive thread")
-            .child(
-                svg()
-                    .path(IconName::Archive.path())
-                    .size(px(16.))
-                    .text_color(rgb(MUTED)),
-            )
+            .child(glyph("archive", 14., color))
             .on_click(cx.listener(move |app, _, _, cx| {
                 cx.stop_propagation();
                 app.archive_thread(key, cx);
@@ -193,19 +179,17 @@ impl CastleApp {
                         Input::new(input)
                             .id("code-title-input")
                             .aria_label("Thread title")
-                            .h(px(28.))
-                            .text_sm(),
+                            .h(px(30.))
+                            .text_size(px(UI_SIZE))
+                            .rounded(px(5.)),
                     ),
             );
         }
         let title = thread.title();
-        let name = div()
+        let name = words(title.clone())
             .min_w_0()
             .truncate()
-            .text_sm()
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(rgb(TEXT))
-            .child(title.clone());
+            .text_color(rgb(TEXT));
         if !thread.can_change() {
             return place.child(name.px_2());
         }

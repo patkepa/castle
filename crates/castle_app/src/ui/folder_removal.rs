@@ -2,7 +2,7 @@ use castle_runtime::{DeleteFolderInput, is_custom_collection};
 use gpui::{Context, PromptButton, PromptLevel, Window};
 use gpui_kit::component::button::Button;
 
-use super::{CastleApp, controls::button, library::title_case};
+use super::{CastleApp, controls::choice_button, library::title_case};
 use crate::route::Route;
 
 impl CastleApp {
@@ -41,7 +41,7 @@ impl CastleApp {
             return None;
         }
         Some(
-            button("remove-library-folder", "Remove folder").on_click(cx.listener(
+            choice_button("remove-library-folder", "Remove folder", false, cx).on_click(cx.listener(
                 |this, _, window, cx| this.confirm_folder_removal(&this.route.clone(), window, cx),
             )),
         )

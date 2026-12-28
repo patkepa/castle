@@ -1,7 +1,9 @@
 use super::{
-    CastleApp, OpenCanvas, TextInput, TextInputKind,
+    CastleApp, OpenCanvas, TextInput, TextInputKind, canvas_button,
     cards::{CardDialog, CardPurpose},
+    frame::CARD_BORDER,
     geometry::Rect,
+    view::{dialog_body, dialog_buttons, dialog_note},
 };
 use crate::{
     theme::*,
@@ -573,26 +575,20 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> Div {
         let editing = picker.editing.is_some();
-        div()
-            .flex()
-            .flex_col()
-            .p_3()
-            .gap_2()
-            .bg(rgb(PANEL))
+        dialog_body(if editing { "Edit map" } else { "Add a map" })
             .on_action(cx.listener(|this, _: &SaveNote, _, cx| this.search_map(cx)))
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(if editing { "Edit map" } else { "Add map" })
+                    .absolute()
+                    .top(px(20.))
+                    .right(px(20.))
                     .child(map_credit("picker-map-credit")),
             )
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_1()
+                    .gap(px(6.))
                     .child(div().flex_1().min_w_0().child(dialog.input.clone()))
                     .child(
                         Button::new("map-search")
@@ -600,12 +596,10 @@ impl CastleApp {
                             .on_click(cx.listener(|this, _, _, cx| this.search_map(cx))),
                     ),
             )
-            .child(div().text_xs().text_color(rgb(MUTED)).child(
+            .child(dialog_note(
                 "Place names are sent to Photon. Exact coordinates are saved in the canvas.",
             ))
-            .when(!picker.status.is_empty(), |form| {
-                form.child(div().text_sm().child(picker.status))
-            })
+            .when(!picker.status.is_empty(), |form| form.child(picker.status))
             .children(picker.results.iter().enumerate().map(|(index, place)| {
                 let location = place.clone();
                 Button::new(("place", index))
@@ -642,13 +636,10 @@ impl CastleApp {
                     false,
                     (window, cx),
                 );
-                form.child(div().text_sm().child(location.label.clone()))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(MUTED))
-                            .child("Drag to position the pin. Scroll or pinch to zoom."),
-                    )
+                form.child(location.label.clone())
+                    .child(dialog_note(
+                        "Drag to position the pin. Scroll or pinch to zoom.",
+                    ))
                     .child(
                         div().flex().justify_center().child(
                             div()
@@ -675,33 +666,26 @@ impl CastleApp {
                             .gap_1()
                             .items_center()
                             .child(
-                                div()
+                                dialog_note(location.coordinate_text())
                                     .flex_1()
-                                    .text_xs()
-                                    .text_color(rgb(MUTED))
-                                    .child(location.coordinate_text()),
+                                    .figures(),
                             )
                             .children(Self::map_zoom_buttons(None, location.zoom, cx)),
                     )
             })
             .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .when(picker.selected.is_some(), |row| {
-                        row.child(
-                            Button::new("save-map")
-                                .label(if editing { "Save map" } else { "Add map" })
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.save_map(window, cx)),
-                                ),
-                        )
-                    })
-                    .child(Button::new("cancel-map").ghost().label("Cancel").on_click(
+                dialog_buttons()
+                    .child(canvas_button("cancel-map", "Cancel", false).on_click(
                         cx.listener(|this, _, window, cx| {
                             this.cancel_canvas_action(window, cx);
                         }),
-                    )),
+                    ))
+                    .when(picker.selected.is_some(), |row| {
+                        let label = if editing { "Save map" } else { "Add map" };
+                        row.child(canvas_button("save-map", label, true).on_click(
+                            cx.listener(|this, _, window, cx| this.save_map(window, cx)),
+                        ))
+                    }),
             )
     }
 
@@ -783,10 +767,10 @@ impl CastleApp {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded_sm()
-                        .bg(rgb(NAV))
-                        .text_size(px(11.))
-                        .text_color(rgb(TEXT_SECONDARY))
+                        .rounded(px(6.))
+                        .bg(rgb(RAISED))
+                        .text_size(px(12.))
+                        .text_color(rgb(QUIET))
                         .child("Move card"),
                 )
                 .child(
@@ -795,8 +779,8 @@ impl CastleApp {
                         .top(px(GRIP_INSET))
                         .right(px(GRIP_INSET))
                         .flex()
-                        .rounded_sm()
-                        .bg(rgb(NAV))
+                        .rounded(px(6.))
+                        .bg(rgb(RAISED))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .children(Self::map_zoom_buttons(Some(&id), place.zoom, cx))
                         .child(
@@ -817,12 +801,10 @@ impl CastleApp {
     }
 }
 
-// One canvas unit of border on each edge. The map fills the whole card.
+// The map fills its card up to the edge of the stone it is set in.
 fn map_size(rect: Rect) -> (f64, f64) {
-    (
-        (rect.width as f64 - 2.).max(1.),
-        (rect.height as f64 - 2.).max(1.),
-    )
+    let inside = |length: i64| (length as f64 - 2. * CARD_BORDER).max(1.);
+    (inside(rect.width), inside(rect.height))
 }
 
 #[cfg(test)]

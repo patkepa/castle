@@ -1,15 +1,14 @@
 //! Task details and focused edits use the same revision-checked draft as the full form.
 use gpui::{AnyElement, Role};
 
-use super::*;
-use crate::ui::controls::completion_checkbox;
-use crate::ui::tasks::{
-    PanelLayout,
-    browser::{due_color, progress},
-    presentation::planned_label,
-    relations::waiting_label,
-    status_color, status_icon,
+use super::{summary::summary, *};
+use crate::ui::{
+    controls::{completion_checkbox, panel_button, stone_button, words},
+    panel::{PANEL_INSET, section_heading},
+    sentence::ASIDE,
+    tasks::{PanelLayout, stone::task_mark},
 };
+use castle_runtime::{NO_EXCERPT, TaskSubtask};
 
 impl CastleApp {
     pub(in crate::ui::tasks) fn render_task_panel(
@@ -35,179 +34,175 @@ impl CastleApp {
         layout: PanelLayout,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let title = task.title.clone();
         let editable = layout != PanelLayout::Closing
             && self.client.is_some()
             && !self.tasks_busy(&task.id)
             && !self.task_form_edits(&task.id);
-        let today = Local::now().date_naive();
-        let estimate = if task.estimate_minutes == 0 {
-            "Set estimate".to_owned()
-        } else {
-            crate::ui::tasks::fields::estimate_label(task.estimate_minutes)
-        };
-        let date = planned_label(task, today);
-        let open = Route::Note(task.note_id.clone());
         let tasks = self
             .library_state
             .snapshot()
             .map_or(&[][..], |library| library.tasks.as_slice());
+        let summary = summary(tasks, task, Local::now().date_naive());
+        let written = !task.description.is_empty() && task.description != NO_EXCERPT;
         let details = div()
             .id(SharedString::from(format!("task-detail-{}", task.id)))
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .px(px(PANEL_INSET))
+            .pb(px(24.))
+            .flex()
+            .flex_col()
+            .child(self.inspector_title(task, editable, cx))
+            .when(written, |content| {
+                content.child(
+                    self.render_description(&task.description, &task.note_id, cx)
+                        .flex_none()
+                        .mt(px(6.))
+                        .text_size(px(UI_SIZE))
+                        .line_height(px(21.))
+                        .text_color(rgb(QUIET)),
+                )
+            })
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(
-                        self.inspect_field(
-                            task,
-                            InspectorField::Title,
-                            editable,
-                            div()
-                                .flex()
-                                .items_start()
-                                .justify_between()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_xl()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(title),
-                                )
-                                .when(editable, |row| row.child(icon("edit", 14, MUTED))),
-                            cx,
-                        ),
-                    )
-                    .when_some(waiting_label(tasks, task), |content, label| {
-                        content.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .text_sm()
-                                .text_color(rgb(WAITING))
-                                .child(icon("time", 14, WAITING))
-                                .child(div().min_w_0().flex_1().child(label)),
-                        )
-                    })
-                    .when(!task.description.is_empty(), |content| {
-                        content.child(self.render_description(&task.description, &task.note_id, cx))
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(property_label("Status"))
-                                    .child(self.inspector_status(task, editable, cx)),
-                            )
-                            .child(self.inspect_field(
-                                task,
-                                InspectorField::Schedule,
-                                editable,
-                                property_row("Due", date, due_color(task, today)),
-                                cx,
-                            ))
-                            .child(self.inspect_field(
-                                task,
-                                InspectorField::Estimate,
-                                editable,
-                                property_row(
-                                    "Estimate",
-                                    estimate,
-                                    if task.estimate_minutes == 0 {
-                                        MUTED
-                                    } else {
-                                        TEXT_SECONDARY
-                                    },
-                                ),
-                                cx,
-                            )),
-                    )
-                    .child(self.inspector_checklist(task, selection, editable, cx))
-                    .when(layout != PanelLayout::Closing, |details| {
-                        details.child(self.render_inspector_relations(task, tasks, cx))
-                    })
-                    .children(
-                        inspector_metadata(task)
-                            .into_iter()
-                            .filter(|(_, value)| !value.is_empty())
-                            .map(|(label, value)| property_row(label, value, TEXT_SECONDARY)),
-                    ),
-            );
-        task_panel("task-inspector", layout)
-            .child(
-                div()
+                self.inline_form(&[InspectorField::Schedule, InspectorField::Estimate], cx)
+                    .unwrap_or_else(|| self.sentence("task-summary", &summary, ASIDE, cx))
                     .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        Button::new("open-task-note")
-                            .disabled(layout == PanelLayout::Closing)
-                            .small()
-                            .ghost()
-                            .label("Open note")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.follow_reader_route(open.clone(), None, window, cx)
-                            })),
-                    )
-                    .child(div().flex_1())
-                    .child(self.inspector_actions(task, editable, cx))
-                    .when(layout == PanelLayout::Sidebar, |row| {
-                        row.child(
-                            Button::new("close-task-inspector")
-                                .small()
-                                .ghost()
-                                .child(icon("cross", 14, MUTED))
-                                .accessibility_label("Close task details")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    if this.can_leave_task_form(cx) {
-                                        this.tasks.form = None;
-                                        this.tasks.relation_picker = None;
-                                        this.tasks.selected = None;
-                                        this.tasks.inspector_dismissed = true;
-                                        this.task_list_focus.focus(window, cx);
-                                        cx.notify();
-                                    }
-                                })),
-                        )
-                    }),
+                    .mt(px(14.)),
             )
+            .child(self.inspector_checklist(task, selection, editable, cx))
+            .when(layout != PanelLayout::Closing, |details| {
+                details.child(self.render_inspector_relations(task, tasks, cx))
+            });
+        self.task_panel("task-inspector", layout)
+            .child(self.inspector_header(task, layout, editable, cx))
             .child(details)
     }
 
-    fn inspect_field(
+    /// The status, and what can be done with the task.
+    fn inspector_header(
         &self,
         task: &Task,
-        field: InspectorField,
+        layout: PanelLayout,
         editable: bool,
-        content: Div,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let (id, label, index) = match field {
-            InspectorField::Title => ("task-edit-title", "Edit title", 0),
-            InspectorField::Schedule => ("task-edit-due", "Edit due date and time", 2),
-            InspectorField::Estimate => ("task-edit-estimate", "Edit estimate in minutes", 5),
+    ) -> Div {
+        let open = Route::Note(task.note_id.clone());
+        div()
+            .flex_none()
+            .h(px(48.))
+            // The words line up with the text below, not their button.
+            .pl(px(PANEL_INSET - 9.))
+            .pr(px(10.))
+            .flex()
+            .items_center()
+            .child(self.inspector_status(task, editable, cx))
+            .child(div().flex_1())
+            .child(
+                panel_button("open-task-note", "document", "Open note", cx)
+                    .disabled(layout == PanelLayout::Closing)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.follow_reader_route(open.clone(), None, window, cx)
+                    })),
+            )
+            .child(self.inspector_actions(task, editable, cx))
+            .when(layout == PanelLayout::Sidebar, |row| {
+                row.child(
+                    panel_button("close-task-inspector", "cross", "Close task details", cx)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if this.can_leave_task_form(cx) {
+                                this.tasks.form = None;
+                                this.tasks.relation_picker = None;
+                                this.tasks.selected = None;
+                                this.tasks.inspector_dismissed = true;
+                                this.task_list_focus.focus(window, cx);
+                                cx.notify();
+                            }
+                        })),
+                )
+            })
+    }
+
+    fn inspector_title(&self, task: &Task, editable: bool, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(form) = self.inline_form(&[InspectorField::Title], cx) {
+            return form.flex_none().into_any_element();
+        }
+        let id = task.id.clone();
+        let pencil = div()
+            .flex_none()
+            .pt(px(6.))
+            .opacity(0.)
+            .group_hover("task-title", |pencil| pencil.opacity(1.))
+            .child(icon("edit", 14, MUTED));
+        div()
+            .id("task-edit-title")
+            .group("task-title")
+            .flex_none()
+            .flex()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .font_family(HEAD_FONT)
+                    .text_size(px(21.))
+                    .line_height(px(27.))
+                    .child(task.title.clone()),
+            )
+            .when(editable, |title| {
+                title
+                    .debug_selector(|| "task-edit-title".into())
+                    .role(Role::Button)
+                    .aria_label("Edit title")
+                    .tab_index(0)
+                    .cursor_pointer()
+                    .rounded(px(5.))
+                    .focus_visible(|title| title.bg(rgb(HOVER)))
+                    .child(pencil)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let mode = FormMode::Inline(InspectorField::Title);
+                        this.start_task_form(Some(&id), mode, window, cx);
+                    }))
+            })
+            .into_any_element()
+    }
+
+    pub(in crate::ui) fn edit_task_due(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mode = FormMode::Inline(InspectorField::Schedule);
+        self.start_task_form(Some(id), mode, window, cx);
+    }
+
+    pub(in crate::ui) fn edit_task_estimate(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mode = FormMode::Inline(InspectorField::Estimate);
+        self.start_task_form(Some(id), mode, window, cx);
+    }
+
+    /// The inputs that stand in for one of these parts while it is edited.
+    fn inline_form(&self, fields: &[InspectorField], cx: &mut Context<Self>) -> Option<Div> {
+        let form = self.tasks.form.as_ref()?;
+        let FormMode::Inline(field) = form.mode else {
+            return None;
         };
-        if let Some(form) = self
-            .tasks
-            .form
-            .as_ref()
-            .filter(|form| form.mode == FormMode::Inline(field))
-        {
-            return div()
+        if !fields.contains(&field) {
+            return None;
+        }
+        let index = match field {
+            InspectorField::Title => 0,
+            InspectorField::Schedule => 2,
+            InspectorField::Estimate => 5,
+        };
+        Some(
+            div()
                 .flex()
                 .flex_col()
                 .gap_2()
@@ -221,27 +216,8 @@ impl CastleApp {
                 .when_some(form.error.as_ref(), |row, error| {
                     row.child(form_error(error))
                 })
-                .child(self.task_form_actions(form, cx))
-                .into_any_element();
-        }
-        if !editable {
-            return content.into_any_element();
-        }
-        let task_id = task.id.clone();
-        content
-            .id(id)
-            .debug_selector(move || id.to_owned())
-            .role(Role::Button)
-            .aria_label(label)
-            .tab_index(0)
-            .cursor_pointer()
-            .rounded_sm()
-            .hover(|s| s.bg(rgb(HOVER)))
-            .focus(|s| s.bg(rgb(ACTIVE)))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.start_task_form(Some(&task_id), FormMode::Inline(field), window, cx);
-            }))
-            .into_any_element()
+                .child(self.task_form_actions(form, cx)),
+        )
     }
 
     fn inspector_status(
@@ -253,12 +229,18 @@ impl CastleApp {
         let status = task.status;
         let id = task.id.clone();
         let app = cx.weak_entity();
-        Button::new("inspector-status")
-            .ghost()
-            .small()
-            .child(icon(status_icon(status), 11, status_color(status)))
-            .label(readable_status(status))
-            .dropdown_caret(true)
+        stone_button("inspector-status", cx)
+            .h(px(28.))
+            .px(px(9.))
+            .rounded(px(6.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(9.))
+                    .child(task_mark(task, false))
+                    .child(words(readable_status(status)).text_color(rgb(QUIET))),
+            )
             .accessibility_label(format!("Status, {}", readable_status(status)))
             .disabled(!editable)
             .dropdown_menu(move |menu, _, _| {
@@ -289,12 +271,8 @@ impl CastleApp {
         let app = cx.weak_entity();
         let id = task.id.clone();
         let confirm = self.tasks.pending_delete.as_deref() == Some(id.as_str());
-        Button::new("task-actions")
-            .ghost()
-            .small()
+        panel_button("task-actions", "more", "Task actions", cx)
             .disabled(!editable)
-            .child(icon("more", 16, TEXT_SECONDARY))
-            .accessibility_label("Task actions")
             .dropdown_menu(move |menu, _, _| {
                 let (edit, delete) = (app.clone(), app.clone());
                 let (edit_id, delete_id) = (id.clone(), id.clone());
@@ -329,93 +307,21 @@ impl CastleApp {
         editable: bool,
         cx: &mut Context<Self>,
     ) -> Div {
+        let done = task.subtasks.iter().filter(|step| step.completed).count();
+        let count = match task.subtasks.len() {
+            0 => String::new(),
+            count => format!("{done} of {count}"),
+        };
         div()
+            .flex_none()
             .flex()
             .flex_col()
-            .gap_1()
-            .pt_3()
-            .border_t_1()
-            .border_color(rgb(LINE))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .mb_1()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Checklist"),
-                    )
-                    .when_some(progress(task), |row, count| {
-                        row.child(div().text_xs().text_color(rgb(MUTED)).child(count))
-                    }),
+            .child(section_heading("Checklist").child(div().figures().child(count)))
+            .children(
+                task.subtasks
+                    .iter()
+                    .map(|step| self.checklist_step(task, step, editable, cx)),
             )
-            .children(task.subtasks.iter().map(|item| {
-                let task_id = task.id.clone();
-                let item_id = item.id.clone();
-                let app = cx.weak_entity();
-                let remove_task = task_id.clone();
-                let remove_item = item_id.clone();
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .min_h(self.metrics().task_relation_row)
-                    .child(
-                        completion_checkbox(
-                            format!("inspector-toggle-{item_id}"),
-                            item.title.clone(),
-                            item.completed,
-                            !editable,
-                            cx.listener(move |this, _, _, cx| {
-                                this.toggle_subtask(task_id.clone(), item_id.clone(), cx)
-                            }),
-                        )
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .min_w_0()
-                                .flex_1()
-                                .text_sm()
-                                .line_height(px(19.))
-                                .when(item.completed, |title| {
-                                    title.line_through().text_color(rgb(MUTED))
-                                })
-                                .child(item.title.clone()),
-                        ),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!("checklist-options-{}", item.id)))
-                            .ghost()
-                            .small()
-                            .disabled(!editable)
-                            .child(icon("more", 14, MUTED))
-                            .accessibility_label(format!("Actions for {}", item.title))
-                            .dropdown_menu(move |menu, _, _| {
-                                let app = app.clone();
-                                let task_id = remove_task.clone();
-                                let subtask_id = remove_item.clone();
-                                menu.item(
-                                    PopupMenuItem::new("Remove checklist item")
-                                        .danger()
-                                        .on_click(move |_, _, cx| {
-                                            let _ = app.update(cx, |view, cx| {
-                                                view.mutate_task(
-                                                    task_id.clone(),
-                                                    TaskCommand::RemoveSubtask {
-                                                        subtask_id: subtask_id.clone(),
-                                                    },
-                                                    cx,
-                                                )
-                                            });
-                                        }),
-                                )
-                            }),
-                    )
-            }))
             .when(editable, |section| {
                 section.child(
                     div()
@@ -436,30 +342,67 @@ impl CastleApp {
                 )
             })
     }
+
+    fn checklist_step(
+        &self,
+        task: &Task,
+        step: &TaskSubtask,
+        editable: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let (task_id, step_id) = (task.id.clone(), step.id.clone());
+        let (remove_task, remove_step) = (task_id.clone(), step_id.clone());
+        let app = cx.weak_entity();
+        let menu = Button::new(SharedString::from(format!("checklist-options-{}", step.id)))
+            .ghost()
+            .xsmall()
+            .disabled(!editable)
+            .child(icon("more", 14, MUTED))
+            .accessibility_label(format!("Actions for {}", step.title))
+            .dropdown_menu(move |menu, _, _| {
+                let app = app.clone();
+                let (task_id, subtask_id) = (remove_task.clone(), remove_step.clone());
+                menu.item(
+                    PopupMenuItem::new("Remove checklist item")
+                        .danger()
+                        .on_click(move |_, _, cx| {
+                            let (task_id, subtask_id) = (task_id.clone(), subtask_id.clone());
+                            let _ = app.update(cx, |view, cx| {
+                                let command = TaskCommand::RemoveSubtask { subtask_id };
+                                view.mutate_task(task_id, command, cx)
+                            });
+                        }),
+                )
+            });
+        let toggle = completion_checkbox(
+            format!("inspector-toggle-{step_id}"),
+            step.title.clone(),
+            step.completed,
+            !editable,
+            cx.listener(move |this, _, _, cx| {
+                this.toggle_subtask(task_id.clone(), step_id.clone(), cx)
+            }),
+        );
+        let quiet = step.completed;
+        self.detail_row(format!("step-{}", step.id))
+            .child(
+                toggle.gap(px(11.)).flex_1().min_w_0().child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .text_color(rgb(if quiet { MUTED } else { TEXT }))
+                        .child(step.title.clone()),
+                ),
+            )
+            .child(self.revealed(format!("step-{}", step.id)).child(menu))
+    }
 }
 
 fn property_label(text: &'static str) -> Div {
     div()
         .flex_none()
-        .text_xs()
+        .text_size(px(12.5))
+        .line_height(px(18.))
         .text_color(rgb(MUTED))
         .child(text)
-}
-
-fn property_row(label: &'static str, value: String, color: u32) -> Div {
-    div()
-        .min_h(px(28.))
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .child(property_label(label))
-        .child(
-            div()
-                .min_w_0()
-                .text_right()
-                .text_size(px(13.))
-                .text_color(rgb(color))
-                .child(value),
-        )
 }

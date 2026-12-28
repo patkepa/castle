@@ -1,13 +1,16 @@
 //! One variable-height list item per turn. Only turns in or near the viewport
 //! build Markdown, controls and diff summaries.
-use std::cell::OnceCell;
+use std::{
+    cell::{OnceCell, RefCell},
+    collections::HashMap,
+};
 
 use gpui::{
     Context, Div, FollowMode, ListAlignment, ListOffset, ListState, Pixels, Stateful, div, list,
     prelude::*, px,
 };
 
-use super::{Activity, CastleApp, Thread, patch, pending, progress, toolbar_button};
+use super::{Activity, CastleApp, TEXT_END, Thread, patch, pending, progress, toolbar_button};
 use crate::ui::coding::Action;
 
 pub(in crate::ui::coding) struct Transcript {
@@ -15,14 +18,18 @@ pub(in crate::ui::coding) struct Transcript {
     /// The optional "Load earlier messages" row precedes turn zero.
     older: bool,
     summaries: Vec<OnceCell<patch::Stats>>,
+    /// How much a step added and removed, for as long as its patch is.
+    steps: RefCell<HashMap<(usize, usize), (usize, (usize, usize))>>,
 }
 
 impl Default for Transcript {
     fn default() -> Self {
         Self {
-            list: ListState::new(0, ListAlignment::Top, px(200.)),
+            // A short conversation is next to the message box.
+            list: ListState::new(0, ListAlignment::Bottom, px(200.)),
             older: false,
             summaries: Vec::new(),
+            steps: RefCell::default(),
         }
     }
 }
@@ -30,6 +37,7 @@ impl Default for Transcript {
 impl Transcript {
     pub fn replace(&mut self, count: usize) {
         self.summaries.clear();
+        self.steps.take();
         self.summaries.resize_with(count, OnceCell::new);
         self.list.reset(count + usize::from(self.older));
         self.follow();
@@ -39,6 +47,7 @@ impl Transcript {
     /// anchored, even when none of the incoming turns have been measured.
     pub fn prepend(&mut self, count: usize) {
         self.list.pause_following_tail();
+        self.steps.take();
         let start = usize::from(self.older);
         self.list.splice(start..start, count);
         self.summaries
@@ -69,6 +78,18 @@ impl Transcript {
 
     pub(super) fn stats(&self, index: usize, diff: &str) -> &patch::Stats {
         self.summaries[index].get_or_init(|| patch::stats(diff))
+    }
+
+    pub(super) fn step_stats(&self, at: (usize, usize), patch: &str) -> (usize, usize) {
+        let mut steps = self.steps.borrow_mut();
+        let known = steps.get(&at).filter(|(length, _)| *length == patch.len());
+        if let Some((_, counts)) = known {
+            return *counts;
+        }
+        let stats = patch::stats(patch);
+        let counts = (stats.added, stats.removed);
+        steps.insert(at, (patch.len(), counts));
+        counts
     }
 
     pub fn reveal_turn(&self, index: usize) {
@@ -124,11 +145,16 @@ impl CastleApp {
             let mut view = div().w_full().child(turn);
             if index + 1 == thread.turns.len() {
                 if let Some(message) = &thread.recovered {
-                    view = view.child(pending(thread, message.prompt.clone()));
+                    let coming = pending(thread, message.prompt.clone());
+                    view = view.child(coming.pt(px(12.)).pb(px(TEXT_END)));
                 } else {
                     view = match thread.activity {
-                        Activity::Compacting => view.child(progress("Compacting…")),
-                        Activity::Stopping if !thread.live() => view.child(progress("Stopping…")),
+                        Activity::Compacting => {
+                            view.child(progress("Compacting…").pb(px(TEXT_END)))
+                        }
+                        Activity::Stopping if !thread.live() => {
+                            view.child(progress("Stopping…").pb(px(TEXT_END)))
+                        }
                         _ => view,
                     };
                 }
@@ -141,11 +167,7 @@ impl CastleApp {
             .flex_1()
             .min_h_0()
             .overflow_hidden()
-            .child(
-                list(thread.transcript.list.clone(), render)
-                    .size_full()
-                    .py_2(),
-            )
+            .child(list(thread.transcript.list.clone(), render).size_full())
     }
 }
 

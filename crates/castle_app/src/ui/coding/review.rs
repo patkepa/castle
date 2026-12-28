@@ -2,6 +2,7 @@
 //! as text with the next message.
 use super::*;
 use super::{
+    composer::tool,
     repository::Patch,
     transcript::highlight_code,
     view::{caption, column, row},
@@ -9,11 +10,11 @@ use super::{
 use crate::{
     theme::*,
     ui::{
-        controls::{button, toolbar_button},
+        controls::{TINT, button, toolbar_button},
         icons::icon,
     },
 };
-use gpui::{App, Bounds, Div, FocusHandle, Pixels, SharedString, div, rgb};
+use gpui::{App, Bounds, Div, FocusHandle, Pixels, SharedString, div, rgb, rgba};
 use gpui_kit::component::{
     button::Button,
     diff::{DiffFile, DiffLinePosition, DiffLineRange, DiffSide, DiffState},
@@ -472,11 +473,20 @@ impl CastleApp {
             toolbar_button(("code-comment-chip", i))
                 .debug_selector(move || format!("code-comment-chip-{i}"))
                 .max_w(px(210.))
-                .bg(rgb(ACTIVE))
+                .h(px(28.))
+                .rounded(px(5.))
+                .bg(rgba(TINT))
                 .accessibility_label(format!("Edit comment on {label}"))
                 .tooltip(comment.text.clone())
                 .child(icon("chat", 14, MUTED))
-                .child(div().min_w_0().truncate().text_xs().child(label))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.5))
+                        .text_color(rgb(QUIET))
+                        .child(label),
+                )
                 .on_click(cx.listener(move |app, _, window, cx| app.edit_comment(i, window, cx)))
         };
         t.review.comments.iter().enumerate().map(chip).collect()
@@ -551,20 +561,28 @@ impl CastleApp {
             row()
                 .items_start()
                 .debug_selector(move || format!("code-comment-{i}"))
-                .p_2()
-                .rounded_md()
-                .bg(rgb(ACTIVE))
+                .mx(px(8.))
+                .my(px(6.))
+                .px(px(14.))
+                .py(px(10.))
+                .rounded(px(5.))
+                .bg(rgb(BUTTON))
                 .font_family(UI_FONT)
-                .child(div().pt(px(2.)).child(icon("chat", 14, MUTED)))
                 .child(
                     column()
                         .flex_1()
                         .gap_1()
                         .children(label.map(caption))
-                        .child(div().text_sm().child(comment.text.clone())),
+                        .child(
+                            div()
+                                .text_size(px(14.))
+                                .line_height(px(21.))
+                                .child(comment.text.clone()),
+                        ),
                 )
                 .child(
-                    toolbar_button(("code-comment-edit", i))
+                    tool(("code-comment-edit", i))
+                        .mr(px(-8.))
                         .label("Edit")
                         .on_click(
                             cx.listener(move |app, _, window, cx| app.edit_comment(i, window, cx)),
@@ -588,11 +606,13 @@ impl CastleApp {
             column()
                 .on_children_prepainted(reveal)
                 .debug_selector(|| "code-comment-editor".into())
-                .p_2()
-                .rounded_md()
-                .border_1()
-                .border_color(rgb(ACCENT))
-                .bg(rgb(PANEL))
+                .mx(px(8.))
+                .my(px(6.))
+                .px(px(14.))
+                .pt(px(10.))
+                .pb(px(8.))
+                .rounded(px(5.))
+                .bg(rgb(BUTTON))
                 .font_family(UI_FONT)
                 .key_context("CastleTextInput")
                 .on_action(cx.listener(|app, _: &Enter, window, cx| {
@@ -607,11 +627,14 @@ impl CastleApp {
                         .appearance(false)
                         .bordered(false)
                         .w_full()
-                        .text_sm(),
+                        .p_0()
+                        .text_size(px(14.))
+                        .line_height(px(21.)),
                 )
                 .child(
                     row()
                         .gap_1()
+                        .mx(px(-8.))
                         .when(editor.index.is_some(), |r| {
                             r.child(button("code-comment-delete", "Delete").on_click(
                                 cx.listener(|app, _, window, cx| app.delete_comment(window, cx)),
@@ -627,7 +650,8 @@ impl CastleApp {
                         )
                         .child(
                             button("code-comment-save", "Add comment")
-                                .bg(rgb(ACTIVE))
+                                .text_color(rgb(TEXT))
+                                .bg(rgba(TINT))
                                 .on_click(
                                     cx.listener(|app, _, window, cx| app.save_comment(window, cx)),
                                 ),

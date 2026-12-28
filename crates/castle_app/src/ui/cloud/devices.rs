@@ -253,7 +253,7 @@ impl CastleApp {
             } else {
                 ("Offline", MUTED)
             };
-            let accent = peer.map_or(color, live::peer_color);
+            let accent = if peer.is_some() { TEXT } else { color };
             rows = rows.child(
                 Button::new(gpui::SharedString::from(format!("sync-device-{index}")))
                     .debug_selector(move || format!("sync-device-{index}"))
@@ -298,7 +298,7 @@ impl CastleApp {
                                     .gap_1()
                                     .text_xs()
                                     .text_color(rgb(color))
-                                    .child(div().size(px(7.)).rounded_full().bg(rgb(color)))
+                                    .child(div().size(px(7.)).rounded(px(2.)).bg(rgb(color)))
                                     .child(status),
                             )
                             .child(icon("chevron-right", 16, MUTED)),
@@ -331,7 +331,7 @@ impl CastleApp {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(icon("person", 16, live::peer_color(peer)))
+                        .child(icon("person", 16, QUIET))
                         .child(live::describe(peer))
                 }));
         }

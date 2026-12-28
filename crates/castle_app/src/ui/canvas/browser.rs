@@ -168,7 +168,11 @@ fn page_area(
     selected: bool,
     insets: &gpui::Edges<Pixels>,
 ) -> Bounds<Pixels> {
-    let right = insets.right.max(px(if details { 244. } else { 0. }));
+    let right = insets.right.max(px(if details {
+        super::view::INSPECTOR_WIDTH + 3.
+    } else {
+        0.
+    }));
     let top = insets.top.max(px(if selected { 48. } else { 0. }));
     area.origin.x += insets.left;
     area.origin.y += top;
@@ -448,7 +452,7 @@ impl Browser {
                         .flex()
                         .justify_center()
                         .items_center()
-                        .text_xs()
+                        .text_size(px(12.5))
                         .text_color(rgb(MUTED))
                         .child(if self.blocked.get() {
                             "Page hidden while covered"
@@ -675,11 +679,11 @@ mod tests {
         let board = Bounds::new(point(px(120.), px(80.)), size(px(960.), px(690.)));
         let clip = default_page_area(board, true, true);
         assert_eq!(clip.origin, point(px(120.), px(128.)));
-        assert_eq!(clip.size, size(px(716.), px(578.)));
+        assert_eq!(clip.size, size(px(637.), px(578.)));
         let page = Bounds::new(point(px(70.), px(140.)), size(px(900.), px(250.)));
         let visible = page.intersect(&clip);
         assert_eq!(visible.origin, point(px(120.), px(140.)));
-        assert_eq!(visible.size, size(px(716.), px(250.)));
+        assert_eq!(visible.size, size(px(637.), px(250.)));
         assert_eq!(
             default_page_area(board, false, false).size,
             size(px(896.), px(626.))

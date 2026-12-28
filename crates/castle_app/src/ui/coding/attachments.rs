@@ -7,11 +7,11 @@ use super::{
 use crate::{
     theme::*,
     ui::{
-        controls::{icon_button, toolbar_button},
+        controls::{TINT, icon_button, toolbar_button, words},
         icons::icon,
     },
 };
-use gpui::{Div, Image, ImageFormat, SharedString, div, rgb};
+use gpui::{Div, Image, ImageFormat, SharedString, div, rgb, rgba};
 use std::sync::Arc;
 
 pub(super) struct Preview {
@@ -44,14 +44,14 @@ impl Preview {
 }
 
 impl CastleApp {
-    pub(super) fn code_attachments(&self, t: &Thread, cx: &mut Context<Self>) -> Div {
-        let mut view = column().gap_1();
+    pub(super) fn code_attachments(&self, t: &Thread, cx: &mut Context<Self>) -> Vec<Div> {
+        let mut views = Vec::new();
         let key = t.key();
         if t.loading_context != 0 {
-            view = view.child(caption("Preparing canvas…"));
+            views.push(caption("Preparing canvas…"));
         }
         if !t.options.attachments.is_empty() || !t.review.comments.is_empty() {
-            view = view.child(
+            views.push(div().child(
                 div()
                     .id("code-attachments")
                     .flex()
@@ -75,8 +75,8 @@ impl CastleApp {
                         row()
                             .gap_0()
                             .max_w(px(230.))
-                            .bg(rgb(ACTIVE))
-                            .rounded_sm()
+                            .bg(rgba(TINT))
+                            .rounded(px(5.))
                             .child(
                                 toolbar_button(("code-preview-attachment", i))
                                     .debug_selector(move || format!("code-preview-attachment-{i}"))
@@ -85,7 +85,12 @@ impl CastleApp {
                                     .tooltip(detail)
                                     .child(icon(glyph, 14, MUTED))
                                     .child(
-                                        div().min_w_0().truncate().text_xs().child(label.clone()),
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(px(12.5))
+                                            .text_color(rgb(QUIET))
+                                            .child(label.clone()),
                                     )
                                     .on_click(cx.listener(move |app, _, window, cx| {
                                         let t = app.coding.current_mut();
@@ -126,22 +131,23 @@ impl CastleApp {
                                     })),
                             )
                     })),
-            );
+            ));
         }
         if let Some(preview) = &t.preview {
-            view = view.child(
+            views.push(div().child(
                 column()
                     .id("code-attachment-preview")
                     .debug_selector(|| "code-attachment-preview".into())
                     .max_h(px(210.))
                     .overflow_y_scroll()
                     .bg(rgb(CANVAS))
-                    .rounded_md()
-                    .p_2()
+                    .rounded(px(5.))
+                    .px(px(14.))
+                    .py(px(10.))
                     .child(
                         row()
                             .justify_between()
-                            .child(div().text_sm().truncate().child(preview.title.clone()))
+                            .child(words(preview.title.clone()).truncate())
                             .child(
                                 icon_button(
                                     "code-preview-close",
@@ -166,9 +172,13 @@ impl CastleApp {
                                 .object_fit(gpui::ObjectFit::Contain),
                         )
                     })
-                    .child(div().text_sm().flex_none().child(preview.text.clone())),
-            );
+                    .child(
+                        caption(preview.text.clone())
+                            .flex_none()
+                            .text_color(rgb(QUIET)),
+                    ),
+            ));
         }
-        view
+        views
     }
 }

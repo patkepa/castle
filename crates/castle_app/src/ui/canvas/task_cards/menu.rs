@@ -15,7 +15,6 @@ use gpui_kit::component::{
 
 use super::{
     super::{CastleApp, OpenCanvas, card_scale::CardScale},
-    face::status_mark,
     task_for_node,
 };
 use crate::{
@@ -24,12 +23,14 @@ use crate::{
         actions::SaveNote,
         controls::{compact_button, form_input},
         icons::icon,
+        panel::afloat,
         tasks::{
             TASK_STATUSES, date_choices,
             fields::{
                 ESTIMATES, estimate_label, read_due_time, read_estimate, set_due, set_due_time,
             },
             readable_status,
+            stone::task_mark,
         },
     },
 };
@@ -249,7 +250,13 @@ impl CastleApp {
                                 .flex()
                                 .items_center()
                                 .gap_2()
-                                .child(status_mark(status, |size| px(size as f32)))
+                                .child(task_mark(
+                                    &Task {
+                                        status,
+                                        ..Default::default()
+                                    },
+                                    false,
+                                ))
                                 .child(readable_status(status))
                         })
                         .accessibility_label(readable_status(status))
@@ -485,19 +492,14 @@ fn field_input(
 }
 
 fn editor_panel(id: &'static str, cx: &mut Context<CastleApp>) -> Stateful<Div> {
-    div()
+    afloat(div())
         .id(id)
         .debug_selector(move || id.to_owned())
         .p_2()
         .flex()
         .flex_col()
         .gap_2()
-        .rounded(px(10.))
-        .border_1()
-        .border_color(rgb(LINE))
-        .bg(rgb(RAISED))
         .text_color(rgb(TEXT))
-        .shadow_lg()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close_task_menu(window, cx)))
         .on_action(cx.listener(|this, _: &SaveNote, window, cx| this.submit_task_menu(window, cx)))
@@ -508,7 +510,10 @@ fn choices(items: impl IntoIterator<Item = impl IntoElement>) -> Div {
 }
 
 fn editor_error(reason: &'static str) -> Div {
-    div().text_xs().text_color(rgb(DANGER)).child(reason)
+    div()
+        .text_size(px(12.5))
+        .text_color(rgb(DANGER))
+        .child(reason)
 }
 
 #[cfg(test)]

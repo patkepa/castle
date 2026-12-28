@@ -159,30 +159,65 @@ pub(super) fn summary(items: &[Item]) -> (String, String) {
     (text, problems)
 }
 
-pub(super) fn title(step: &Step) -> String {
+/// What a step did, and with what.
+pub(super) fn parts<'a>(step: &Step<'a>) -> (&'static str, &'a str) {
+    let running = step.status == StepStatus::Running;
     let web = step.name.starts_with("http");
+    if step.kind == StepKind::Explore {
+        let found = step.name.split_once(' ').and_then(|(word, what)| {
+            let verb = match (word, running) {
+                ("Read", false) => "Read",
+                ("Read", true) => "Reading",
+                ("Find", false) => "Looked for",
+                ("Find", true) => "Looking for",
+                ("Search", false) => "Searched for",
+                ("Search", true) => "Searching for",
+                _ => return None,
+            };
+            Some((verb, what))
+        });
+        // Any other is a command that only looked at something.
+        let ran = if running { "Running" } else { "Ran" };
+        return found.unwrap_or((ran, step.name));
+    }
     let verb = match (step.kind, step.status) {
         (_, StepStatus::Declined) | (StepKind::Explore | StepKind::Agent, _) => "",
-        (StepKind::Edit, StepStatus::Running) => "Editing ",
-        (StepKind::Edit, StepStatus::Done) => "Edited ",
-        (StepKind::Edit, _) => "Edit ",
-        (StepKind::Command, StepStatus::Running) => "Running ",
-        (StepKind::Command, _) => "Ran ",
-        (StepKind::Web, StepStatus::Running) if web => "Reading ",
-        (StepKind::Web, _) if web => "Read ",
-        (StepKind::Web, StepStatus::Running) => "Searching the web for ",
-        (StepKind::Web, _) => "Searched the web for ",
-        (StepKind::Tool, StepStatus::Running) => "Using ",
-        (StepKind::Tool, _) => "Used ",
+        (StepKind::Edit, StepStatus::Running) => "Editing",
+        (StepKind::Edit, StepStatus::Done) => "Edited",
+        (StepKind::Edit, _) => "Edit",
+        (StepKind::Command, StepStatus::Running) => "Running",
+        (StepKind::Command, _) => "Ran",
+        (StepKind::Web, StepStatus::Running) if web => "Reading",
+        (StepKind::Web, _) if web => "Read",
+        (StepKind::Web, StepStatus::Running) => "Searching the web for",
+        (StepKind::Web, _) => "Searched the web for",
+        (StepKind::Tool, StepStatus::Running) => "Using",
+        (StepKind::Tool, _) => "Used",
     };
-    format!("{verb}{}", step.name)
+    (verb, step.name)
+}
+
+pub(super) fn title(step: &Step) -> String {
+    match parts(step) {
+        ("", what) => what.into(),
+        (verb, what) => format!("{verb} {what}"),
+    }
 }
 
 pub(super) fn duration(seconds: u64) -> String {
     match seconds {
-        0..60 => format!("{seconds}s"),
-        60..3600 => format!("{}m {}s", seconds / 60, seconds % 60),
-        _ => format!("{}h {}m", seconds / 3600, seconds / 60 % 60),
+        0..60 => format!("{seconds} s"),
+        60..3600 => format!("{} min {} s", seconds / 60, seconds % 60),
+        _ => format!("{} h {} min", seconds / 3600, seconds / 60 % 60),
+    }
+}
+
+/// The time an agent gave a step, such as `0.4s`.
+pub(super) fn step_time(time: &str) -> String {
+    let seconds = time.trim_end_matches('s');
+    match seconds.parse::<f64>() {
+        Ok(seconds) if seconds >= 10. => duration(seconds.round() as u64),
+        _ => format!("{seconds} s"),
     }
 }
 
@@ -308,7 +343,12 @@ mod tests {
 
     #[test]
     fn durations_read_in_their_two_largest_units() {
-        for (seconds, expected) in [(0, "0s"), (59, "59s"), (134, "2m 14s"), (3780, "1h 3m")] {
+        for (seconds, expected) in [
+            (0, "0 s"),
+            (59, "59 s"),
+            (134, "2 min 14 s"),
+            (3780, "1 h 3 min"),
+        ] {
             assert_eq!(duration(seconds), expected);
         }
     }

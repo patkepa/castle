@@ -290,9 +290,6 @@ impl CastleApp {
         };
         let armed = swipe.map(|swipe| swipe.armed);
         let row = row.relative().w_full();
-        let row = row.when(self.on_tablet() && !self.task_selected(&id), |row| {
-            row.bg(rgb(CANVAS))
-        });
         let row = match swipe {
             Some(swipe) if swipe.dragging => row.left(px(offset(swipe.travel))).into_any_element(),
             Some(swipe) => row

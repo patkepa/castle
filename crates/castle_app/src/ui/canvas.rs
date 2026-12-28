@@ -17,6 +17,7 @@ mod cards;
 mod collaboration;
 mod connections;
 mod context_menu;
+mod course;
 mod drawing;
 mod edge_path;
 mod edges;
@@ -58,7 +59,7 @@ use std::{
 use castle_runtime::{
     CanvasDocument, CanvasEdge, CanvasNode, CanvasNodeKind, JsonCanvas, ManagedCanvas,
 };
-use gpui::{App, Context, Div, ScrollHandle, Stateful, Window, div, prelude::*, rgb};
+use gpui::{App, Context, Div, ScrollHandle, Stateful, Window, div, prelude::*, px, rgb, rgba};
 
 use super::{
     CastleApp,
@@ -69,6 +70,7 @@ use super::{
 use crate::{route::Route, theme::*};
 use gestures::Drag;
 use gestures::PlacementTool;
+pub(super) use structured::{CARD_LINE, CARD_SIDES, CARD_TEXT, CARD_TOP, card_heading};
 pub(super) use view::board_title;
 use viewport::CanvasViewport;
 use web_preview::WebPreviews;
@@ -1072,22 +1074,26 @@ fn canvas_button(
 ) -> Stateful<Div> {
     div()
         .id(id)
+        .role(gpui::Role::Button)
         .tab_index(0)
         .cursor_pointer()
         .flex()
         .items_center()
-        .px_2()
-        .py_1()
-        .rounded_sm()
-        .text_sm()
-        .text_color(rgb(if selected {
-            ACCENT_HOVER
-        } else {
-            TEXT_SECONDARY
-        }))
-        .bg(rgb(if selected { ACTIVE } else { PANEL }))
-        .hover(|style| style.bg(rgb(HOVER)))
-        .focus(|style| style.bg(rgb(HOVER)))
+        .min_h(px(30.))
+        .px(px(11.))
+        .rounded(px(6.))
+        .text_size(px(UI_SIZE))
+        .line_height(px(UI_LINE))
+        .map(|button| match selected {
+            true => button
+                .bg(rgb(BUTTON))
+                .text_color(rgb(TEXT))
+                .hover(|button| button.bg(rgb(BUTTON_HOVER))),
+            false => button
+                .text_color(rgb(QUIET))
+                .hover(|button| button.bg(rgba(super::controls::TINT)).text_color(rgb(TEXT))),
+        })
+        .focus_visible(|button| button.bg(rgb(BUTTON_HOVER)).text_color(rgb(TEXT)))
         .child(label)
 }
 

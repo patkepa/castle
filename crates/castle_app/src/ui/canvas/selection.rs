@@ -250,8 +250,8 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         use super::view::icon_button;
-        use crate::theme::*;
-        use gpui::{div, prelude::*, px, rgb};
+        use crate::ui::panel::afloat;
+        use gpui::{div, prelude::*, px};
         let edge = active.selected_edge();
         let mut left = f32::INFINITY;
         let mut right = f32::NEG_INFINITY;
@@ -299,7 +299,7 @@ impl CastleApp {
         let min_y = f32::from(insets.top) + 4.;
         let max_x = f32::from(room.width - insets.right) - width - 4.;
         let max_y = f32::from(room.height - insets.bottom) - size - 16.;
-        div()
+        afloat(div())
             .absolute()
             .left(px(x.clamp(min_x, max_x.max(min_x))))
             .top(px((top - size - 10. - gap).clamp(min_y, max_y.max(min_y))))
@@ -308,9 +308,6 @@ impl CastleApp {
             .items_center()
             .p(px(4.))
             .gap(px(3.))
-            .bg(rgb(0x101010))
-            .border_1()
-            .border_color(rgb(LINE))
             .when(palette, |bar| {
                 bar.child(self.canvas_color_controls(selected, cx))
             })

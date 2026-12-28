@@ -1,6 +1,6 @@
 //! GPUI snaps each measured height, border and inset to device pixels. Lay out
 //! the rows in board units to keep those rounding errors from accumulating.
-use crate::theme::LINE;
+use crate::ui::brick::Inks;
 use gpui::{
     AnyElement, App, AvailableSpace, Div, IntoElement, Pixels, RenderOnce, Window, div, prelude::*,
     px, rgb, size,
@@ -9,11 +9,28 @@ use std::{cell::OnceCell, rc::Rc};
 
 pub(super) type Height = Rc<OnceCell<Pixels>>;
 
+// Text on a card, in board units. The editor that opens on a card uses the
+// same sizes, so its text stays in place.
+pub(in crate::ui) const CARD_TEXT: f32 = 13.;
+pub(in crate::ui) const CARD_LINE: f32 = 19.;
+/// Between a card's text and the edge of what lies in its stone.
+pub(in crate::ui) const CARD_SIDES: f32 = 13.;
+pub(in crate::ui) const CARD_TOP: f32 = 11.;
+
+pub(in crate::ui) fn card_heading(level: usize) -> f32 {
+    match level {
+        1 => 17.,
+        2 => 15.,
+        _ => 13.5,
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct MarkdownLayout<'a> {
     pub(super) zoom: f64,
     pub(super) width: Pixels,
     pub(super) measuring: bool,
+    pub(super) inks: Inks,
     pub(super) text: &'a gpui::WindowTextSystem,
     pub(super) heights: Option<&'a super::markdown::BlockHeights>,
 }
@@ -60,8 +77,8 @@ impl Cell {
         let mut build = |layout: MarkdownLayout<'a>| {
             div()
                 .w(layout.width * layout.zoom as f32)
-                .text_size(px(12. * layout.zoom as f32))
-                .line_height(px(18. * layout.zoom as f32))
+                .text_size(px(CARD_TEXT * layout.zoom as f32))
+                .line_height(px(CARD_LINE * layout.zoom as f32))
                 .child(render(layout))
                 .into_any_element()
         };
@@ -99,6 +116,7 @@ pub(super) enum RowKind {
 #[derive(IntoElement)]
 pub(super) struct BoardRows {
     pub(super) kind: RowKind,
+    pub(super) inks: Inks,
     pub(super) zoom: f64,
     pub(super) rows: Vec<Vec<Cell>>,
 }
@@ -177,7 +195,7 @@ impl RenderOnce for BoardRows {
                         .top(height * zoom)
                         .w_full()
                         .h(px(zoom))
-                        .bg(rgb(LINE)),
+                        .bg(rgb(self.inks.line)),
                 );
                 height += px(1.);
             }

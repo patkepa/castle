@@ -41,6 +41,99 @@ pub(super) fn row_icon(name: &str, color: u32) -> AnyElement {
     }
 }
 
+/// Shapes cut from the same stone as everything else, on a grid of 14 units.
+const SHAPES: [(&str, &str); 18] = [
+    (
+        "shape/send",
+        r##"<path d="M7 1.200 12.200 6.400 11 7.600 7.900 4.500V12.800H6.100V4.500L3 7.600 1.800 6.400z"/>"##,
+    ),
+    (
+        "shape/stop",
+        r##"<rect x="2.500" y="2.500" width="9" height="9" rx="2"/>"##,
+    ),
+    (
+        "shape/archive",
+        r##"<mask id="m"><path fill="#fff" d="M0 0h14v14H0z"/><path d="M5.200 8.200h3.600" stroke="#000" stroke-width="1.500"/></mask><path mask="url(#m)" d="M1.500 1.500h11a.5.5 0 0 1 .5.5v2.500a.5.5 0 0 1-.5.5h-11a.5.5 0 0 1-.5-.5V2a.5.5 0 0 1 .5-.5zM2 6h10v5.500A1.500 1.500 0 0 1 10.500 13h-7A1.500 1.500 0 0 1 2 11.500z"/>"##,
+    ),
+    (
+        "shape/terminal",
+        r##"<mask id="m"><path fill="#fff" d="M0 0h14v14H0z"/><path d="m3.700 4.700 2.300 2.300-2.300 2.300M7.500 9.500h3" fill="none" stroke="#000" stroke-width="1.500"/></mask><rect x="1" y="1.500" width="12" height="11" rx="2" mask="url(#m)"/>"##,
+    ),
+    (
+        "shape/failed",
+        r##"<mask id="m"><path fill="#fff" d="M0 0h14v14H0z"/><path d="m4.700 4.700 4.600 4.600m0-4.600-4.600 4.600" stroke="#000" stroke-width="1.700"/></mask><rect width="14" height="14" rx="4" mask="url(#m)"/>"##,
+    ),
+    (
+        "shape/cancelled",
+        r##"<rect x=".8" y=".8" width="12.400" height="12.400" rx="3.300" fill="none" stroke="#fff" stroke-width="1.600"/><path d="M4 7h6" stroke="#fff" stroke-width="1.600"/>"##,
+    ),
+    (
+        "shape/cracked",
+        r##"<path d="M4 0h4.600L5.200 14H4a4 4 0 0 1-4-4V4a4 4 0 0 1 4-4zM10.700 0A4 4 0 0 1 14 4v6a4 4 0 0 1-4 4H7.300z"/>"##,
+    ),
+    (
+        "shape/pointer",
+        r##"<path d="M2.700.8v11.700l2.900-2.700 1.700 3.700 2-.9-1.700-3.600h4z"/>"##,
+    ),
+    (
+        "shape/text",
+        r##"<path d="M1.500 1.500h11v3.700h-1.800v-1.700H8v7.200h1.500v1.800h-5v-1.800H6V3.500H3.300v1.700H1.500z"/>"##,
+    ),
+    (
+        "shape/note",
+        r##"<path d="M2.500 1h9A1.500 1.500 0 0 1 13 2.500V7.800H9.300A1.500 1.500 0 0 0 7.800 9.300V13H2.500A1.500 1.500 0 0 1 1 11.500v-9A1.500 1.500 0 0 1 2.500 1zM9 9.500A.5.5 0 0 1 9.500 9h3.300L9 12.800z"/>"##,
+    ),
+    (
+        "shape/task",
+        r##"<mask id="m"><path fill="#fff" d="M0 0h14v14H0z"/><path d="m4 7.200 2.200 2.200 4-4.600" fill="none" stroke="#000" stroke-width="1.700"/></mask><rect x="1" y="1" width="12" height="12" rx="2.500" mask="url(#m)"/>"##,
+    ),
+    (
+        "shape/media",
+        r##"<mask id="m"><path fill="#fff" d="M0 0h14v14H0z"/><circle cx="4.700" cy="4.900" r="1.300" fill="#000"/><path fill="#000" d="M2.500 11.500 5.700 8l1.600 1.600L9.700 6.500l2.300 3.200v1.800z"/></mask><rect x="1" y="1.500" width="12" height="11" rx="1.500" mask="url(#m)"/>"##,
+    ),
+    (
+        "shape/link",
+        r##"<path d="M6.200 3.900 7.600 2.500a2.750 2.750 0 0 1 3.900 3.900l-1.400 1.400M7.800 10.100 6.400 11.500a2.750 2.750 0 0 1-3.900-3.900l1.400-1.400M5.200 8.800l3.600-3.600" fill="none" stroke="#fff" stroke-width="1.700"/>"##,
+    ),
+    (
+        "shape/pen",
+        r##"<path d="M8.300 3.100 10.900 5.700 4.400 12.200 1.200 12.800 1.800 9.600zM9.100 2.300l1-1a1 1 0 0 1 1.400 0l1.200 1.200a1 1 0 0 1 0 1.400l-1 1z"/>"##,
+    ),
+    (
+        "shape/highlighter",
+        r##"<path d="M8.700.9 13.100 5.300 8.600 9.300 4.700 5.400zM4 6.200 7.800 10 6.900 11H4.800L3.900 11.900H1L3 9.800V7.300z"/>"##,
+    ),
+    (
+        "shape/arrow",
+        r##"<path d="M4 1.500h8.500V10h-1.900V4.700L2.800 12.500 1.500 11.200 9.300 3.400H4z"/>"##,
+    ),
+    (
+        "shape/eraser",
+        r##"<path d="M8.400 1.300a1 1 0 0 1 1.400 0l2.900 2.900a1 1 0 0 1 0 1.400L9.500 8.800 5.200 4.500zM4.500 5.200 8.800 9.500 7 11.300h5.500v1.500H4.100L1.300 9.900a1 1 0 0 1 0-1.400z"/>"##,
+    ),
+    (
+        "shape/draw",
+        r##"<path d="M7.700 2.400 10 4.700 4.300 10.400 1.400 11 2 8.100zM8.400 1.700l.7-.7a1 1 0 0 1 1.400 0l.9.9a1 1 0 0 1 0 1.400l-.7.7zM6.500 11h6.300v1.700H4.800z"/>"##,
+    ),
+];
+
+/// One of the shapes above, or an icon where there is none by this name.
+pub(super) fn glyph(name: &str, size: f32, color: u32) -> Svg {
+    if SHAPES.iter().any(|(shape, _)| shape.ends_with(name) && shape.len() == name.len() + 6) {
+        shape(name, size, color)
+    } else {
+        icon(name, 16, color).size(px(size))
+    }
+}
+
+pub(super) fn shape(name: &str, size: f32, color: u32) -> Svg {
+    svg()
+        .path(format!("shape/{name}"))
+        .size(px(size))
+        .flex_none()
+        .text_color(rgb(color))
+}
+
 fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
     ICONS
         .binary_search_by_key(&path, |(key, _)| *key)
@@ -51,11 +144,6 @@ fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
 gpui_kit::assets::icon_assets!(
     DrawingIcons,
     [
-        PencilLine,
-        Pencil,
-        Highlighter,
-        MoveUpRight,
-        Eraser,
         Mic,
         Archive,
         GitBranch,
@@ -70,6 +158,12 @@ impl AssetSource for IconAssets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
         if let Some((_, svg)) = asset(path) {
             return Ok(Some(Cow::Borrowed(svg)));
+        }
+        if let Some((_, shape)) = SHAPES.iter().find(|(name, _)| *name == path) {
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 14">{shape}</svg>"#
+            );
+            return Ok(Some(Cow::Owned(svg.into_bytes())));
         }
         if let Some(svg) = DrawingIcons.load(path)? {
             return Ok(Some(svg));

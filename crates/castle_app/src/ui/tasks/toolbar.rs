@@ -1,7 +1,7 @@
 use castle_runtime::{TaskStatus, TaskViewMode, UpdateViewPreference};
 use gpui::{Context, Div, Entity, Focusable, SharedString, Window, div, prelude::*, px, rgb};
 use gpui_kit::component::{
-    Disableable, Icon, Selectable, Sizable,
+    Disableable, Selectable, Sizable,
     button::{Button, ButtonVariants},
     input::InputState,
     menu::{DropdownMenu, PopupMenuItem},
@@ -12,8 +12,8 @@ use crate::{
     theme::*,
     ui::{
         actions::SaveNote,
-        controls::{form_input, primary_action, toolbar_button, view_switcher},
-        icons::icon,
+        brick::{GAP, aside},
+        controls::{choice_button, form_input, glyph_button, primary_action, view_switcher},
         library_context::popup_item,
     },
 };
@@ -35,12 +35,9 @@ impl CastleApp {
         let current = self.tasks.group.clone();
         let editable = self.client.is_some();
         let choices = self.task_groups().collect::<Vec<_>>();
-        Button::new("task-groups")
-            .ghost()
-            .small()
+        choice_button("task-groups", current.label().to_owned(), true, cx)
             .dropdown_caret(true)
-            .max_w(px(155.))
-            .label(current.label().to_owned())
+            .max_w(px(180.))
             .accessibility_label("Task groups")
             .dropdown_menu(move |mut menu, _, _| {
                 menu = menu.min_w(px(185.));
@@ -74,12 +71,7 @@ impl CastleApp {
 
     fn task_view_options(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let app = cx.weak_entity();
-        toolbar_button("task-view-options")
-            .size(px(28.))
-            .p_0()
-            .child(icon("more", 16, MUTED))
-            .accessibility_label("Task view options")
-            .tooltip("View options")
+        glyph_button("task-view-options", "more", "Task view options", false, cx)
             .dropdown_menu(move |menu, _, cx| {
                 let Some(app) = app.upgrade() else {
                     return menu;
@@ -171,11 +163,9 @@ impl CastleApp {
         let choices = || std::iter::once(None).chain(TASK_STATUSES.map(Some));
         if compact {
             let app = cx.weak_entity();
-            return Button::new("task-filters")
-                .ghost()
-                .small()
+            let label = active.map_or("All statuses", readable_status);
+            let menu = choice_button("task-filters", label, true, cx)
                 .dropdown_caret(true)
-                .label(active.map_or("All statuses", readable_status))
                 .accessibility_label("Filter by status")
                 .dropdown_menu(move |menu, _, _| {
                     choices().fold(menu, |menu, status| {
@@ -189,33 +179,50 @@ impl CastleApp {
                                 }),
                         )
                     })
-                })
-                .into_any_element();
+                });
+            return self.on_stone(menu).into_any_element();
         }
         div()
             .flex()
-            .items_center()
+            .gap(px(GAP))
             .children(choices().map(|status| {
                 let label = status.map_or("All", readable_status);
-                let filter = div()
-                    .id(SharedString::from(format!("task-filter-{label}")))
-                    .child(
-                        Button::new(SharedString::from(format!("filter-{label}")))
-                            .ghost()
-                            .small()
-                            .label(label)
-                            .toggled(active == status)
-                            .selected(active == status)
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.filter_tasks(status, cx)),
-                            ),
-                    );
+                let selected = active == status;
+                let count = status.map_or(0, |status| self.tasks_with_status(status));
+                let button = choice_button(
+                    SharedString::from(format!("filter-{label}")),
+                    label,
+                    selected,
+                    cx,
+                )
+                .toggled(selected)
+                .selected(selected)
+                .when(selected, |button| button.bg(gpui::transparent_black()))
+                .when(count > 0, |button| button.child(aside(count.to_string())))
+                .on_click(cx.listener(move |this, _, _, cx| this.filter_tasks(status, cx)));
+                let filter = self
+                    .on_choice(button, selected)
+                    .id(SharedString::from(format!("task-filter-{label}")));
                 match status {
                     Some(status) => self.task_filter_drop_target(filter, status, cx),
                     None => filter,
                 }
             }))
             .into_any_element()
+    }
+
+    /// How many tasks of the open group have this status.
+    fn tasks_with_status(&self, status: TaskStatus) -> usize {
+        let Some(library) = self.library_state.snapshot() else {
+            return 0;
+        };
+        let today = chrono::Local::now().date_naive();
+        let group = &self.tasks.group;
+        library
+            .tasks
+            .iter()
+            .filter(|task| task.status == status && group.matches(task, today))
+            .count()
     }
 
     fn switch_task_view(&mut self, mode: TaskViewMode, cx: &mut Context<Self>) {
@@ -243,8 +250,7 @@ impl CastleApp {
         let compact = groups || width < 1152.;
         let tools = div()
             .flex()
-            .items_center()
-            .gap_1()
+            .gap(px(GAP))
             .flex_none()
             .child(view_switcher(
                 self,
@@ -255,38 +261,30 @@ impl CastleApp {
                     (TaskViewMode::Kanban, "Board"),
                 ]
                 .map(|(value, label)| {
-                    toolbar_button(label).label(label).on_click(
+                    choice_button(label, label, value == mode, cx).on_click(
                         cx.listener(move |this, _, _, cx| this.switch_task_view(value, cx)),
                     )
                 }),
             ))
             .child(
-                if self.tasks.form.is_some() {
-                    Button::new("new-task").ghost().small().label("New task")
-                } else {
-                    primary_action("new-task", "New task", cx)
-                }
-                .icon(Icon::default().path("16/small-plus"))
-                .disabled(self.client.is_none() || self.tasks.form.is_some())
-                .on_click(cx.listener(|this, _, window, cx| this.open_task_form(None, window, cx))),
+                self.on_stone(
+                    choice_button("new-task", "New task", true, cx)
+                        .debug_selector(|| "new-task".into())
+                        .disabled(self.client.is_none() || self.tasks.form.is_some())
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_task_form(None, window, cx)),
+                        ),
+                ),
             )
-            .child(self.task_view_options(cx));
-        div()
-            .w_full()
-            .flex_none()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .border_b_1()
-            .border_color(rgb(LINE))
-            .bg(rgb(NAV))
-            .when(groups, |bar| bar.child(self.task_group_menu(cx)))
+            .child(self.on_stone(self.task_view_options(cx)));
+        self.course()
+            .when(groups, |bar| bar.child(self.on_stone(self.task_group_menu(cx))))
             .child(self.task_filters(compact, cx))
-            .child(div().flex_1())
-            .child(self.task_search_input.clone())
+            .child(
+                self.filter_stone(&self.task_search_input, window, cx)
+                    .flex_1()
+                    .min_w(px(150.)),
+            )
             .child(tools)
     }
 }

@@ -13,6 +13,7 @@ mod transitions;
 pub(crate) use reminders::install_task_notifications;
 pub(super) mod relations;
 mod sidebar;
+pub(super) mod stone;
 mod swipe;
 mod toolbar;
 
@@ -30,14 +31,13 @@ use gpui::{
 
 use gpui_kit::component::input::InputState;
 
-use super::{CastleApp, form_factor::Policy, icons::icon, motion};
+use super::{CastleApp, brick, form_factor::Policy, icons::icon, motion};
 use crate::theme::*;
-pub(super) use browser::due_color;
 pub(super) use form::quick::date_choices;
 use presentation::TaskGroup;
-pub(super) use presentation::{deadline_date, due_label, task_date};
+pub(super) use presentation::{deadline_date, task_date};
 
-const INSPECTOR_WIDTH: f32 = 360.;
+const INSPECTOR_WIDTH: f32 = 339.;
 
 #[derive(Default)]
 pub(super) struct TasksState {
@@ -150,8 +150,11 @@ impl CastleApp {
         let content_width = self.task_content_width(window);
         let compact = content_width < 680.;
         let reveal = self.tasks.reveal_selection.take();
+        // On a narrow page the details lie over the list.
+        let automatic = self.tasks.selected.as_ref().is_none_or(|s| s.automatic);
+        let covered = compact && (self.tasks.form.is_some() || !automatic);
         let browser = match mode {
-            TaskViewMode::List => self.render_task_list(visible, today, reveal, cx),
+            TaskViewMode::List => self.render_task_list(visible, today, reveal, covered, cx),
             TaskViewMode::Kanban => {
                 // Keep the focused card visible while the inspector slides into the board.
                 let narrowing = !compact
@@ -161,10 +164,7 @@ impl CastleApp {
                 self.render_task_board(&visible, today, reveal || narrowing, cx)
             }
         };
-        let panel = if compact
-            && self.tasks.form.is_none()
-            && self.tasks.selected.as_ref().is_some_and(|s| s.automatic)
-        {
+        let panel = if compact && !covered {
             None
         } else {
             self.render_task_panel(library, cx)
@@ -181,6 +181,7 @@ impl CastleApp {
         } else {
             INSPECTOR_WIDTH
         };
+        let inside = width - brick::GAP;
         let exit = if self.tasks.inspector_dismissed
             && panel.is_none()
             && self.tasks.selected.is_none()
@@ -193,7 +194,7 @@ impl CastleApp {
                     .relative()
                     .flex()
                     .flex_none()
-                    .w(px(width))
+                    .w(px(inside))
                     .opacity(1. - gpui::ease_in_out(*t))
                     .child(
                         self.render_task_inspector(task, old, PanelLayout::Closing, cx)
@@ -208,8 +209,8 @@ impl CastleApp {
             let mut layers = div()
                 .relative()
                 .flex()
-                .w(px(width))
-                .bg(rgb(PANEL))
+                .w(px(inside))
+                .bg(rgb(brick::GROUND))
                 .occlude();
             let mut opacity = 1.;
             if selection.is_some()
@@ -286,7 +287,7 @@ impl CastleApp {
                                 motion::inspector_with_exit(
                                     "compact-task-panel",
                                     width,
-                                    PANEL,
+                                    brick::GROUND,
                                     panel,
                                     exit,
                                 ),
@@ -295,7 +296,7 @@ impl CastleApp {
                             row.child(motion::inspector_with_exit(
                                 "task-panel",
                                 width,
-                                PANEL,
+                                brick::GROUND,
                                 panel,
                                 exit,
                             ))

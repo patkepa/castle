@@ -84,7 +84,7 @@ impl CastleApp {
             .flex()
             .flex_col()
             .child(bar)
-            .child(page.child(self.render_calendar_feedback(cx)))
+            .child(page.children(self.render_calendar_feedback(cx)))
     }
 
     fn calendar_date_controls(&self, cx: &mut Context<Self>) -> Div {
@@ -104,6 +104,7 @@ impl CastleApp {
             )
             .child(
                 calendar_button("calendar-today", "Today", false)
+                    .h(px(34.))
                     .on_click(cx.listener(|this, _, _, cx| this.show_calendar_today(cx))),
             )
             .child(

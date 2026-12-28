@@ -1,15 +1,16 @@
 //! Both controls change the same thread grant. Messages never carry a grant
 //! through the queue, a recovered draft, or a fork.
 use super::{
+    composer::tool,
     settings::section,
     view::{caption, row, thread_item},
     *,
 };
 use crate::{
     theme::*,
-    ui::{controls::button, icons::icon},
+    ui::{controls::words, icons::icon},
 };
-use gpui::{Anchor, Div, PromptLevel, div, rgb};
+use gpui::{Anchor, Div, PromptLevel, rgb};
 use gpui_kit::component::{Disableable, Side, menu::DropdownMenu};
 
 const DEFAULT: &str = "Default permissions";
@@ -96,11 +97,15 @@ impl CastleApp {
         let title = format!("Thread permissions · {label}");
         let app = cx.weak_entity();
         let key = t.key();
-        button(id, label)
+        tool(id)
+            .debug_selector(move || id.into())
+            .label(label)
             .accessibility_label(title.clone())
             .tooltip(title)
             .disabled(t.busy() || !self.coding.ready() || t.folder.is_none())
-            .child(icon("chevron-down", 12, MUTED))
+            .when(composer_width.is_none(), |button| {
+                button.child(icon("chevron-down", 12, MUTED))
+            })
             .dropdown_menu_with_anchor(anchor, move |menu, _, _| {
                 let item = |label, permissions| {
                     thread_item(&app, key, label, move |app, window, cx| {
@@ -130,10 +135,7 @@ impl CastleApp {
                     .flex_wrap()
                     .justify_between()
                     .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(TEXT_SECONDARY))
-                            .child("This thread"),
+                        words("This thread").text_color(rgb(QUIET)),
                     )
                     .child(self.code_permissions_picker(t, None, cx)),
             )

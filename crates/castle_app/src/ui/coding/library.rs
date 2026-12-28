@@ -192,9 +192,10 @@ impl CastleApp {
                     .id("code-context-preview")
                     .max_h(px(100.))
                     .overflow_y_scroll()
-                    .rounded_md()
-                    .p_2()
-                    .bg(gpui::rgb(crate::theme::PANEL))
+                    .rounded(px(5.))
+                    .px(px(14.))
+                    .py(px(10.))
+                    .bg(gpui::rgb(crate::theme::FIELD))
                     .child(caption(saved.clone())),
             );
             actions = actions

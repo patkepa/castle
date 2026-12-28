@@ -4,7 +4,10 @@ use gpui_kit::{assets::IconName, component::button::Button};
 use super::{CastleApp, Phase, ToggleDictation, available};
 use crate::{
     theme::*,
-    ui::controls::{icon_button, toolbar_button},
+    ui::{
+        controls::{icon_button, toolbar_button},
+        panel::afloat,
+    },
 };
 
 pub(in crate::ui) fn microphone(id: &'static str) -> Button {
@@ -97,7 +100,7 @@ impl CastleApp {
                 .justify_center()
                 .px_3()
                 .child(
-                    div()
+                    afloat(div())
                         .debug_selector(|| "dictation-preview".into())
                         .occlude()
                         .max_w(px(460.))
@@ -105,11 +108,6 @@ impl CastleApp {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .bg(rgb(RAISED))
-                        .border_1()
-                        .border_color(rgb(LINE))
-                        .rounded_xl()
-                        .shadow_lg()
                         .pl_4()
                         .pr_2()
                         .py_2()

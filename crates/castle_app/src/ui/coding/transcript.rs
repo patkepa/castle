@@ -7,7 +7,8 @@ use std::{
 };
 
 use gpui::{
-    ClipboardItem, Context, Div, ElementId, SharedString, Stateful, div, prelude::*, px, rgb,
+    AnyElement, ClipboardItem, Context, Div, ElementId, HighlightStyle, SharedString, Stateful,
+    StyleRefinement, canvas, div, prelude::*, px, rgb, rgba,
 };
 use gpui_kit::{
     base::{TextView, TextViewStyle, text::CodeBlock},
@@ -17,52 +18,84 @@ use gpui_kit::{
 use super::{
     Activity, CastleApp, Thread, Turn, patch,
     steps::{self, Block, Fold},
-    view::{caption, chat_text, column, row},
+    view::{TEXT_END, caption, chat_text, column, row},
 };
 use crate::{
     theme::*,
     ui::{
-        controls::toolbar_button,
-        icons::{icon, motion::disclosure},
+        brick::{GAP, Place, WHITE, mark},
+        controls::{stone_button, toolbar_button},
+        icons::{glyph, icon},
+        reading,
+        tasks::stone::step_square,
     },
 };
 use castle_runtime::coding::{Content, StepKind, StepStatus};
 use regex::Regex;
 
+/// The room between one turn and the next.
+const TURN_GAP: f32 = 46.;
+/// The most letters a prompt can have to be a heading.
+const HEADING: usize = 160;
+/// How bright a step is, and one that is open or running.
+const STEP: f32 = 6.;
+const OPEN_STEP: f32 = 16.;
+
 pub(in crate::ui) fn code(text: &str) -> Div {
     div()
         .text_size(px(12.))
-        .line_height(px(19.))
+        .line_height(px(20.))
         .font_family(CODE_FONT)
-        .rounded_md()
-        .border_1()
-        .border_color(rgb(LINE))
+        .text_color(rgb(QUIET))
+        .rounded(px(4.))
         .bg(rgb(PANEL))
-        .px_3()
-        .py_2()
+        .px(px(14.))
+        .py(px(10.))
         .child(text.to_owned())
 }
 
+/// A prompt opens its turn like a heading. The rest of a longer one is text.
 pub(in crate::ui) fn prompt(text: String) -> Div {
-    div().flex().justify_end().child(
+    let text = text.trim();
+    let first = text.lines().next().unwrap_or_default();
+    let head = if first.chars().count() <= HEADING {
+        first
+    } else {
+        ""
+    };
+    let rest = text[head.len()..].trim_start();
+    let heading = (!head.is_empty()).then(|| {
         div()
-            .max_w(gpui::relative(0.9))
-            .bg(rgb(ACTIVE))
-            .rounded_lg()
-            .px_4()
-            .py_3()
-            .map(chat_text)
-            .child(text),
-    )
+            .font_family(HEAD_FONT)
+            .text_size(px(20.))
+            .line_height(px(29.))
+            .child(head.to_owned())
+    });
+    let words = (!rest.is_empty()).then(|| {
+        let words = div().map(chat_text).child(rest.to_owned());
+        words.when(!head.is_empty(), |words| words.text_color(rgb(QUIET)))
+    });
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .children(heading)
+        .children(words)
 }
 
-fn progress(text: impl Into<SharedString>) -> Div {
-    row().child(icon("circle", 10, ACCENT_HOVER)).child(
+pub(super) fn progress(text: impl Into<SharedString>) -> Div {
+    working(mark(true, QUIET), text)
+}
+
+/// A line that says what is going on.
+fn working(mark: impl IntoElement, text: impl Into<SharedString>) -> Div {
+    row().h(px(26.)).gap(px(11.)).child(mark).child(
         caption(text)
+            .text_size(px(UI_SIZE))
             .min_w_0()
-            .flex_1()
             .truncate()
-            .text_color(rgb(TEXT_SECONDARY)),
+            .text_color(rgb(QUIET)),
     )
 }
 
@@ -70,7 +103,7 @@ fn progress(text: impl Into<SharedString>) -> Div {
 fn pending(thread: &Thread, text: String) -> Div {
     div()
         .debug_selector(|| "code-sending".into())
-        .child(prompt(text).pb_5())
+        .child(prompt(text).pb(px(20.)))
         .child(progress(if thread.held {
             format!("Connecting to {}…", thread.agent.name())
         } else {
@@ -83,20 +116,38 @@ pub(super) fn sending(thread: &Thread, text: String) -> Stateful<Div> {
         .id("code-sending")
         .flex_1()
         .min_h_0()
+        .flex()
+        .flex_col()
         .overflow_y_scroll()
-        .py_2()
-        .child(pending(thread, text))
+        .child(div().flex_1())
+        .child(pending(thread, text).pb(px(TEXT_END)))
 }
 
-fn glyph(kind: StepKind) -> &'static str {
-    match kind {
-        StepKind::Edit => "edit",
-        StepKind::Command => "input",
-        StepKind::Explore => "search",
-        StepKind::Web => "globe-network",
-        StepKind::Agent => "people",
-        StepKind::Tool => "cog",
+/// Part of a turn. Stones next to each other form a wall.
+enum Piece {
+    Stone(AnyElement),
+    /// Shown across the wall, such as what a step above it printed.
+    Slab(AnyElement),
+    Text(AnyElement),
+}
+
+/// Adds the pieces to a turn, with its stones in walls.
+fn lay(mut section: Stateful<Div>, pieces: Vec<Piece>) -> Stateful<Div> {
+    let mut wall: Option<Div> = None;
+    let start = || div().w_full().flex().flex_wrap().gap(px(GAP));
+    for piece in pieces {
+        match piece {
+            Piece::Stone(stone) => wall = Some(wall.unwrap_or_else(start).child(stone)),
+            Piece::Slab(slab) => {
+                let slab = div().w_full().flex_none().child(slab);
+                wall = Some(wall.unwrap_or_else(start).child(slab));
+            }
+            Piece::Text(text) => {
+                section = section.children(wall.take()).child(text);
+            }
+        }
     }
+    section.children(wall)
 }
 
 /// A turn's actions stay out of the way until it is hovered or they have the
@@ -115,6 +166,7 @@ fn turn_action(
         .accessibility_label(label)
         .tooltip(label)
         .child(icon(glyph, 14, MUTED))
+        .rounded(px(6.))
         .when(quiet, |button| {
             button
                 .opacity(0.)
@@ -175,48 +227,96 @@ impl CastleApp {
         let folds = |block: &&Block| matches!(block, Block::Work(_));
         // With one fold the time belongs to it. Otherwise it's about the turn.
         let on_fold = blocks.iter().filter(folds).count() == 1;
-        let mut section = column()
-            .id(("code-turn", index))
-            .group(turn_group(index))
-            .gap_3()
-            .pb_4()
-            .child(prompt(turn.prompt.clone()))
-            .children(self.code_plan(thread, index, turn, live, cx));
+        let mut pieces = self.code_plan(thread, index, turn, live, cx);
         for block in blocks {
-            section = match block {
-                Block::Item(i) => section.children(self.code_item(thread, index, i, cx)),
+            match block {
+                Block::Item(i) => pieces.extend(self.code_item(thread, index, i, cx)),
                 Block::Work(range) => {
                     let time = time.clone().filter(|_| on_fold);
-                    section.child(self.code_work(thread, index, range, time, cx))
+                    pieces.extend(self.code_work(thread, index, range, time, cx));
                 }
-            };
+            }
         }
         if live && !thread.waiting() {
-            section = section.child(self.code_live(thread, index, turn, cx));
+            pieces.push(self.code_live(thread, index, turn, cx));
         }
         if !turn.diff.is_empty() {
-            section = section.child(self.code_turn_diff(thread, index, turn, cx));
+            pieces.extend(self.code_turn_diff(thread, index, turn, cx));
         }
         if turn.stopped() {
-            section = section.child(caption("Stopped"));
+            pieces.push(Piece::Text(caption("Stopped").into_any_element()));
         } else if let Some(error) = &turn.error {
-            section = section.child(
+            pieces.push(Piece::Text(
                 row()
                     .items_start()
-                    .text_sm()
-                    .text_color(rgb(WAITING))
-                    .child(div().pt(px(3.)).child(icon("warning-sign", 14, WAITING)))
-                    .child(div().min_w_0().child(error.clone())),
-            );
+                    .gap(px(11.))
+                    .text_size(px(UI_SIZE))
+                    .line_height(px(UI_LINE))
+                    .text_color(rgb(QUIET))
+                    .child(
+                        div()
+                            .flex_none()
+                            .pt(px(4.))
+                            .child(glyph("failed", 12., DANGER)),
+                    )
+                    .child(div().min_w_0().child(error.clone()))
+                    .into_any_element(),
+            ));
         }
+        let section = column()
+            .id(("code-turn", index))
+            .group(turn_group(index))
+            .gap(px(20.))
+            .pt(px(if index == 0 { TEXT_END } else { TURN_GAP }))
+            .when(last, |section| section.pb(px(TEXT_END - 8.)))
+            .child(prompt(turn.prompt.clone()));
+        let section = lay(section, pieces);
         if live {
             return section;
         }
         let time = time.filter(|_| !on_fold);
-        section.child(self.code_turn_actions(thread, index, turn, time, last, cx))
+        section.child(
+            self.code_turn_actions(thread, index, turn, time, last, cx)
+                .mt(px(-10.)),
+        )
     }
 
-    /// Open while the agent follows it, then one line.
+    /// A stone for a step or a group of them. It shares its row with others.
+    /// With `open` it is a button that shows more below it.
+    fn code_stone(
+        &self,
+        id: impl Into<ElementId>,
+        label: &str,
+        open: Option<bool>,
+        contents: impl IntoIterator<Item = AnyElement>,
+        cx: &Context<Self>,
+        set_up: impl FnOnce(Button) -> Button,
+    ) -> Div {
+        let contents = row().w_full().gap(px(9.)).children(contents);
+        let base = if open == Some(true) { OPEN_STEP } else { STEP };
+        let stone = self
+            .brick
+            .slab_of(self.brick.stone(None).base(base))
+            .h(px(36.))
+            .min_w_0()
+            .max_w_full()
+            .flex()
+            .flex_grow(1.)
+            .items_center();
+        match open {
+            Some(open) => stone.child(set_up(
+                stone_button(id, cx)
+                    .w_full()
+                    .px(px(13.))
+                    .accessibility_label(label.to_owned())
+                    .aria_expanded(open)
+                    .child(contents),
+            )),
+            None => stone.child(contents.px(px(13.))),
+        }
+    }
+
+    /// Open while the agent follows it, then one stone.
     fn code_plan(
         &self,
         thread: &Thread,
@@ -224,33 +324,71 @@ impl CastleApp {
         turn: &Turn,
         live: bool,
         cx: &Context<Self>,
-    ) -> Option<Div> {
+    ) -> Vec<Piece> {
         if turn.plan.is_empty() {
-            return None;
+            return Vec::new();
         }
         let open = thread.folds.contains(&(index, Fold::Plan)) != live;
-        let done = turn.plan.iter().filter(|(_, s)| s == "completed").count();
-        let label = format!("Plan · {done} of {}", turn.plan.len());
-        let steps = turn.plan.iter().map(|(step, status)| {
-            let (glyph, tint, ink) = match status.as_str() {
-                "completed" => ("tick-circle", MUTED, MUTED),
-                "inProgress" => ("circle", ACCENT_HOVER, TEXT),
-                _ => ("circle", LINE, TEXT_SECONDARY),
-            };
-            row()
-                .items_start()
-                .child(div().flex_none().pt(px(2.)).child(icon(glyph, 12, tint)))
-                .child(caption(step.clone()).min_w_0().text_color(rgb(ink)))
+        let done = |status: &str| status == "completed";
+        let count = turn.plan.iter().filter(|(_, s)| done(s)).count();
+        let progress = format!("{count} of {} done", turn.plan.len());
+        let squares = row().flex_none().gap(px(3.)).children(
+            turn.plan
+                .iter()
+                .take(12)
+                .map(|(_, status)| step_square(done(status), false, 1.)),
+        );
+        let contents = [
+            verb("Plan").into_any_element(),
+            number(progress.clone()).into_any_element(),
+            squares.into_any_element(),
+        ];
+        let stone = self
+            .code_stone(
+                ("code-plan", index),
+                &format!("Plan, {progress}"),
+                Some(open),
+                contents,
+                cx,
+                |button| button.on_click(self.toggle(index, Fold::Plan, cx)),
+            )
+            .w_full();
+        let steps = open.then(|| {
+            let steps = turn.plan.iter().map(|(step, status)| {
+                let going = status == "inProgress";
+                let ink = if done(status) {
+                    MUTED
+                } else if going {
+                    TEXT
+                } else {
+                    QUIET
+                };
+                let square = if going {
+                    mark(live, QUIET).into_any_element()
+                } else {
+                    div()
+                        .size(px(11.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(step_square(done(status), false, 1.))
+                        .into_any_element()
+                };
+                row()
+                    .items_start()
+                    .gap(px(11.))
+                    .text_size(px(UI_SIZE))
+                    .line_height(px(UI_LINE))
+                    .child(div().flex_none().pt(px(5.)).child(square))
+                    .child(div().min_w_0().text_color(rgb(ink)).child(step.clone()))
+            });
+            let steps = column().px(px(13.)).py(px(10.)).children(steps);
+            Piece::Slab(steps.into_any_element())
         });
-        Some(
-            column()
-                .gap_1()
-                .child(
-                    fold_row(("code-plan", index), open, &label, [fold_label(&label)])
-                        .on_click(self.toggle(index, Fold::Plan, cx)),
-                )
-                .when(open, |view| view.child(column().pl_6().children(steps))),
-        )
+        [Piece::Stone(stone.into_any_element())]
+            .into_iter()
+            .chain(steps)
+            .collect()
     }
 
     fn toggle(
@@ -277,21 +415,22 @@ impl CastleApp {
         turn: usize,
         index: usize,
         cx: &Context<Self>,
-    ) -> Option<Div> {
-        match &thread.turns[turn].items[index].content {
-            Content::Message(text) | Content::Progress(text) if text.is_empty() => None,
-            Content::Message(text) => Some(self.code_answer(thread, (turn, index), text, cx)),
-            Content::Progress(text) => Some(
-                div()
-                    .map(chat_text)
-                    .text_color(rgb(TEXT_SECONDARY))
-                    .child(text.clone()),
-            ),
-            Content::User(text) => Some(prompt(text.clone())),
-            Content::Inspection { .. } | Content::Activity { .. } => {
-                Some(self.code_step(thread, (turn, index), None, cx))
+    ) -> Vec<Piece> {
+        let text = match &thread.turns[turn].items[index].content {
+            Content::Message(text) | Content::Progress(text) if text.is_empty() => {
+                return Vec::new();
             }
-        }
+            Content::Message(text) => self.code_answer(thread, (turn, index), text, cx),
+            Content::Progress(text) => div()
+                .map(chat_text)
+                .text_color(rgb(QUIET))
+                .child(text.clone()),
+            Content::User(text) => prompt(text.clone()).pt(px(8.)),
+            Content::Inspection { .. } | Content::Activity { .. } => {
+                return self.code_step(thread, (turn, index), None, cx);
+            }
+        };
+        vec![Piece::Text(text.into_any_element())]
     }
 
     fn code_answer(
@@ -305,15 +444,28 @@ impl CastleApp {
         // internal source preview. Anything else stays text.
         let app = cx.weak_entity();
         let key = thread.key();
-        let style = TextViewStyle::from_theme(&gpui_kit::base::Theme::global(cx)).with_code_block(
-            gpui::StyleRefinement::default()
-                .text_sm()
-                .bg(rgb(PANEL))
-                .rounded_md()
-                .border_1()
-                .border_color(rgb(LINE)),
-        );
-        div().map(chat_text).child(
+        let style = TextViewStyle::from_theme(&gpui_kit::base::Theme::global(cx))
+            .with_link(rgb(TEXT).into())
+            .with_link_hover(rgb(WHITE).into())
+            .with_inline_code(HighlightStyle {
+                background_color: Some(rgba(reading::CODE_GROUND).into()),
+                ..Default::default()
+            })
+            .with_inline_code_style(
+                StyleRefinement::default()
+                    .font_family(CODE_FONT)
+                    .rounded(px(4.))
+                    .px(px(5.)),
+            )
+            .with_code_block(
+                StyleRefinement::default()
+                    .text_size(px(12.))
+                    .line_height(px(20.))
+                    .text_color(rgb(QUIET))
+                    .bg(rgb(PANEL))
+                    .rounded(px(4.)),
+            );
+        div().w_full().map(chat_text).child(
             TextView::markdown(
                 SharedString::from(format!("answer-{turn}-{index}")),
                 text.to_owned(),
@@ -359,7 +511,7 @@ impl CastleApp {
         )
     }
 
-    /// Finished work behind one line, such as "Edited 3 files, ran 2 commands".
+    /// Finished work behind one stone, such as "Edited 3 files, ran 2 commands".
     fn code_work(
         &self,
         thread: &Thread,
@@ -367,7 +519,7 @@ impl CastleApp {
         range: Range<usize>,
         time: Option<String>,
         cx: &Context<Self>,
-    ) -> Div {
+    ) -> Vec<Piece> {
         let open = thread.work_open(turn, &range);
         let (text, problems) = steps::summary(&thread.turns[turn].items[range.clone()]);
         let start = range.start;
@@ -377,59 +529,83 @@ impl CastleApp {
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
             .join(" · ");
-        let contents = [fold_label(&text)]
+        let contents = [verb(text).into_any_element()]
             .into_iter()
             .chain((!problems.is_empty()).then(|| {
-                caption(problems.clone())
+                verb(problems.clone())
                     .flex_none()
                     .text_color(rgb(DANGER))
+                    .into_any_element()
             }))
-            .chain(time.map(|time| caption(time).flex_none()));
-        let items = open.then(|| {
-            column()
-                .gap_1()
-                .ml(px(13.))
-                .pl_3()
-                .border_l_1()
-                .border_color(rgb(LINE_SOFT))
-                .children(
-                    range
-                        .clone()
-                        .filter_map(|i| self.code_item(thread, turn, i, cx)),
-                )
+            .chain(time.map(|time| number(time).into_any_element()));
+        let items = range.clone();
+        let toggle = cx.listener(move |app: &mut Self, _: &gpui::ClickEvent, _, cx| {
+            app.coding.current_mut().toggle_work(turn, range.clone());
+            cx.notify();
         });
-        column()
-            .gap_1()
-            .child(
-                fold_row(
-                    SharedString::from(format!("code-work-{turn}-{start}")),
-                    open,
-                    &label,
-                    contents,
-                )
-                .debug_selector(move || format!("code-work-{turn}-{start}"))
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    app.coding.current_mut().toggle_work(turn, range.clone());
-                    cx.notify();
-                })),
+        let stone = self
+            .code_stone(
+                SharedString::from(format!("code-work-{turn}-{start}")),
+                &label,
+                Some(open),
+                contents,
+                cx,
+                |button| {
+                    button
+                        .debug_selector(move || format!("code-work-{turn}-{start}"))
+                        .on_click(toggle)
+                },
             )
-            .children(items)
+            .w_full();
+        let mut pieces = vec![Piece::Stone(stone.into_any_element())];
+        if open {
+            for i in items {
+                pieces.extend(
+                    self.code_item(thread, turn, i, cx)
+                        .into_iter()
+                        .map(|piece| {
+                            // What was said in between stays in the wall.
+                            match piece {
+                                Piece::Text(text) => Piece::Slab(
+                                    div().px(px(13.)).py(px(12.)).child(text).into_any_element(),
+                                ),
+                                piece => piece,
+                            }
+                        }),
+                );
+            }
+        }
+        pieces
     }
 
-    /// What the agent is doing now and for how long.
-    fn code_live(&self, thread: &Thread, index: usize, turn: &Turn, cx: &Context<Self>) -> Div {
+    /// What the agent is doing now and for how long. The white is there while
+    /// nobody writes.
+    fn code_live(&self, thread: &Thread, index: usize, turn: &Turn, cx: &Context<Self>) -> Piece {
         let elapsed = thread.started.map_or(0, |start| start.elapsed().as_secs());
         let time = steps::duration(elapsed);
-        let view = column().gap_1().debug_selector(|| "code-working".into());
+        let view = div().debug_selector(|| "code-working".into());
         let running: Vec<_> = (0..turn.items.len())
             .filter(|&i| steps::running(&turn.items[i]))
             .collect();
         let stopping = thread.activity == Activity::Stopping;
         if !stopping && !running.is_empty() {
-            return view.children(running.into_iter().enumerate().map(|(row, i)| {
+            let stones = running.into_iter().enumerate().flat_map(|(row, i)| {
                 let time = (row == 0).then(|| time.clone());
                 self.code_step(thread, (index, i), time, cx)
-            }));
+            });
+            let stones = stones.map(|piece| match piece {
+                Piece::Stone(stone) => stone,
+                Piece::Slab(view) | Piece::Text(view) => {
+                    div().w_full().child(view).into_any_element()
+                }
+            });
+            let wall = view
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .gap(px(GAP))
+                .children(stones);
+            return Piece::Slab(wall.into_any_element());
         }
         let plan = turn.plan.iter().find(|(_, status)| status == "inProgress");
         let text = match plan {
@@ -437,28 +613,23 @@ impl CastleApp {
             Some((step, _)) => step.clone(),
             None => "Working…".to_owned(),
         };
-        // The thread's timer redraws once a second, so the mark can beat
-        // without an animation that would redraw the page all the time.
-        let resting = elapsed % 2 == 1 && !cx.reduce_motion();
-        view.child(
-            row()
-                .h(px(28.))
-                .px_2()
-                .child(
-                    div()
-                        .flex_none()
-                        .when(resting, |mark| mark.opacity(0.4))
-                        .child(icon("circle", 10, ACCENT_HOVER)),
-                )
-                .child(
-                    caption(text)
-                        .min_w_0()
-                        .flex_1()
-                        .truncate()
-                        .text_color(rgb(TEXT_SECONDARY)),
-                )
-                .child(caption(time).flex_none()),
-        )
+        let line = working(self.code_at_work(), text).child(number(time).ml_0().pl_0());
+        Piece::Text(view.child(line).into_any_element())
+    }
+
+    /// The mark of what an agent is doing. It asks for the white.
+    fn code_at_work(&self) -> Div {
+        let on_white = self.brick.is_on(&Place::Work);
+        let brick = self.brick.clone();
+        let ask = canvas(
+            move |bounds, window, _| brick.offer(Place::Work, bounds, window),
+            |_, _, _, _| (),
+        );
+        div()
+            .relative()
+            .flex_none()
+            .child(ask.absolute().inset_0())
+            .child(mark(true, if on_white { WHITE } else { QUIET }))
     }
 
     fn code_turn_diff(
@@ -467,31 +638,43 @@ impl CastleApp {
         index: usize,
         turn: &Turn,
         cx: &Context<Self>,
-    ) -> Div {
+    ) -> Vec<Piece> {
         let open = thread.folds.contains(&(index, Fold::Diff));
         let stats = thread.transcript.stats(index, &turn.diff);
+        let name = match stats.files.as_slice() {
+            [] => verb("Changes"),
+            [file] => object(file.clone()),
+            files => verb(format!("{} files changed", files.len())),
+        };
         let label = match stats.files.as_slice() {
             [] => "Changes".to_owned(),
             [file] => file.clone(),
             files => format!("{} files changed", files.len()),
         };
-        column()
-            .gap_1()
-            .child(
-                fold_row(
-                    ("code-diff", index),
-                    open,
-                    &format!("{label}, {} added, {} removed", stats.added, stats.removed),
-                    [fold_label(&label)]
-                        .into_iter()
-                        .chain(change_counts(stats.added, stats.removed)),
-                )
-                .debug_selector(move || format!("code-diff-{index}"))
-                .on_click(self.toggle(index, Fold::Diff, cx)),
+        let counts = in_words(stats.added, stats.removed);
+        let stone = self
+            .code_stone(
+                ("code-diff", index),
+                &format!("{label}, {counts}"),
+                Some(open),
+                [
+                    name.into_any_element(),
+                    number(counts.clone()).into_any_element(),
+                ],
+                cx,
+                |button| {
+                    button
+                        .debug_selector(move || format!("code-diff-{index}"))
+                        .on_click(self.toggle(index, Fold::Diff, cx))
+                },
             )
-            .when(open, |view| {
-                view.child(patch::view("turn-patch", &turn.diff, false))
-            })
+            .w_full();
+        let patch = open
+            .then(|| Piece::Slab(patch::view("turn-patch", &turn.diff, false).into_any_element()));
+        [Piece::Stone(stone.into_any_element())]
+            .into_iter()
+            .chain(patch)
+            .collect()
     }
 
     fn code_turn_actions(
@@ -505,7 +688,7 @@ impl CastleApp {
     ) -> Div {
         let quiet = !last;
         let busy = thread.busy();
-        let mut actions = row().gap_1();
+        let mut actions = row().gap(px(2.)).ml(px(-7.));
         let answer = turn
             .items
             .iter()
@@ -569,7 +752,7 @@ impl CastleApp {
                     })),
             );
         }
-        actions.children(time.map(|time| caption(time).pl_1()))
+        actions.children(time.map(|time| caption(time).figures().pl_2()))
     }
 
     /// One step. `clock` is the running turn's time, on the step it is spent on.
@@ -579,12 +762,12 @@ impl CastleApp {
         (turn, index): (usize, usize),
         clock: Option<String>,
         cx: &Context<Self>,
-    ) -> Div {
+    ) -> Vec<Piece> {
         let content = &thread.turns[turn].items[index].content;
         let (Some(mut step), Content::Inspection { detail, .. } | Content::Activity { detail, .. }) =
             (content.step(), content)
         else {
-            return div();
+            return Vec::new();
         };
         let live = thread.live() && turn + 1 == thread.turns.len();
         if step.status == StepStatus::Running && !live {
@@ -593,78 +776,120 @@ impl CastleApp {
         let running = step.status == StepStatus::Running;
         let status = match step.status {
             StepStatus::Failed => Some(("Failed", DANGER)),
-            StepStatus::Declined => Some(("Declined", WAITING)),
+            StepStatus::Declined => Some(("Declined", TEXT)),
             StepStatus::Stopped => Some(("Stopped", MUTED)),
             StepStatus::Running | StepStatus::Done => None,
         };
         let title = steps::title(&step);
         let label = match status {
             Some((status, _)) => format!("{title} · {status}"),
-            None => title.clone(),
+            None => title,
         };
-        let open = !detail.is_empty() && thread.folds.contains(&(turn, Fold::Step(index)));
-        let tint = if running { ACCENT_HOVER } else { MUTED };
-        let ink = if running { TEXT } else { TEXT_SECONDARY };
-        let time = step.time.map(String::from);
-        let contents = [
-            div()
-                .flex_none()
-                .child(icon(glyph(step.kind), 14, tint))
-                .into_any_element(),
-            caption(title)
-                .min_w_0()
-                .truncate()
-                .text_color(rgb(ink))
-                .into_any_element(),
-        ]
-        .into_iter()
-        .chain(status.map(|(status, color)| {
-            caption(status)
-                .flex_none()
-                .text_color(rgb(color))
-                .into_any_element()
-        }))
-        .chain(time.map(|time| caption(time).flex_none().into_any_element()))
-        .chain(clock.map(|clock| {
-            div()
-                .flex_1()
-                .flex()
-                .justify_end()
-                .child(caption(clock).flex_none())
-                .into_any_element()
-        }));
-        let view = column().gap_1();
-        if detail.is_empty() {
-            // Lines up with the steps that open.
-            let step = row().h(px(28.)).px_2().child(div().flex_none().w(px(12.)));
-            return view.child(step.children(contents));
-        }
+        let (what, on) = steps::parts(&step);
+        let is_code = !matches!(step.kind, StepKind::Web | StepKind::Agent);
         let diff = matches!(content, Content::Activity { diff: true, .. });
-        view.child(
-            fold_row(
-                SharedString::from(format!("code-step-{turn}-{index}")),
-                open,
-                &label,
-                contents,
-            )
-            .debug_selector(move || format!("code-step-{turn}-{index}"))
-            .on_click(self.toggle(turn, Fold::Step(index), cx)),
-        )
-        .when(open, |view| {
-            view.child(if diff {
-                patch::view(("step-patch", index), detail, false)
+        let changed = (diff && !detail.is_empty()).then(|| {
+            let (added, removed) = thread.transcript.step_stats((turn, index), detail);
+            in_words(added, removed)
+        });
+        let time = step.time.map(steps::step_time);
+        // Only one thing at the end, so that it can be read at a glance.
+        let end = clock.clone().or(changed).or(time);
+        let contents = [(!what.is_empty()).then(|| verb(what).flex_none())]
+            .into_iter()
+            .flatten()
+            .chain([if is_code {
+                object(on)
             } else {
-                code(detail)
+                verb(on).text_color(rgb(TEXT))
+            }])
+            .chain(status.map(|(status, color)| {
+                verb(status)
+                    .flex_none()
+                    .ml_auto()
+                    .pl(px(5.))
+                    .text_color(rgb(color))
+            }))
+            .chain(end.map(|end| number(end).when(status.is_some(), |end| end.ml_0().pl_0())))
+            .map(IntoElement::into_any_element)
+            .chain(running.then(|| {
+                if clock.is_some() {
+                    self.code_at_work().into_any_element()
+                } else {
+                    mark(true, QUIET).into_any_element()
+                }
+            }));
+        let open = !detail.is_empty() && thread.folds.contains(&(turn, Fold::Step(index)));
+        let stone = self.code_stone(
+            SharedString::from(format!("code-step-{turn}-{index}")),
+            &label,
+            (!detail.is_empty()).then_some(open),
+            contents,
+            cx,
+            |button| {
+                button
+                    .debug_selector(move || format!("code-step-{turn}-{index}"))
+                    .on_click(self.toggle(turn, Fold::Step(index), cx))
+            },
+        );
+        let detail = open.then(|| {
+            Piece::Slab(if diff {
+                patch::view(("step-patch", index), detail, false).into_any_element()
+            } else {
+                code(detail).into_any_element()
             })
-        })
+        });
+        [Piece::Stone(stone.into_any_element())]
+            .into_iter()
+            .chain(detail)
+            .collect()
     }
 }
 
-fn fold_label(text: &str) -> Div {
-    caption(text.to_owned())
+/// What was done, on a stone.
+fn verb(text: impl Into<SharedString>) -> Div {
+    div()
         .min_w_0()
         .truncate()
-        .text_color(rgb(TEXT_SECONDARY))
+        .text_size(px(UI_SIZE))
+        .line_height(px(UI_LINE))
+        .text_color(rgb(QUIET))
+        .child(text.into())
+}
+
+/// The file or command it was done with.
+fn object(text: impl Into<SharedString>) -> Div {
+    div()
+        .min_w_0()
+        .truncate()
+        .font_family(CODE_FONT)
+        .text_size(px(12.))
+        .line_height(px(UI_LINE))
+        .text_color(rgb(TEXT))
+        .child(text.into())
+}
+
+/// A quiet detail at the end of a stone.
+fn number(text: impl Into<SharedString>) -> Div {
+    div()
+        .flex_none()
+        .ml_auto()
+        .pl(px(5.))
+        .figures()
+        .text_size(px(UI_SIZE))
+        .line_height(px(UI_LINE))
+        .text_color(rgb(MUTED))
+        .child(text.into())
+}
+
+/// How many lines an edit added and removed.
+pub(super) fn in_words(added: usize, removed: usize) -> String {
+    match (added, removed) {
+        (0, 0) => "No lines changed".into(),
+        (added, 0) => format!("{added} added"),
+        (0, removed) => format!("{removed} removed"),
+        _ => format!("{added} added, {removed} removed"),
+    }
 }
 
 pub(super) fn change_counts(added: usize, removed: usize) -> [Div; 2] {
@@ -676,26 +901,6 @@ pub(super) fn change_counts(added: usize, removed: usize) -> [Div; 2] {
             .flex_none()
             .text_color(rgb(patch::REMOVED)),
     ]
-}
-
-/// A full-width line that opens what is below it.
-fn fold_row(
-    id: impl Into<ElementId>,
-    open: bool,
-    label: &str,
-    contents: impl IntoIterator<Item = impl IntoElement>,
-) -> Button {
-    toolbar_button(id)
-        .w_full()
-        .accessibility_label(label.to_owned())
-        .aria_expanded(open)
-        // A button centers what it holds, so this fills it.
-        .child(
-            row()
-                .flex_1()
-                .child(disclosure(open, 12, MUTED))
-                .children(contents),
-        )
 }
 
 fn web_link(url: &str) -> bool {
@@ -751,10 +956,10 @@ pub(super) fn highlight_code(
         .find_iter(text)
         .map(|token| {
             let color = match token.as_str().as_bytes()[0] {
-                b'/' | b'#' => MUTED,
-                b'"' | b'\'' => 0x8dd4a4,
-                b'0'..=b'9' => 0xf5c584,
-                _ => ACCENT_HOVER,
+                b'/' | b'#' => STILL,
+                b'"' | b'\'' => 0xd0d0d0,
+                b'0'..=b'9' => 0xd0d0d0,
+                _ => TEXT,
             };
             (
                 token.range(),

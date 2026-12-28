@@ -5,28 +5,34 @@ mod objects;
 use std::{collections::HashMap, ops::Range};
 
 use castle_runtime::{
-    ATOM, Alignment, Atom, Block, BlockId, Container, Content, MarkKind, Marker, Text,
+    ATOM, Alignment, Atom, Block, BlockId, Container, Content, Mark, MarkKind, Marker, Text,
 };
 use gpui::{
-    AnyElement, App, Context, FontWeight, HighlightStyle, MouseButton, Pixels, Role, SharedString,
-    StyleRefinement, Window, div, prelude::*, px, rgb,
+    AnyElement, App, Context, FontWeight, HighlightStyle, Hsla, MouseButton, Pixels, Role,
+    SharedString, StyleRefinement, Window, div, prelude::*, px, rgb, rgba,
 };
-use gpui_kit::{
-    base::text::{
-        TextViewStyle,
-        editor_host::{
-            BlockNode, FlowPosition, InlineNode, LinkMark, Paragraph, RenderContext, TextMark,
-        },
+use gpui_kit::base::text::{
+    TextViewStyle,
+    editor_host::{
+        BlockNode, FlowPosition, InlineNode, LinkMark, Paragraph, RenderContext, TextMark,
     },
-    component::checkbox::Checkbox,
 };
 
 pub(super) use self::objects::Host;
-use super::{NoteEditor, accessibility::AccessibleRow, field::Field};
+use super::{FormFactor, NoteEditor, accessibility::AccessibleRow, field::Field, pen};
 use crate::theme::*;
-use crate::ui::notes::{BULLET_INDENT, LIST_ITEM_GAP, LIST_MARGIN, bullet_column, horizontal_rule};
+use crate::ui::{
+    brick::INK,
+    canvas::{CARD_LINE, CARD_TEXT, card_heading},
+    controls::completion_checkbox,
+    notes::horizontal_rule,
+    reading,
+};
 
 pub(super) type Cell = Option<(usize, usize)>;
+
+/// Names the hover group of a block.
+const BLOCK: &str = "note-block";
 
 /// Names one text of the note to the Kit.
 pub(super) fn leaf_key(block: BlockId, cell: Cell) -> u64 {
@@ -37,23 +43,20 @@ pub(super) fn leaf_key(block: BlockId, cell: Cell) -> u64 {
 pub(super) fn render_context(host: &Host, cx: &App) -> RenderContext {
     let style = TextViewStyle::from_theme(&gpui_kit::base::Theme::global(cx))
         .with_foreground(rgb(TEXT_SECONDARY).into())
-        // The Kit underlines links in their own color, so their text gets its
-        // color from `link_colors` instead.
-        .with_link(gpui::transparent_black())
+        // This is the color of the line below a link. Its words are as bright
+        // as the ones around them, see `foregrounds`.
+        .with_link(rgb(reading::LINK_LINE).into())
         .with_link_hover(rgb(TEXT).into())
-        .with_strong(HighlightStyle {
-            color: Some(rgb(TEXT).into()),
-            ..Default::default()
-        })
+        .with_strong(HighlightStyle::default())
         .with_inline_code(HighlightStyle {
-            background_color: Some(rgb(PANEL).into()),
+            background_color: Some(rgba(reading::CODE_GROUND).into()),
             ..Default::default()
         })
         .with_inline_code_style(
             StyleRefinement::default()
                 .font_family(CODE_FONT)
-                .text_color(rgb(TEXT))
-                .px_1(),
+                .rounded(px(4.))
+                .px(px(5.)),
         );
     RenderContext::from_app(cx)
         .with_style(style)
@@ -63,17 +66,26 @@ pub(super) fn render_context(host: &Host, cx: &App) -> RenderContext {
         .on_link_click(|_, _, _, _| {})
 }
 
-/// Colors the links of a block's texts.
-fn link_colors(block: &Block, mut context: RenderContext) -> RenderContext {
-    for (cell, text) in texts(block) {
-        let links = text
-            .marks
-            .iter()
-            .filter(|mark| matches!(mark.kind, MarkKind::Link { .. }))
-            .map(|mark| (mark.range.clone(), rgb(ACCENT_HOVER).into()))
+/// Colors the links of a block's texts, and whatever is on white.
+fn foregrounds(
+    block: &Block,
+    color: Hsla,
+    on_white: &[(Cell, Range<usize>)],
+    mut context: RenderContext,
+) -> RenderContext {
+    for (cell, _) in block.leaves() {
+        let links = block.text_at(cell).into_iter().flat_map(|text| {
+            let is_link = |mark: &&Mark| matches!(mark.kind, MarkKind::Link { .. });
+            text.marks.iter().filter(is_link)
+        });
+        // The later ones win where they overlap.
+        let mut ranges = links
+            .map(|link| (link.range.clone(), color))
             .collect::<Vec<_>>();
-        if !links.is_empty() {
-            context = context.with_foreground_ranges(leaf_key(block.id(), cell), links);
+        let on_white = on_white.iter().filter(|(at, _)| *at == cell);
+        ranges.extend(on_white.map(|(_, range)| (range.clone(), rgb(INK).into())));
+        if !ranges.is_empty() {
+            context = context.with_foreground_ranges(leaf_key(block.id(), cell), ranges);
         }
     }
     context
@@ -305,8 +317,8 @@ impl Room {
     fn width(self, page: Pixels) -> Pixels {
         let width = (page - self.inset) / self.columns as f32;
         if self.columns > 1 {
-            // The padding and border of a cell.
-            (width - px(25.)).max(px(63.))
+            // The padding of a cell and the gap beside it.
+            (width - px(26.)).max(px(62.))
         } else {
             width.max(px(80.))
         }
@@ -329,7 +341,7 @@ fn room(block: &Block, metrics: RowMetrics) -> Room {
         .containers()
         .iter()
         .fold(px(0.), |inset, container| match container {
-            Container::Quote { .. } => inset + metrics.quote_inset + metrics.quote_border,
+            Container::Quote { .. } => inset + metrics.quote_sides,
             _ if is_bullet(container) => inset + metrics.bullet_indent,
             _ => inset + metrics.marker_width + metrics.marker_gap,
         });
@@ -348,52 +360,52 @@ fn shared(block: &Block) -> usize {
         .unwrap_or(block.containers().len())
 }
 
-/// The space above a block, as today's reader has it.
+/// The space above a block: what it wants there or what the one before it
+/// wants below, whichever is more.
 fn gap(block: &Block, previous: Option<&Block>) -> Pixels {
     if matches!(block.content(), Content::Paragraph(text) if is_lone_asset(text)) {
         // The asset brings its own.
         return px(0.);
     }
     let level = shared(block);
-    let containers = block.containers();
-    let after_heading =
-        previous.is_some_and(|previous| matches!(previous.content(), Content::Heading { .. }));
-    let after_list = matches!(
-        previous.and_then(|block| block.containers().first()),
-        Some(Container::Item { .. })
-    );
-    let above = match (containers.get(level), block.content()) {
-        (Some(Container::Item { .. }), _) => {
-            let previous = previous.and_then(|previous| previous.containers().get(level));
-            let is_later = previous.is_some_and(|other| containers[level].continues_list(other));
-            let is_nested = containers[..level]
-                .iter()
-                .any(|container| matches!(container, Container::Item { .. }));
-            if is_later || is_nested {
-                LIST_ITEM_GAP
-            } else {
-                LIST_MARGIN
-            }
+    let (around, containers) = block.containers().split_at(level);
+    let is_item = |container: &Container| matches!(container, Container::Item { .. });
+    let above = match (containers.first(), block.content()) {
+        (Some(Container::Item { .. }), _) => 0.,
+        (Some(Container::Footnote { .. }), _) if begins_footnotes(block, previous) => {
+            reading::heading(2).above
         }
-        (Some(Container::Footnote { .. }), _) if begins_footnotes(block, previous) => 20.,
-        (Some(Container::Footnote { .. }), _) => 12.,
-        (Some(Container::Quote { .. }), _) => 24.,
-        (None, Content::Heading { level: 1, .. }) => 38.,
-        (None, Content::Heading { .. }) => 28.,
-        (None, Content::Code { .. } | Content::Table(_)) => 24.,
-        (None, Content::Divider) => 20.,
-        (None, Content::Paragraph(_) | Content::Raw { .. }) => match containers.last() {
-            Some(Container::Item { .. } | Container::Footnote { .. }) => 4.,
-            Some(Container::Quote { .. }) => 12.,
-            None if after_list => LIST_MARGIN,
-            None => 20.,
-        },
+        (Some(Container::Footnote { .. }), _) => reading::ITEM_GAP,
+        (Some(Container::Quote { .. }), _) => reading::BLOCK_GAP,
+        (None, content) => margins(content).0,
     };
-    px(if after_heading {
-        f32::max(above, 12.)
-    } else {
-        above
-    })
+    let Some(previous) = previous else {
+        // The title has some space below it.
+        return px((above - reading::FIRST_GAP).max(0.));
+    };
+    let below = match (previous.containers().get(level), containers.first()) {
+        // Items stay close together, and so does whatever else is in one.
+        (Some(before), Some(now)) if now.continues_list(before) => reading::ITEM_GAP,
+        _ if around.iter().any(is_item) => reading::ITEM_GAP,
+        (Some(Container::Footnote { .. }), _) => reading::ITEM_GAP,
+        (Some(Container::Item { .. }), _) => reading::LIST_GAP,
+        (Some(Container::Quote { .. }), _) => reading::BLOCK_GAP,
+        (None, _) => margins(previous.content()).1,
+    };
+    px(above.max(below))
+}
+
+/// The space above and below a block that isn't in a list or quote.
+fn margins(content: &Content) -> (f32, f32) {
+    match content {
+        Content::Heading { level, .. } => {
+            let heading = reading::heading(usize::from(*level));
+            (heading.above, heading.below)
+        }
+        Content::Code { .. } | Content::Table(_) => (reading::LIST_GAP, reading::BLOCK_GAP),
+        Content::Divider => (reading::RULE_GAP, reading::RULE_GAP),
+        Content::Paragraph(_) | Content::Raw { .. } => (0., reading::PARAGRAPH_GAP),
+    }
 }
 
 /// Whether a block is the first of several footnotes in a row.
@@ -405,23 +417,27 @@ fn begins_footnotes(block: &Block, previous: Option<&Block>) -> bool {
     is_footnote(block) && !previous.is_some_and(is_footnote)
 }
 
-/// The heights of a block's lines, and of its text.
-fn type_size(block: &Block) -> (Pixels, Pixels) {
-    let (line, text) = match block.content() {
-        Content::Heading { level: 1, .. } => (38., 32.),
-        Content::Heading { level: 2, .. } => (32., 26.),
-        Content::Heading { level: 3, .. } => (26., 21.),
-        Content::Heading { .. } => (26., 17.),
-        Content::Code { .. } => (22., 14.),
-        Content::Table(_) => (23., 14.),
+/// The size of a block's text, and the height of its lines.
+fn type_size(block: &Block) -> (f32, f32) {
+    match block.content() {
+        Content::Heading { level, .. } => {
+            let heading = reading::heading(usize::from(*level));
+            (heading.size, heading.line)
+        }
+        Content::Code { .. } => reading::CODE,
+        Content::Table(_) => reading::TABLE,
         _ => match block.containers().last() {
-            Some(Container::Item { .. }) => (26., 16.),
-            Some(_) => (23., 14.),
-            None => (28., 16.),
+            Some(Container::Quote { .. }) => reading::QUOTE,
+            Some(Container::Footnote { .. }) => reading::FOOTNOTE,
+            _ => reading::BODY,
         },
-    };
-    (px(line), px(text))
+    }
 }
+
+/// How far the text of a list is indented on a card, and the line beside a
+/// quote there.
+const CARD_INDENT: f32 = 16.;
+const CARD_QUOTE_LINE: f32 = 2.;
 
 /// Text and embedded objects must agree on how much width remains in a list
 /// or quote. Cards use the same type sizes and insets as their board preview.
@@ -435,37 +451,38 @@ pub(super) struct RowMetrics {
     marker_width: Pixels,
     marker_gap: Pixels,
     quote_inset: Pixels,
-    quote_border: Pixels,
+    /// What a quote takes from the width of its text.
+    quote_sides: Pixels,
     compact: bool,
 }
 
 impl RowMetrics {
     pub(super) fn new(block: &Block, previous: Option<&Block>, field: Option<&Field>) -> Self {
         let Some(field) = field else {
-            let (line_height, text_size) = type_size(block);
+            let (text_size, line_height) = type_size(block);
             return Self {
-                line_height,
-                text_size,
-                heading_weight: FontWeight::BOLD,
+                line_height: px(line_height),
+                text_size: px(text_size),
+                heading_weight: FontWeight::SEMIBOLD,
                 gap: gap(block, previous),
-                bullet_indent: px(BULLET_INDENT),
-                marker_width: px(22.),
-                marker_gap: px(12.),
-                quote_inset: px(20.),
-                quote_border: px(2.),
+                bullet_indent: px(reading::ITEM_INDENT),
+                marker_width: px(reading::ITEM_INDENT),
+                marker_gap: px(0.),
+                quote_inset: px(reading::QUOTE_INSET),
+                quote_sides: px(2. * reading::QUOTE_INSET),
                 compact: false,
             };
         };
         let zoom = field.card_zoom.unwrap_or(1.);
         let card = field.card_zoom.is_some();
         let (height, size) = match block.content() {
+            // Headings on a card share the line height of its text.
+            Content::Heading { level, .. } if card => (CARD_LINE, card_heading((*level).into())),
             Content::Heading { level: 1, .. } => (23., 17.),
             Content::Heading { level: 2, .. } => (21., 15.),
             Content::Heading { .. } => (20., 13.),
-            _ => (19., if card { 12. } else { 13. }),
+            _ => (CARD_LINE, CARD_TEXT),
         };
-        // Canvas headings share the preview's line height with body text.
-        let height = if card { 18. } else { height };
         Self {
             line_height: px(height * zoom),
             text_size: px(size * zoom),
@@ -475,11 +492,11 @@ impl RowMetrics {
                 FontWeight::BOLD
             },
             gap: px(if previous.is_some() { 6. * zoom } else { 0. }),
-            bullet_indent: px(BULLET_INDENT * zoom),
+            bullet_indent: px(CARD_INDENT * zoom),
             marker_width: px(22. * zoom),
             marker_gap: px(4. * zoom),
             quote_inset: px(7. * zoom),
-            quote_border: px(2. * zoom),
+            quote_sides: px((7. + CARD_QUOTE_LINE) * zoom),
             compact: true,
         }
     }
@@ -492,6 +509,12 @@ pub(super) struct RowLayout<'a> {
     pub(super) scroll: Option<gpui::ScrollHandle>,
     pub(super) previous: Option<&'a Block>,
     pub(super) next: Option<&'a Block>,
+    /// How bright its words are, if that depends on the white.
+    pub(super) gray: Option<u32>,
+    /// The parts of its texts that are on white.
+    pub(super) on_white: Vec<(Cell, Range<usize>)>,
+    /// Which of its texts the cursor is in.
+    pub(super) pen: Option<usize>,
 }
 
 pub(super) fn row(
@@ -518,50 +541,69 @@ pub(super) fn row(
     } else {
         context.clone()
     };
-    let context = &link_colors(block, context);
+    let color = |plain: u32| rgb(layout.gray.unwrap_or(plain));
+    let context = &foregrounds(
+        block,
+        color(TEXT_SECONDARY).into(),
+        &layout.on_white,
+        context,
+    );
     let block_id = block.id();
-    let control =
-        match block.content() {
-            Content::Table(_) => Some(
-                super::menus::tool("Edit table")
-                    .tab_stop(true)
-                    .label("Table")
-                    .dropdown_caret(true)
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        view.table_menu(block_id, window, cx)
-                    })),
-            ),
-            Content::Code { language, .. } => Some(
-                super::menus::tool("Change code language")
-                    .tab_stop(true)
-                    .label(if language.is_empty() {
-                        "Plain text".to_owned()
-                    } else {
-                        language.clone()
-                    })
-                    .dropdown_caret(true)
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        view.code_language(block_id, window, cx)
-                    })),
-            ),
-            _ => None,
-        }
-        .map(|button| {
-            div()
-                .flex()
-                .justify_end()
-                .px_1()
-                .py_1()
-                .debug_selector(|| "note-block-menu".into())
-                .key_context("CastleNoteHeader")
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(button)
-        });
+    let control = match block.content() {
+        Content::Table(_) => Some(
+            super::menus::tool("Edit table")
+                .tab_stop(true)
+                .label("Table")
+                .dropdown_caret(true)
+                .on_click(
+                    cx.listener(move |view, _, window, cx| view.table_menu(block_id, window, cx)),
+                ),
+        ),
+        Content::Code { language, .. } => Some(
+            super::menus::tool("Change code language")
+                .tab_stop(true)
+                .label(if language.is_empty() {
+                    "Plain text".to_owned()
+                } else {
+                    language.clone()
+                })
+                .dropdown_caret(true)
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.code_language(block_id, window, cx)
+                })),
+        ),
+        _ => None,
+    }
+    .map(|button| {
+        // It lies over the corner of the block while the cursor or the
+        // pointer is there. Fingers can't point.
+        let shown = layout.pen.is_some() || FormFactor::current() != FormFactor::Desktop;
+        div()
+            .absolute()
+            .top(px(2.))
+            .right(px(2.))
+            .rounded(reading::INSET_CORNER)
+            .bg(rgb(reading::INSET))
+            .debug_selector(|| "note-block-menu".into())
+            .key_context("CastleNoteHeader")
+            .when(!shown, |menu| {
+                menu.opacity(0.)
+                    .group_hover(BLOCK, |menu| menu.opacity(1.))
+            })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(button)
+    });
     let accessible = layout.accessible;
+    let pen = layout.pen;
     let mut texts = leaves.iter().enumerate().map(|(index, leaf)| {
         let flow = FlowPosition::at(&[leaf], 0, true);
         let element = leaf.render(0, flow, context, window, cx);
-        accessible.describe(index, element)
+        let text = accessible.describe(index, element);
+        if pen == Some(index) {
+            pen::behind(text, cx)
+        } else {
+            text
+        }
     });
     let content = content(
         block,
@@ -569,10 +611,14 @@ pub(super) fn row(
         control,
         layout.scroll,
         accessible.label.clone(),
-        metrics.heading_weight,
+        metrics,
     )
     .text_size(text_size)
-    .line_height(line_height);
+    .line_height(line_height)
+    .text_color(match block.content() {
+        Content::Heading { .. } => color(TEXT),
+        _ => color(TEXT_SECONDARY),
+    });
     drop(texts);
 
     let first = shared(block);
@@ -582,40 +628,59 @@ pub(super) fn row(
     }
     for (level, container) in block.containers().iter().enumerate().rev() {
         row = match container {
+            Container::Quote { .. } if metrics.compact => div()
+                .w_full()
+                .pl(metrics.quote_inset)
+                .border_l(metrics.quote_sides - metrics.quote_inset)
+                .border_color(rgb(reading::BULLET))
+                .child(row),
+            // The blocks of a quote are rows of their own, on one ground.
             Container::Quote { .. } => {
                 let goes_on = layout.next.is_some_and(|next| shared(next) > level);
+                let end = px(reading::QUOTE_PADDING);
                 div()
                     .w_full()
-                    .pl(metrics.quote_inset)
-                    .when(!metrics.compact && container.is_first(), |quote| {
-                        quote.pt_2()
+                    .px(metrics.quote_inset)
+                    .bg(rgb(reading::INSET))
+                    .when(container.is_first(), |quote| {
+                        quote.pt(end).rounded_t(reading::INSET_CORNER)
                     })
-                    .when(!metrics.compact && !goes_on, |quote| quote.pb_2())
-                    .border_l(metrics.quote_border)
-                    .border_color(rgb(ACCENT))
+                    .when(!goes_on, |quote| {
+                        quote.pb(end).rounded_b(reading::INSET_CORNER)
+                    })
                     .child(row)
             }
+            _ if is_bullet(container) => div()
+                .w_full()
+                .flex()
+                .items_start()
+                .child(reading::bullet_column(
+                    metrics.bullet_indent,
+                    line_height,
+                    container.is_first(),
+                ))
+                .child(div().min_w_0().flex_1().child(row)),
             Container::Item { .. } | Container::Footnote { .. } => {
                 let is_footnote = matches!(container, Container::Footnote { .. });
-                let column = if is_bullet(container) {
-                    bullet_column(metrics.bullet_indent)
-                } else {
-                    div()
-                        .w(metrics.marker_width)
-                        .mr(metrics.marker_gap)
-                        .flex_none()
-                        .text_color(rgb(if is_footnote { MUTED } else { ACCENT_HOVER }))
-                };
                 div()
                     .w_full()
                     .flex()
                     .items_start()
                     .child(
-                        column
+                        div()
+                            .min_w(metrics.marker_width)
+                            .pr(metrics.marker_gap.max(px(3.)))
+                            .flex_none()
+                            .text_color(rgb(MUTED))
+                            .figures()
                             .text_size(if metrics.compact {
                                 text_size
                             } else {
-                                px(if is_footnote { 14. } else { 16. })
+                                px(if is_footnote {
+                                    reading::FOOTNOTE.0
+                                } else {
+                                    reading::BODY.0
+                                })
                             })
                             .line_height(line_height)
                             .when(container.is_first(), |marker| {
@@ -636,13 +701,12 @@ pub(super) fn row(
         if level == first && begins_footnotes(block, layout.previous) {
             row = div()
                 .w_full()
-                .pt_3()
-                .border_t_1()
-                .border_color(rgb(LINE))
                 .child(
                     div()
-                        .mb_3()
-                        .text_sm()
+                        .mb(px(8.))
+                        .text_size(px(UI_SIZE))
+                        .line_height(px(UI_LINE))
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(MUTED))
                         .child("Footnotes"),
                 )
@@ -688,14 +752,15 @@ fn marker(
         .h(line_height)
         .flex()
         .items_center()
-        .child(
-            Checkbox::new(("note-checkbox", leaf_key(id, Some((level, 0)))))
-                .checked(checked)
-                .accessibility_label(label.clone())
-                .on_click(cx.listener(move |editor, _, window, cx| {
-                    editor.toggle_checked(id, window, cx);
-                })),
-        )
+        .child(completion_checkbox(
+            ("note-checkbox", leaf_key(id, Some((level, 0)))),
+            label.clone(),
+            checked,
+            false,
+            cx.listener(move |editor, _: &bool, window, cx| {
+                editor.toggle_checked(id, window, cx);
+            }),
+        ))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .into_any_element()
 }
@@ -706,12 +771,15 @@ fn content(
     control: Option<gpui::Div>,
     scroll: Option<gpui::ScrollHandle>,
     label: SharedString,
-    heading_weight: FontWeight,
+    metrics: RowMetrics,
 ) -> gpui::Stateful<gpui::Div> {
     let number = block.id().number();
+    let is_quote = matches!(block.containers().last(), Some(Container::Quote { .. }));
     let row = div()
         .id(("note-block", number))
         .debug_selector(move || format!("note-block-{number}"))
+        .group(BLOCK)
+        .relative()
         .w_full()
         .min_w_0();
     match block.content() {
@@ -719,51 +787,50 @@ fn content(
             .role(Role::Heading)
             .aria_level(usize::from(*level))
             .aria_label(label)
-            .font_weight(heading_weight)
-            .text_color(rgb(TEXT))
+            .font_weight(metrics.heading_weight)
+            .when(!metrics.compact, |heading| heading.font_family(HEAD_FONT))
             .children(texts),
         Content::Code { .. } => row
             .role(Role::Code)
             .aria_label(label)
-            .border_1()
-            .border_color(rgb(LINE))
-            .bg(rgb(PANEL))
-            .children(control.map(|toolbar| toolbar.border_b_1().border_color(rgb(LINE))))
+            .rounded(reading::INSET_CORNER)
+            .bg(rgb(reading::INSET))
             .child(
                 div()
-                    .p_5()
+                    .px(px(18.))
+                    .py(px(14.))
                     .font_family(CODE_FONT)
-                    .text_color(rgb(TEXT_SECONDARY))
                     .children(texts),
-            ),
+            )
+            .children(control),
         Content::Table(table) => {
-            let drawn = row
-                .role(Role::Table)
-                .aria_label(label)
-                .children(
-                    control
-                        .map(|toolbar| toolbar.border_r_1().border_b_1().border_color(rgb(LINE))),
-                )
-                .border_t_1()
-                .border_l_1()
-                .border_color(rgb(LINE));
             let mut grid = div()
                 .id(("note-grid", block.id().number()))
                 .w_full()
                 .overflow_x_scroll()
                 .when_some(scroll, |el, scroll| el.track_scroll(&scroll));
             for (index, cells) in table.rows.iter().enumerate() {
-                let mut line = div().flex().min_w(px(88. * table.alignments.len() as f32));
+                let gap = px(reading::CELL_GAP);
+                let mut line = div()
+                    .flex()
+                    .gap(gap)
+                    .when(index > 1, |line| line.mt(gap))
+                    .min_w(px(88. * table.alignments.len() as f32));
                 for column in 0..cells.cells().len().min(table.alignments.len()) {
                     let cell = div()
                         .min_w_0()
                         .flex_1()
-                        .p_3()
-                        .border_r_1()
-                        .border_b_1()
-                        .border_color(rgb(LINE))
-                        .bg(rgb(if index == 0 { PANEL } else { CANVAS }))
-                        .when(index == 0, |cell| cell.font_weight(FontWeight::BOLD))
+                        .px(px(12.))
+                        .map(|cell| {
+                            if index == 0 {
+                                cell.pt(px(3.))
+                                    .pb(px(5.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(MUTED))
+                            } else {
+                                cell.py(px(9.)).rounded(px(3.)).bg(rgb(reading::INSET))
+                            }
+                        })
                         .flex();
                     let cell = match table.alignments.get(column) {
                         Some(Alignment::Center) => cell.justify_center(),
@@ -774,13 +841,18 @@ fn content(
                 }
                 grid = grid.child(line);
             }
-            drawn.child(grid).text_color(rgb(TEXT_SECONDARY))
+            row.role(Role::Table)
+                .aria_label(label)
+                .child(grid)
+                .children(control)
         }
         Content::Divider => row.role(Role::Splitter).child(horizontal_rule()),
         Content::Paragraph(_) | Content::Raw { .. } => row
             .role(Role::Paragraph)
             .aria_label(label)
-            .text_color(rgb(TEXT_SECONDARY))
+            .when(is_quote && !metrics.compact, |quote| {
+                quote.font_weight(FontWeight::MEDIUM)
+            })
             .children(texts),
     }
 }

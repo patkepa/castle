@@ -15,12 +15,14 @@ pub(super) use resolve::{Resolved, resolve};
 use super::{
     CanvasNode, CanvasNodeKind, CastleApp, OpenCanvas, PlacementTool, connections::Source,
     geometry::Rect,
+    structured::{CARD_LINE, CARD_SIDES, CARD_TEXT},
 };
-use crate::{theme::*, ui::icons::icon};
+use crate::{theme::*, ui::icons::glyph};
 use anyhow::{Context as _, Result};
 use castle_runtime::{AppSnapshot, CanvasMediaKind};
 use gpui::{
-    App, Context, Div, MouseButton, Pixels, Point, SharedString, Window, div, prelude::*, px, rgb,
+    App, Context, Div, MouseButton, Pixels, Point, SharedString, Window, div, prelude::*, px, rems,
+    rgb,
 };
 use gpui_kit::component::{
     Sizable,
@@ -419,31 +421,35 @@ impl CastleApp {
             Resolved::Widget(def) => def,
             Resolved::Unavailable(reason) => {
                 return body
-                    .p_3()
-                    .gap_1()
+                    .p(rems(0.8))
+                    .gap(rems(0.25))
+                    .text_size(rems(CARD_TEXT / 16.))
+                    .line_height(rems(CARD_LINE / 16.))
                     .child(div().truncate().child(caption))
-                    .child(div().text_xs().text_color(rgb(MUTED)).child(reason));
+                    .child(div().text_color(rgb(self.card_inks(node).faint)).child(reason));
             }
             _ => return body,
         };
         let live = active.live.as_ref().filter(|v| v.id == node.id);
         let id = node.id.clone();
+        let inks = self.card_inks(node);
         let rect = active.rect_for(node);
         let compact = rect.width as f32 * zoom < 155. || rect.height as f32 * zoom < 90.;
         let header = div()
             .flex_none()
             .flex()
             .items_center()
-            .gap_2()
-            .px_3()
+            .gap(rems(0.6))
+            .pl(rems(CARD_SIDES / 16.))
+            .pr(rems(0.4))
             .h(px(if live.is_some() {
                 38.
             } else {
                 (38. * zoom).min(42.)
             }))
-            .bg(rgb(NAV))
-            .child(icon(def.spec().icon, 16, ACCENT_HOVER))
-            .child(div().flex_1().min_w_0().truncate().text_sm().child(caption))
+            .text_size(rems(CARD_TEXT / 16.))
+            .child(glyph(def.spec().icon, 14. * zoom.min(1.1), inks.faint))
+            .child(div().flex_1().min_w_0().truncate().child(caption))
             .when(
                 (!compact || live.is_some())
                     && active.tool.is_none()

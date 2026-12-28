@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::sidebar::{sidebar_label, sidebar_message};
 
 impl CastleApp {
     /// The search field above the filters. Enter selects the first match, and
@@ -44,7 +45,7 @@ impl CastleApp {
                     (false, 1) => "person",
                     (false, _) => "people",
                 };
-                search.child(muted(format!("{count} {unit}")).px_2().pt_2())
+                search.child(sidebar_message(format!("{count} {unit}")).pt_2())
             })
     }
 
@@ -53,11 +54,24 @@ impl CastleApp {
         library: &AppSnapshot,
         cx: &mut Context<Self>,
     ) -> Div {
-        self.people_view(library)
-            .map_or_else(div, |view| self.render_people_filters(view, cx))
+        let Some(view) = self.people_view(library) else {
+            return div();
+        };
+        let filters = self.people_filters(view, cx);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(1.))
+            .child(sidebar_label("Group by"))
+            .child(div().flex().gap(px(2.)).children(filters.groupings))
+            .child(sidebar_label("Groups").child(filters.all))
+            .children(filters.groups)
+            .when_some(filters.lines, |filters, lines| {
+                filters.child(sidebar_label("Show")).children(lines)
+            })
     }
 
-    fn people_view<'a>(&self, library: &'a AppSnapshot) -> Option<&'a RelationshipView> {
+    pub(super) fn people_view<'a>(&self, library: &'a AppSnapshot) -> Option<&'a RelationshipView> {
         library
             .relationship_views()
             .and_then(|graph| graph.views.get(self.people.grouping))

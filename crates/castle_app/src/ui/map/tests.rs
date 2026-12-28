@@ -16,7 +16,6 @@ fn continuous_zoom_and_marker_selection_work_without_people(cx: &mut gpui::TestA
                     coordinate: Coordinate::new(Some(0.), Some(0.)).unwrap(),
                     precision: Precision::Address,
                     count: 1,
-                    color: ACCENT,
                 }],
                 cx,
             );

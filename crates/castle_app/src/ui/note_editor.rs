@@ -17,10 +17,12 @@ use self::{
     blocks::{Host, Numbering, RowLayout},
     input::Composing,
     movement::{PendingLines, Step},
-    surface::{CaretBlink, Drag, PressedLink, Surface},
+    pen::Pen,
+    surface::{Drag, PressedLink, Surface},
 };
 use super::{
     actions::{Cancel, FindNext, FindPrevious, FocusSearch, ToggleSearchPalette},
+    canvas::{CARD_SIDES, CARD_TOP},
     form_factor::FormFactor,
     media::clipboard,
     text_input::{Copy, Cut, Newline, Paste, Redo, SelectAll, Undo},
@@ -41,6 +43,7 @@ mod links;
 mod menus;
 mod movement;
 mod navigation;
+mod pen;
 mod saving;
 pub(super) mod session;
 mod surface;
@@ -143,9 +146,22 @@ pub(super) fn bind_keys(cx: &mut App) {
     ]);
 }
 
-const PAGE_WIDTH: Pixels = px(780.);
+/// The text is 660 px wide, with the insets of the page beside it.
+pub(super) const PAGE_WIDTH: Pixels = px(748.);
 /// Rows of the list above the first block.
 const HEADER_ROWS: usize = 1;
+
+/// What happens to the keyboard when a note opens.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Opening {
+    /// It stays where it is.
+    #[default]
+    Read,
+    /// It goes to the text, which stays where it is on the page.
+    Continue,
+    /// It goes to the start of the text.
+    Write,
+}
 
 pub(super) enum NoteEvent {
     Edited,
@@ -165,7 +181,7 @@ pub(super) struct NoteEditor {
     host: Host,
     field: Option<field::Field>,
     header: Option<header::Header>,
-    focus_new_body: bool,
+    opening: Opening,
     jump: Option<castle_runtime::Position>,
     destination: Option<(BlockId, Instant)>,
     connections_below: bool,
@@ -183,10 +199,10 @@ pub(super) struct NoteEditor {
     context: RenderContext,
     geometry: HashMap<u64, LeafGeometry>,
     sharing_caret: bool,
-    peers: Vec<(castle_runtime::NoteCaret, String, u32)>,
+    peers: Vec<(castle_runtime::NoteCaret, String)>,
     tables: HashMap<BlockId, gpui::ScrollHandle>,
     list: ListState,
-    blink: CaretBlink,
+    pen: Pen,
     /// The caret stands at the end of a wrapped line, not at the start of the
     /// next one.
     upstream: bool,
@@ -219,7 +235,7 @@ impl NoteEditor {
             edit_generation: 0,
             field: None,
             header: None,
-            focus_new_body: false,
+            opening: Opening::default(),
             jump: None,
             destination: None,
             connections_below: false,
@@ -240,7 +256,7 @@ impl NoteEditor {
             tables: HashMap::new(),
             // The header stands above the blocks, and room to click below.
             list: ListState::new(count + HEADER_ROWS + 1, ListAlignment::Top, px(400.)),
-            blink: CaretBlink::default(),
+            pen: Pen::default(),
             upstream: false,
             goal_x: None,
             pending_lines: None,
@@ -263,7 +279,7 @@ impl NoteEditor {
 
     fn horizontal_inset(&self, window: &Window) -> Pixels {
         match &self.field {
-            Some(field) => field.card_zoom.map_or(px(8.), |zoom| px(16. * zoom)),
+            Some(field) => field.card_zoom.map_or(px(8.), |zoom| px(CARD_SIDES * zoom)),
             None => FormFactor::current()
                 .metrics()
                 .reader_inset_x
@@ -387,7 +403,6 @@ impl NoteEditor {
 
     /// The caret or the selection is somewhere else.
     fn moved(&mut self, cx: &mut Context<Self>) {
-        self.blink.pause();
         self.destination = None;
         self.stop_composing();
         self.dismissed = None;
@@ -541,8 +556,14 @@ impl NoteEditor {
                 blocks::leaves(block, &self.host, &self.numbering, metrics, composing).into()
             })
             .clone();
+        let pen = (head.block == block.id() && self.writes(window))
+            .then(|| block.leaves().position(|(cell, _)| cell == head.cell))
+            .flatten();
         let layout = RowLayout {
             metrics,
+            gray: self.reading_gray(block),
+            on_white: self.on_white(index, window),
+            pen,
             accessible: self.accessible_row(block, window),
             scroll: matches!(block.content(), castle_runtime::Content::Table(_))
                 .then(|| self.tables.entry(block.id()).or_default().clone()),
@@ -571,6 +592,37 @@ impl NoteEditor {
                 .into_any_element();
         }
         row
+    }
+}
+
+impl NoteEditor {
+    /// The gray of a block's words. In a field they keep one color.
+    fn reading_gray(&self, block: &Block) -> Option<u32> {
+        if self.field.is_some() {
+            return None;
+        }
+        let key = |(cell, _)| self.geometry.get(&blocks::leaf_key(block.id(), cell));
+        let texts = block.leaves().filter_map(key);
+        let bounds = texts
+            .map(LeafGeometry::bounds)
+            .reduce(|all, text| all.union(&text));
+        self.pen.gray(bounds)
+    }
+
+    /// The parts of a block's texts that are on white: what is selected or
+    /// found, and the letter under the cursor.
+    fn on_white(&self, index: usize, window: &Window) -> Vec<(blocks::Cell, Range<usize>)> {
+        if self.field.is_some() {
+            return Vec::new();
+        }
+        let block = &self.document().blocks()[index];
+        let mut parts = self.selected_in(index);
+        parts.extend(self.find.current_in(block.id()));
+        parts.extend(block.leaves().filter_map(|(cell, _)| {
+            let letter = self.letter_on_white(block.id(), cell, window)?;
+            Some((cell, letter))
+        }));
+        parts
     }
 }
 
@@ -604,6 +656,13 @@ impl Focusable for NoteEditor {
     }
 }
 
+/// Whether the keyboard is in some other text or field.
+fn types_elsewhere(window: &Window) -> bool {
+    let contexts = window.context_stack();
+    let mut contexts = contexts.iter();
+    contexts.any(|context| context.contains("CastleTextInput") || context.contains("Input"))
+}
+
 impl Render for NoteEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.window = Some(window.window_handle());
@@ -621,10 +680,14 @@ impl Render for NoteEditor {
                 })
             });
         }
-        if std::mem::take(&mut self.focus_new_body) {
-            self.enter_body(window, cx);
+        match std::mem::take(&mut self.opening) {
+            Opening::Write => self.enter_body(window, cx),
+            // Something else may have been opened to type in meanwhile.
+            Opening::Continue if !types_elsewhere(window) => window.focus(&self.focus, cx),
+            _ => {}
         }
         self.update_input(window);
+        self.follow_pen(window);
         self.sharing_caret = self.focus.is_focused(window) && !self.ink.on();
         let view = cx.entity();
         let inset = self.horizontal_inset(window);
@@ -632,7 +695,7 @@ impl Render for NoteEditor {
         let auto_height = self.field.as_ref().and_then(|field| field.auto_height);
         let auto_grow = auto_height.is_some();
         let vertical = self.field.as_ref().map_or(px(0.), |field| {
-            field.card_zoom.map_or(px(6.), |zoom| px(14. * zoom))
+            field.card_zoom.map_or(px(6.), |zoom| px(CARD_TOP * zoom))
         });
         let rows = list(self.list.clone(), {
             let view = view.clone();
@@ -747,7 +810,6 @@ impl Render for NoteEditor {
                     )
                 },
             )
-            .when(!embedded, |el| el.bg(rgb(CANVAS)))
             .child(Surface {
                 view,
                 child: rows.into_any_element(),

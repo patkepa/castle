@@ -12,15 +12,17 @@ use super::{
         MarkdownHelp, Minimize, NewItem, NewNote, NewProject, OpenFile, OpenSettings,
         SaveProjectCopy, SwitchLibrary, Zoom,
     },
+    brick,
     file_dialog::ProjectSave,
     library_creation::EntryKind,
     motion,
     route_history::HistoryDirection,
 };
-use crate::theme::{CANVAS, LINE, NAV, TEXT};
+use crate::theme::{CANVAS, LINE, NAV, TEXT, UI_FONT, UI_LINE, UI_SIZE};
 
 impl Render for CastleApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let start = brick::SHOWS_FRAME_TIMES.then(std::time::Instant::now);
         #[cfg(target_os = "macos")]
         super::keyboard_focus::install(window, cx);
         #[cfg(target_os = "ios")]
@@ -277,8 +279,9 @@ impl Render for CastleApp {
             .flex()
             .overflow_hidden()
             .bg(rgb(CANVAS))
-            .font_family(".SystemUIFont")
-            .text_size(gpui::px(14.0))
+            .font_family(UI_FONT)
+            .text_size(px(UI_SIZE))
+            .line_height(px(UI_LINE))
             .text_color(rgb(TEXT));
         #[cfg(target_os = "ios")]
         let shell = {
@@ -330,6 +333,9 @@ impl Render for CastleApp {
                                 window,
                                 cx,
                             ))
+                            // Over the bar and the page, but under everything
+                            // that can cover them.
+                            .child(self.brick.flight())
                             .when(self.view_settings.narrow, |row| {
                                 row.children(self.render_sidebar_overlay(cx))
                             })
@@ -368,5 +374,6 @@ impl Render for CastleApp {
             self.dictation_overlay(window, cx)
                 .map(|view| deferred(view).with_priority(100)),
         )
+        .children(start.map(|start| self.brick.frame_times(start)))
     }
 }

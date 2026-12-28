@@ -492,7 +492,7 @@ impl CastleApp {
                         .flex_none()
                         .max_h(px(180.))
                         .overflow_y_scroll()
-                        .child(self.render_people_filters(view, cx)),
+                        .child(self.phone_people_filters(view, cx)),
                 )
             })
             .child(
@@ -502,10 +502,30 @@ impl CastleApp {
                     .flex_1()
                     .flex()
                     .flex_col()
-                    .child(self.render_people_graph(view, true, cx))
+                    .child(self.render_people_graph(view, cx))
                     .child(controls)
                     .children(card),
             )
+    }
+}
+
+impl CastleApp {
+    fn phone_people_filters(&self, view: &RelationshipView, cx: &mut Context<Self>) -> Div {
+        let filters = self.people_filters(view, cx);
+        let row = || div().flex().flex_wrap().items_center().gap_1();
+        div()
+            .px_3()
+            .py_2()
+            .border_b_1()
+            .border_color(rgb(LINE))
+            .child(
+                row()
+                    .children(filters.groupings)
+                    .child(div().flex_1())
+                    .child(filters.all.text_color(rgb(QUIET))),
+            )
+            .child(row().children(filters.groups))
+            .children(filters.lines.map(|lines| row().children(lines)))
     }
 }
 

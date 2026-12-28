@@ -1,8 +1,16 @@
 use super::{
-    CastleApp, OpenCanvas, PlacementTool, arrows::Arrow, canvas_button, edge_path::EdgeCurve,
-    geometry::display, gestures::Click, task_cards::task_for_node, task_relations::arrow_inks,
+    CastleApp, OpenCanvas, PlacementTool,
+    arrows::{self, Arrow, Mark},
+    canvas_button,
+    edge_path::EdgePath,
+    geometry::display,
+    gestures::Click,
+    task_cards::task_for_node,
 };
-use crate::theme::*;
+use crate::{
+    theme::*,
+    ui::{brick::WHITE, panel::afloat},
+};
 use castle_runtime::{AppSnapshot, CanvasNodeKind};
 use gpui::{
     AnyElement, Bounds, Context, ExternalPaths, MouseButton, MouseDownEvent, RenderImage, canvas,
@@ -33,14 +41,14 @@ impl CastleApp {
         #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
         self.prepare_browsers(active, &nodes, _tool_insets);
         let room = active.scroll.bounds().size;
-        // The tasks the arrows on screen join, by card.
+        // The tasks the lines on screen leave, by card.
         let mut tasks = HashMap::new();
         let connections = edge_indices
             .into_iter()
             .filter_map(|i| {
                 let edge = &data.edges[i];
                 let (from, to) = spatial.endpoints(i)?;
-                let curve = EdgeCurve::new(
+                let path = EdgePath::new(
                     active.rect_for(&data.nodes[from]),
                     active.rect_for(&data.nodes[to]),
                     edge,
@@ -51,33 +59,33 @@ impl CastleApp {
                     .get("label")
                     .and_then(|v| v.as_str())
                     .is_some_and(|s| !s.is_empty());
-                if !active.initial_fit && !curve.visible_in(room, viewport.zoom as f32, labeled) {
+                if !active.initial_fit && !path.visible_in(room, viewport.zoom as f32, labeled) {
                     return None;
                 }
-                let mut task = |index: usize| {
-                    *tasks
-                        .entry(index)
-                        .or_insert_with(|| task_for_node(library, &data.nodes[index]))
-                };
-                let inks = arrow_inks(edge, task(from), task(to));
-                Some((edge, curve, inks))
+                let task = *tasks
+                    .entry(from)
+                    .or_insert_with(|| task_for_node(library, &data.nodes[from]));
+                Some((edge, path, arrows::ink(active, edge, task)))
             })
             .collect::<Vec<_>>();
         let hit_paths = connections
             .iter()
-            .map(|(edge, curve, _)| (edge.id.clone(), *curve))
+            .map(|(edge, path, _)| (edge.id.clone(), *path))
             .collect::<Vec<_>>();
-        let mut lines = connections
-            .iter()
-            .map(|(edge, curve, inks)| {
-                let drawn = curve.prefix(active.motion.reveal(&edge.id));
-                Arrow::new(active, edge, drawn, *inks)
-            })
-            .collect::<Vec<_>>();
+        let mut lines = Vec::new();
+        let mut marks = Vec::new();
+        for (edge, path, ink) in connections {
+            let shown = active.motion.reveal(&edge.id);
+            let mark = (shown >= 0.5)
+                .then(|| Mark::of(active, edge, &path, window))
+                .flatten();
+            lines.push(Arrow::new(edge, path.prefix(shown), ink, mark.as_ref()));
+            marks.extend(mark.map(|mark| self.render_arrow_mark(active, edge, mark, ink, cx)));
+        }
         let wire = active.wire_preview();
         let target = wire.and_then(|(_, target)| target);
-        if let Some((curve, _)) = wire {
-            lines.push(Arrow::wire(curve));
+        if let Some((path, _)) = wire {
+            lines.push(Arrow::wire(path));
         }
         let initial_fit = active.initial_fit;
         let drawing = active.drawing.tool.is_some();
@@ -281,6 +289,7 @@ impl CastleApp {
                 (24. * viewport.zoom) as f32,
                 (-viewport.x * viewport.zoom) as f32,
                 (-viewport.y * viewport.zoom) as f32,
+                active.needs_grid(),
             ))
             .children(
                 nodes
@@ -309,36 +318,15 @@ impl CastleApp {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .px(px(24.))
-                                .py(px(20.))
-                                .bg(rgba(0x171717d1))
-                                .border_1()
-                                .border_color(rgb(LINE))
-                                .text_color(rgb(MUTED))
-                                .flex_col()
-                                .gap_1()
-                                .child(crate::ui::icons::icon("new-object", 24, ACCENT_HOVER))
-                                .child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .text_color(rgb(TEXT))
-                                        .child("Start with a card or drawing"),
-                                )
-                                .text_size(px(10.))
-                                .child("Double-click, choose a tool, or drop an image, PDF, or 3D model."),
-                        ),
+                        .p(px(24.))
+                        .child(super::view::empty_board(
+                            "An empty board",
+                            "Double-click anywhere to write, choose a tool, or drop an image, a PDF or a 3D model.",
+                        )),
                 )
             })
             .child(edges)
-            .children(connections.into_iter().filter_map(|(edge, curve, inks)| {
-                if active.motion.reveal(&edge.id) < 0.5 { return None; }
-                self.render_arrow_mark(active, edge, curve, inks.map(|(ink, _)| ink), cx)
-            }))
+            .children(marks)
             .children(
                 nodes
                     .iter()
@@ -436,15 +424,13 @@ impl CastleApp {
                     })
                     .collect::<Vec<_>>();
                 stage.child(
-                    div()
+                    afloat(div())
                         .absolute()
                         .left(position.x)
                         .top(position.y)
-                        .bg(rgb(PANEL))
-                        .p_2()
+                        .p(px(6.))
                         .flex()
                         .flex_col()
-                        .gap_1()
                         .children(
                             super::elements::tools()
                             .filter(|s| matches!(s.tool, PlacementTool::Card(CanvasNodeKind::Text | CanvasNodeKind::File)))
@@ -493,9 +479,10 @@ impl CastleApp {
                         .top(origin.y)
                         .w(px(display(bounds.width as f64 * viewport.zoom)))
                         .h(px(display(bounds.height as f64 * viewport.zoom)))
-                        .border_1()
-                        .border_color(rgb(ACCENT))
-                        .bg(rgba((ACCENT << 8) | 0x26)),
+                        .rounded(px(3.))
+                        .border(px(1.5))
+                        .border_color(rgb(WHITE))
+                        .bg(rgba(WHITE << 8 | 0x12)),
                 )
             });
         let app = cx.weak_entity();
@@ -525,7 +512,7 @@ impl CastleApp {
                     let location = event.position - active.scroll.bounds().origin;
                     let hit = hit_paths
                         .iter()
-                        .map(|(id, curve)| (id, curve.distance_to(location)))
+                        .map(|(id, path)| (id, path.distance_to(location)))
                         .filter(|(_, d)| *d <= 8.)
                         .min_by(|a, b| a.1.total_cmp(&b.1));
                     if let Some((id, _)) = hit {
@@ -553,14 +540,14 @@ impl CastleApp {
                         .upgrade()
                         .is_some_and(|app| app.read(cx).document_tabs.dragging_link())
                     {
-                        style.border_2().border_color(rgb(ACCENT))
+                        style.border_2().border_color(rgb(WHITE))
                     } else {
                         style
                     }
                 },
             )
             .on_drop(cx.listener(Self::drop_canvas_tab))
-            .drag_over(|style, _: &ExternalPaths, _, _| style.border_2().border_color(rgb(ACCENT)))
+            .drag_over(|style, _: &ExternalPaths, _, _| style.border_2().border_color(rgb(WHITE)))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.drop_canvas_media(paths.paths().to_vec(), window, cx);
             }))
@@ -580,17 +567,23 @@ const STRIP_DOTS: u32 = 8;
 const CELL_TEXELS: u32 = 128;
 const DOT_SIZE: f32 = 1.8;
 
-fn grid_strip(step: f32) -> &'static Arc<RenderImage> {
+/// The dots stay in the dark until there is something to line up.
+const DOT: u8 = 0x16;
+const LIT_DOT: u8 = 0x2e;
+
+fn grid_strip(step: f32, lit: bool) -> &'static Arc<RenderImage> {
     // At the minimum visible spacing (12 px), a dot occupies 19 texels.
-    static STRIPS: [OnceLock<Arc<RenderImage>>; 20] = [const { OnceLock::new() }; 20];
+    static STRIPS: [[OnceLock<Arc<RenderImage>>; 20]; 2] =
+        [const { [const { OnceLock::new() }; 20] }; 2];
+    let gray = if lit { LIT_DOT } else { DOT };
     let ink = (CELL_TEXELS as f32 * DOT_SIZE / step)
         .round()
         .clamp(1., 19.) as u32;
-    STRIPS[ink as usize].get_or_init(|| {
+    STRIPS[lit as usize][ink as usize].get_or_init(|| {
         let pixels = image::RgbaImage::from_fn(STRIP_DOTS * CELL_TEXELS, 4, |x, _| {
             let start = (CELL_TEXELS - ink) / 2;
             if (start..start + ink).contains(&(x % CELL_TEXELS)) {
-                image::Rgba([0x22, 0x22, 0x22, 255])
+                image::Rgba([gray, gray, gray, 255])
             } else {
                 image::Rgba([0; 4])
             }
@@ -599,7 +592,7 @@ fn grid_strip(step: f32) -> &'static Arc<RenderImage> {
     })
 }
 
-pub(super) fn canvas_grid(spacing: f32, pan_x: f32, pan_y: f32) -> impl IntoElement {
+pub(super) fn canvas_grid(spacing: f32, pan_x: f32, pan_y: f32, lit: bool) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, (), window, _| {
@@ -616,7 +609,7 @@ pub(super) fn canvas_grid(spacing: f32, pan_x: f32, pan_y: f32) -> impl IntoElem
             let step = spacing * stride;
             let first_x = (pan_x + spacing / 2.).rem_euclid(step);
             let first_y = (pan_y + spacing / 2.).rem_euclid(step);
-            let strip = grid_strip(step);
+            let strip = grid_strip(step, lit);
             let strip_width = STRIP_DOTS as f32 * step;
             let strip_size = size(px(strip_width), px(DOT_SIZE));
             let left = first_x - step / 2.;

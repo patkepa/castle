@@ -9,6 +9,7 @@ use crate::{
     theme::*,
     ui::{
         CastleApp,
+        brick::GAP,
         icons::icon,
         library::title_case,
         route_history::{HistoryDirection, Navigation},
@@ -111,9 +112,9 @@ impl CastleApp {
     /// The height of one row in the library's lists.
     pub(in crate::ui) fn library_row_height(&self, columns: usize) -> f32 {
         match (columns, self.on_phone()) {
-            (3, _) => 108.,
             (_, true) => ROW_HEIGHT,
-            _ => 64.,
+            (3, _) => 104. + GAP,
+            _ => 46. + 2.,
         }
     }
 

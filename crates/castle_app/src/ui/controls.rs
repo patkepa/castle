@@ -2,7 +2,7 @@
 
 use gpui::{
     Action, App, BoxShadow, Div, ElementId, Entity, FontWeight, MouseButton, SharedString, Window,
-    div, prelude::*, px, rgb,
+    div, prelude::*, px, rgb, rgba,
 };
 use gpui_kit::base::{Checkbox, CheckboxIndicator, CheckboxState};
 use gpui_kit::component::{
@@ -12,25 +12,65 @@ use gpui_kit::component::{
     switch::Switch,
 };
 
-use super::icons::{icon, motion};
+use super::{
+    brick,
+    icons::{icon, motion},
+};
 use crate::theme::*;
 
 pub(super) fn primary_action(id: &'static str, label: &'static str, cx: &App) -> Button {
-    // Kit tints a custom variant at rest. Keep the solid fill behind the dark label.
+    // Kit tints a custom variant at rest. Keep the solid fill behind the label.
     Button::new(id)
         .debug_selector(move || id.into())
         .small()
         .h(px(28.))
-        .rounded(px(6.))
+        .rounded(px(5.))
         .label(label)
+        .font_weight(FontWeight::MEDIUM)
         .custom(
             ButtonCustomVariant::new(cx)
-                .color(rgb(ACCENT).into())
-                .hover(rgb(ACCENT_HOVER).into())
-                .active(rgb(ACCENT).into())
-                .foreground(rgb(CANVAS).into()),
+                .color(rgb(BUTTON).into())
+                .hover(rgb(BUTTON_HOVER).into())
+                .active(rgb(BUTTON).into())
+                .foreground(rgb(TEXT).into()),
         )
-        .bg(rgb(ACCENT))
+        .bg(rgb(BUTTON))
+}
+
+/// A button that fills the stone it is on. The kit's own hover color can't be
+/// seen on a stone next to the white.
+pub(super) fn stone_button(id: impl Into<ElementId>, cx: &App) -> Button {
+    let pointed = rgba(brick::POINTED).into();
+    Button::new(id)
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .foreground(rgb(TEXT).into())
+                .hover(pointed)
+                .active(pointed),
+        )
+        .h_full()
+        .px(px(15.))
+        .rounded(px(4.))
+}
+
+/// Shows where the keyboard is.
+pub(super) fn focus_ring() -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: rgb(ACCENT_HOVER).into(),
+        spread_radius: px(2.),
+        blur_radius: px(0.),
+        offset: Default::default(),
+        inset: false,
+    }]
+}
+
+/// The words on a stone.
+pub(super) fn words(text: impl Into<SharedString>) -> Div {
+    div()
+        .text_size(px(UI_SIZE))
+        .line_height(px(UI_LINE))
+        .font_weight(FontWeight::MEDIUM)
+        .child(text.into())
 }
 
 pub(super) fn toolbar_button(id: impl Into<ElementId>) -> Button {
@@ -39,7 +79,7 @@ pub(super) fn toolbar_button(id: impl Into<ElementId>) -> Button {
         .small()
         .h(px(28.))
         .px_2()
-        .rounded_sm()
+        .rounded(px(5.))
 }
 
 pub(super) fn button(id: &'static str, label: &'static str) -> Button {
@@ -48,37 +88,92 @@ pub(super) fn button(id: &'static str, label: &'static str) -> Button {
         .label(label)
 }
 
-/// Workspace view choices use the same moving selection as the app tabs.
-/// Kit keeps each button's keyboard navigation and pressed state.
+/// The ways to look at a page, each on its own stone. Kit keeps each button's
+/// keyboard navigation and pressed state.
 pub(super) fn view_switcher(
     app: &super::CastleApp,
     id: &'static str,
     selected: usize,
     buttons: impl IntoIterator<Item = Button>,
 ) -> Div {
-    let choices =
-        div()
-            .flex()
-            .items_center()
-            .gap_1()
-            .children(buttons.into_iter().enumerate().map(|(index, button)| {
-                button
-                    .h(px(28.))
-                    .when(app.on_tablet(), |button| button.h(px(40.)).min_w(px(40.)))
-                    .rounded(px(6.))
-                    .toggled(index == selected)
-                    .selected(index == selected)
-                    .when(index == selected, |button| {
-                        button.bg(gpui::transparent_black())
-                    })
-                    .map(|button| app.lift((id, index), button))
-            }));
-    super::motion::selection(id, choices, Some(selected))
+    div()
+        .flex()
+        .flex_none()
+        .gap(px(brick::GAP))
+        .children(buttons.into_iter().enumerate().map(|(index, button)| {
+            let button = button
+                .toggled(index == selected)
+                .selected(index == selected)
+                .when(index == selected, |button| {
+                    button.bg(gpui::transparent_black())
+                });
+            app.on_choice(app.lift((id, index), button), index == selected)
+        }))
+}
+
+/// What a button or a field adds to the ground it lies on, as red, green,
+/// blue and opacity.
+pub(super) const TINT: u32 = 0xffffff0f;
+
+/// A button on a stone that shows words, brighter when it is the choice.
+pub(super) fn choice_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    selected: bool,
+    cx: &App,
+) -> Button {
+    let label = label.into();
+    stone_button(id, cx)
+        .accessibility_label(label.clone())
+        .child(words(label).text_color(rgb(if selected { TEXT } else { QUIET })))
+}
+
+/// A button on a stone that shows only an icon.
+pub(super) fn glyph_button(
+    id: &'static str,
+    name: &'static str,
+    label: &'static str,
+    selected: bool,
+    cx: &App,
+) -> Button {
+    stone_button(id, cx)
+        .debug_selector(move || id.into())
+        .p_0()
+        .w(px(42.))
+        .accessibility_label(label)
+        .tooltip(label)
+        .selected(selected)
+        .child(icon(name, 16, if selected { TEXT } else { QUIET }))
+}
+
+/// A small button in the corner of a panel.
+pub(super) fn panel_button(
+    id: &'static str,
+    name: &'static str,
+    label: &'static str,
+    cx: &App,
+) -> Button {
+    glyph_button(id, name, label, false, cx)
+        .size(px(28.))
+        .rounded(px(6.))
 }
 
 /// Keep Kit's controlled checkbox, including its keyboard and accessibility
 /// behaviour, and let the tick draw inside the indicator.
 pub(super) fn completion_checkbox(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    checked: bool,
+    disabled: bool,
+    on_change: impl Fn(&bool, &mut Window, &mut App) + 'static,
+) -> Checkbox {
+    let mark = completion_indicator(checked);
+    completion_checkbox_with(mark, id, label, checked, disabled, on_change)
+}
+
+/// A completion checkbox with its mark in other colors.
+pub(super) fn completion_checkbox_with(
+    mark: CheckboxIndicator,
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     checked: bool,
@@ -93,23 +188,14 @@ pub(super) fn completion_checkbox(
         .items_center()
         .gap_2()
         .rounded(px(4.))
-        .focus_visible(|row| {
-            row.shadow(vec![BoxShadow {
-                color: rgb(ACCENT_HOVER).into(),
-                spread_radius: px(2.),
-                blur_radius: px(0.),
-                offset: Default::default(),
-                inset: false,
-            }])
-        })
+        .focus_visible(|row| row.shadow(focus_ring()))
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .on_change(move |state, _, window, cx| {
             window.prevent_default();
             on_change(&(state == CheckboxState::Checked), window, cx);
         })
         .child(
-            completion_indicator(checked)
-                .disabled(disabled)
+            mark.disabled(disabled)
                 .when(disabled, |mark| mark.opacity(0.5)),
         )
 }
@@ -121,10 +207,10 @@ pub(super) fn completion_indicator(checked: bool) -> CheckboxIndicator {
         .flex_none()
         .size(px(16.))
         .rounded(px(4.))
-        .border_1()
+        .border(px(1.5))
         .border_color(rgb(if checked { ACCENT } else { MUTED }))
         .when(checked, |mark| mark.bg(rgb(ACCENT)))
-        .child(motion::check(checked, px(16.), TEXT))
+        .child(motion::check(checked, px(16.), RAISED))
 }
 
 pub(super) fn icon_button(
@@ -150,12 +236,10 @@ pub(super) fn outlined_button(id: impl Into<ElementId>, highlighted: bool) -> Bu
     Button::new(id)
         .small()
         .h(px(32.))
-        .px(px(11.))
-        .rounded(px(2.))
-        .border_1()
-        .border_color(rgb(if highlighted { ACCENT } else { LINE }))
-        .bg(rgb(if highlighted { 0x172433 } else { NAV }))
-        .text_color(rgb(if highlighted { TEXT } else { TEXT_SECONDARY }))
+        .px(px(12.))
+        .rounded(px(4.))
+        .bg(if highlighted { rgb(BUTTON) } else { rgba(TINT) })
+        .text_color(rgb(if highlighted { TEXT } else { QUIET }))
         .selected(highlighted)
 }
 
@@ -171,8 +255,8 @@ pub(super) fn compact_button(
             div()
                 .min_w_0()
                 .truncate()
-                .text_size(px(12.))
-                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM)
                 .child(label),
         )
 }
@@ -203,7 +287,8 @@ pub(super) fn form_input(
                 .aria_label(label)
                 .small()
                 .h(px(28.))
-                .bg(rgb(PANEL)),
+                .rounded(px(5.))
+                .bg(rgba(TINT)),
         )
 }
 

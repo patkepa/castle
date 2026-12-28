@@ -12,6 +12,17 @@ use super::model::Tile;
 
 const CACHE_DURATION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
+/// The gray that stands for a color of the map. The map is light, so what is
+/// bright there gets dark and names get light. Water is darker than land.
+fn ink(red: u8, green: u8, blue: u8) -> u8 {
+    let light = (u32::from(red) * 54 + u32::from(green) * 183 + u32::from(blue) * 19) / 256;
+    let water = light > 180 && blue.saturating_sub(red) > 24;
+    if water {
+        return (4 + (255 - light) / 12) as u8;
+    }
+    (10 + (255 - light) * 7 / 8) as u8
+}
+
 fn decode(png: &[u8]) -> Result<Arc<gpui::RenderImage>> {
     let decoder = image::codecs::png::PngDecoder::new(std::io::Cursor::new(png))?;
     ensure!(
@@ -20,7 +31,8 @@ fn decode(png: &[u8]) -> Result<Arc<gpui::RenderImage>> {
     );
     let mut pixels = image::DynamicImage::from_decoder(decoder)?.into_rgba8();
     for pixel in pixels.pixels_mut() {
-        pixel.0.swap(0, 2);
+        let [red, green, blue, _] = pixel.0;
+        pixel.0[..3].fill(ink(red, green, blue));
     }
     Ok(Arc::new(gpui::RenderImage::new([image::Frame::new(
         pixels,
@@ -108,11 +120,23 @@ mod tests {
         let tile = Tile { z: 5, x: 17, y: 10 };
         let path = root.path().join("5/17/10.png");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        image::RgbaImage::from_pixel(256, 256, image::Rgba([1, 2, 3, 255]))
+        image::RgbaImage::from_pixel(256, 256, image::Rgba([255; 4]))
             .save(&path)
             .unwrap();
         let image = load_image(root.path(), tile, false).unwrap();
-        assert_eq!(&image.as_bytes(0).unwrap()[..4], &[3, 2, 1, 255]);
+        assert_eq!(&image.as_bytes(0).unwrap()[..4], &[10, 10, 10, 255]);
+    }
+
+    #[test]
+    fn the_map_is_drawn_in_grays_with_darker_water_and_light_names() {
+        let (land, water, names) = (
+            ink(0xf2, 0xef, 0xe9),
+            ink(0xaa, 0xd3, 0xdf),
+            ink(0, 0, 0),
+        );
+        assert!(land < 30);
+        assert!(water < land);
+        assert!(names > 220);
     }
 
     #[test]

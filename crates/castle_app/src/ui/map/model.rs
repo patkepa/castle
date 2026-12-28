@@ -290,7 +290,6 @@ mod tests {
             id: String::new(),
             precision: Precision::City,
             coordinate: Coordinate::new(Some(lat), Some(lon)).unwrap(),
-            color: 0,
             count: 1,
         }
     }

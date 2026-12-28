@@ -8,18 +8,31 @@ use gpui::{
     Context, Div, Entity, Focusable, SharedString, Stateful, Window, div, prelude::*, px, rgb,
 };
 
-use gpui_kit::component::input::InputState;
+use gpui_kit::component::input::{Enter, Input, InputState};
 
-use super::{CastleApp, View, calendar_button, popover::EventAnchor, selection::Selection};
+use super::{
+    CastleApp, GAP, View, calendar_button, popover::EventAnchor, selection::Selection,
+};
 use crate::{
     theme::*,
-    ui::{actions::SaveNote, controls::form_input, note_editor::FieldInput},
+    ui::{
+        actions::SaveNote,
+        controls::{form_input, panel_button},
+        note_editor::FieldInput,
+    },
 };
+
+/// The room the form takes beside the page. Over it, it is as wide.
+pub(super) const FORM_WIDTH: f32 = 372.;
+const FORM_INSET: f32 = 16.;
+/// The words in front of the fields, and a field for a time.
+const LABEL: f32 = 56.;
+const TIME: f32 = 88.;
 
 const FIELDS: [(&str, &str, &str); 6] = [
     ("calendar-title", "Title", "Event title"),
     ("calendar-date", "Date", "YYYY-MM-DD"),
-    ("calendar-end-date", "End date", "YYYY-MM-DD"),
+    ("calendar-end-date", "End date", "Same day"),
     ("calendar-start", "Start", "HH:MM"),
     ("calendar-end", "End", "HH:MM"),
     ("calendar-repeat-until", "Repeat until", "YYYY-MM-DD"),
@@ -44,6 +57,17 @@ pub(super) struct EventForm {
 pub(super) struct TrashedEvent {
     title: String,
     source: DeleteSourceResult,
+}
+
+/// A line of the form, with its name in front.
+fn line(label: &'static str) -> Div {
+    div().flex().items_center().gap(px(8.)).child(
+        div()
+            .flex_none()
+            .w(px(LABEL))
+            .text_color(rgb(MUTED))
+            .child(label),
+    )
 }
 
 enum Mutation {
@@ -121,13 +145,31 @@ impl EventForm {
         let (id, label, _) = FIELDS[index];
         div()
             .debug_selector(|| FIELDS[index].0.into())
-            .flex()
-            .flex_col()
-            .gap_1()
             .min_w_0()
             .flex_1()
-            .child(div().text_xs().text_color(rgb(TEXT_SECONDARY)).child(label))
             .child(form_input(&self.inputs[index], id, label, SaveNote))
+    }
+
+    /// The title is the heading of its own form.
+    fn title(&self) -> Div {
+        let (id, label, _) = FIELDS[0];
+        div()
+            .debug_selector(|| FIELDS[0].0.into())
+            .key_context("CastleTextInput")
+            .min_w_0()
+            .flex_1()
+            .on_action(|_: &Enter, window, cx| window.dispatch_action(Box::new(SaveNote), cx))
+            .child(
+                Input::new(&self.inputs[0])
+                    .id(id)
+                    .aria_label(label)
+                    .appearance(false)
+                    .h(px(28.))
+                    .p_0()
+                    .font_family(HEAD_FONT)
+                    .text_size(px(18.))
+                    .line_height(px(24.)),
+            )
     }
 }
 
@@ -418,259 +460,184 @@ impl CastleApp {
         form: &EventForm,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let editing = form.source.is_some();
         let weekly = form.fields.recurrence.is_some();
         let busy = self.calendar.busy();
         let floating = self.calendar.uses_popover();
-        let row = || div().flex().gap_2();
-        let label = |text| div().text_xs().text_color(rgb(TEXT_SECONDARY)).child(text);
-        let choices = |name| {
-            row()
-                .when(floating, |row| row.items_center())
-                .when(!floating, |row| row.flex_col())
-                .child(label(name).when(floating, |label| label.w(px(56.))))
-        };
-        let attrs = div()
+        let repeats = [
+            (false, "Does not repeat", "Never"),
+            (true, "Every week", "Weekly"),
+        ]
+        .map(|(repeat, id, label)| {
+            calendar_button(id, label, weekly == repeat)
+                .toggled(weekly == repeat)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let Some(form) = &mut this.calendar.form else {
+                        return;
+                    };
+                    form.fields.recurrence = repeat.then_some(CalendarEventRecurrence::Weekly);
+                    if !repeat {
+                        form.inputs[5].update(cx, |input, cx| input.set_value("", window, cx));
+                    }
+                    cx.notify();
+                }))
+        });
+        let kinds = [
+            (CalendarEventKind::Work, "Work"),
+            (CalendarEventKind::Social, "Social"),
+        ]
+        .map(|(kind, text)| {
+            calendar_button(text, text, form.fields.kind == kind)
+                .toggled(form.fields.kind == kind)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(form) = &mut this.calendar.form {
+                        form.fields.kind = kind;
+                        cx.notify();
+                    }
+                }))
+        });
+        let fields = div()
             .flex()
             .flex_col()
-            .gap_2()
-            .child(form.field(0))
-            .child(row().child(form.field(1)).child(form.field(2)))
-            .child(row().child(form.field(3)).child(form.field(4)))
-            .child(
-                choices("Repeat").child(
-                    row().children(
-                        [
-                            (false, "Does not repeat", "Never"),
-                            (true, "Every week", "Weekly"),
-                        ]
-                        .map(|(repeat, id, label)| {
-                            calendar_button(id, label, weekly == repeat)
-                                .toggled(weekly == repeat)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    let Some(form) = &mut this.calendar.form else {
-                                        return;
-                                    };
-                                    form.fields.recurrence =
-                                        repeat.then_some(CalendarEventRecurrence::Weekly);
-                                    if !repeat {
-                                        form.inputs[5].update(cx, |input, cx| {
-                                            input.set_value("", window, cx)
-                                        });
-                                    }
-                                    cx.notify();
-                                }))
-                        }),
-                    ),
-                ),
-            )
-            .when(weekly, |attrs| attrs.child(form.field(5)))
-            .child(
-                choices("Kind").child(
-                    row().children(
-                        [
-                            (CalendarEventKind::Work, "Work"),
-                            (CalendarEventKind::Social, "Social"),
-                        ]
-                        .map(|(kind, text)| {
-                            calendar_button(text, text, form.fields.kind == kind)
-                                .toggled(form.fields.kind == kind)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(form) = &mut this.calendar.form {
-                                        form.fields.kind = kind;
-                                        cx.notify();
-                                    }
-                                }))
-                        }),
-                    ),
-                ),
-            )
+            .gap(px(8.))
+            .child(line("From").child(form.field(1)).child(form.field(3).max_w(px(TIME))))
+            .child(line("To").child(form.field(2)).child(form.field(4).max_w(px(TIME))))
+            .child(line("Repeat").children(repeats))
+            .when(weekly, |fields| fields.child(line("Until").child(form.field(5))))
+            .child(line("Kind").children(kinds))
             .child(self.render_event_people(library, form, cx))
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(label("Description"))
-                    .child(
-                        div()
-                            .h(px(if floating { 84. } else { 132. }))
-                            .child(form.description.clone()),
-                    ),
-            )
-            .when_some(form.source.as_ref().filter(|_| !busy), |attrs, source| {
-                let note_id = source.note_id.clone();
-                attrs.child(
-                    calendar_button("calendar-form-open-note", "Open note", false).on_click(
-                        cx.listener(move |this, _, window, cx| {
-                            this.navigate(crate::route::Route::Note(note_id.clone()), cx);
-                            this.focus_shell(window, cx);
-                        }),
-                    ),
-                )
-            });
-
-        div()
+                    .h(px(if floating { 96. } else { 140. }))
+                    .child(form.description.clone()),
+            );
+        let panel = if floating {
+            div().relative().flex().flex_col()
+        } else {
+            self.side_panel().w(px(FORM_WIDTH - GAP))
+        };
+        panel
             .id("calendar-event-form")
-            .w(px(332.))
-            .flex_none()
-            .flex()
-            .flex_col()
             .min_h_0()
-            .bg(rgb(NAV))
-            .border_l_1()
-            .border_color(rgb(LINE))
-            .child(
-                div()
-                    .p_3()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .when(floating, |header| {
-                        header.text_sm().font_weight(gpui::FontWeight::SEMIBOLD)
-                    })
-                    .child(if editing { "Edit event" } else { "New event" })
-                    .child(
-                        calendar_button("calendar-close-form", "Close", false).on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.close_calendar_details(window, cx);
-                            }),
-                        ),
-                    ),
-            )
+            .text_size(px(UI_SIZE))
+            .line_height(px(UI_LINE))
+            .child(self.event_form_header(form, busy, cx))
             .child(
                 div()
                     .id("calendar-event-form-scroll")
                     .min_h_0()
                     .flex_1()
                     .overflow_y_scroll()
-                    .px_3()
-                    .pb_3()
+                    .px(px(FORM_INSET))
+                    .pb(px(FORM_INSET))
                     .when_some(self.calendar.error.as_ref(), |body, error| {
-                        body.child(
-                            div()
-                                .mb_2()
-                                .text_xs()
-                                .text_color(rgb(ACCENT_HOVER))
-                                .child(error.clone()),
-                        )
+                        body.child(div().mb(px(8.)).text_color(rgb(DANGER)).child(error.clone()))
                     })
                     // Remove every interactive field while the submitted values
                     // are in flight. The entities retain their text on failure.
-                    .when(!busy, |body| body.child(attrs))
+                    .when(!busy, |body| body.child(fields))
                     .when(busy, |body| {
                         body.child(form.inputs[0].read(cx).value().to_string())
                     }),
             )
+            .child(self.event_form_footer(form, busy, cx))
+    }
+
+    fn event_form_header(&self, form: &EventForm, busy: bool, cx: &mut Context<Self>) -> Div {
+        let source = form.source.as_ref().filter(|_| !busy);
+        let open = source.map(|source| {
+            let note_id = source.note_id.clone();
+            panel_button("calendar-form-open-note", "document", "Open note", cx).on_click(
+                cx.listener(move |this, _, window, cx| {
+                    this.navigate(crate::route::Route::Note(note_id.clone()), cx);
+                    this.focus_shell(window, cx);
+                }),
+            )
+        });
+        let delete = source.filter(|_| form.confirmation.is_none()).map(|_| {
+            panel_button("calendar-trash-event", "trash", "Delete event", cx).on_click(
+                cx.listener(|this, _, _, cx| {
+                    if let Some(form) = &mut this.calendar.form {
+                        form.confirmation = Some(Confirmation::Delete);
+                        cx.notify();
+                    }
+                }),
+            )
+        });
+        let close = panel_button("calendar-close-form", "cross", "Close", cx).on_click(
+            cx.listener(|this, _, window, cx| {
+                this.close_calendar_details(window, cx);
+            }),
+        );
+        div()
+            .flex_none()
+            .pl(px(FORM_INSET))
+            .pr(px(8.))
+            .pt(px(12.))
+            .pb(px(12.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(if busy {
+                div().flex_1().text_color(rgb(MUTED)).child("Updating event…")
+            } else {
+                form.title()
+            })
             .child(
                 div()
-                    .p_3()
-                    .border_t_1()
-                    .border_color(rgb(LINE))
-                    .when(busy, |footer| footer.child(label("Updating event…")))
-                    .when(
-                        !busy && form.confirmation == Some(Confirmation::Discard),
-                        |footer| {
-                            footer.child(label("Discard unsaved event changes?")).child(
-                                row()
-                                    .child(
-                                        calendar_button("calendar-discard", "Discard", true)
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.dismiss_calendar_details(window, cx);
-                                            })),
-                                    )
-                                    .child(
-                                        calendar_button(
-                                            "calendar-keep-editing",
-                                            "Keep editing",
-                                            false,
-                                        )
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| {
-                                                this.cancel_calendar_confirmation(cx);
-                                            }),
-                                        ),
-                                    ),
-                            )
-                        },
-                    )
-                    .when(
-                        !busy && form.confirmation == Some(Confirmation::Delete),
-                        |footer| {
-                            footer.child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_2()
-                                    .child(label("Move this event to Castle Trash?"))
-                                    .child(
-                                        row()
-                                            .child(
-                                                calendar_button(
-                                                    "calendar-confirm-trash",
-                                                    "Move to Trash",
-                                                    true,
-                                                )
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.delete_calendar_event(window, cx)
-                                                })),
-                                            )
-                                            .child(
-                                                calendar_button(
-                                                    "calendar-cancel-trash",
-                                                    "Cancel",
-                                                    false,
-                                                )
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    if let Some(form) = &mut this.calendar.form {
-                                                        form.confirmation = None;
-                                                        cx.notify();
-                                                    }
-                                                })),
-                                            ),
-                                    ),
-                            )
-                        },
-                    )
-                    .when(!busy && form.confirmation.is_none(), |footer| {
-                        footer.child(
-                            row()
-                                .when(floating && !editing, |row| row.justify_end())
-                                .when(!floating || editing, |row| row.justify_between())
-                                .when(editing, |row| {
-                                    row.child(
-                                        calendar_button(
-                                            "calendar-trash-event",
-                                            "Delete event",
-                                            false,
-                                        )
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| {
-                                                if let Some(form) = &mut this.calendar.form {
-                                                    form.confirmation = Some(Confirmation::Delete);
-                                                    cx.notify();
-                                                }
-                                            }),
-                                        ),
-                                    )
-                                })
-                                .child(
-                                    calendar_button(
-                                        "calendar-save-event",
-                                        if editing {
-                                            "Save event"
-                                        } else {
-                                            "Create event"
-                                        },
-                                        true,
-                                    )
-                                    .on_click(cx.listener(
-                                        |this, _, window, cx| this.save_calendar_form(window, cx),
-                                    )),
-                                ),
-                        )
-                    }),
+                    .flex_none()
+                    .flex()
+                    .children(open)
+                    .children(delete)
+                    .child(close),
             )
+    }
+
+    /// The buttons that end editing, or ask whether to.
+    fn event_form_footer(&self, form: &EventForm, busy: bool, cx: &mut Context<Self>) -> Div {
+        let footer = div()
+            .flex_none()
+            .px(px(FORM_INSET))
+            .pb(px(FORM_INSET))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_end()
+            .gap(px(8.));
+        let question = |words| div().flex_1().text_color(rgb(QUIET)).child(words);
+        let keep = |id, label, cx: &mut Context<Self>| {
+            calendar_button(id, label, false).on_click(cx.listener(|this, _, _, cx| {
+                this.cancel_calendar_confirmation(cx);
+            }))
+        };
+        match form.confirmation {
+            _ if busy => footer,
+            Some(Confirmation::Discard) => footer
+                .child(question("Discard your changes?"))
+                .child(keep("calendar-keep-editing", "Keep editing", cx))
+                .child(
+                    calendar_button("calendar-discard", "Discard", true).on_click(cx.listener(
+                        |this, _, window, cx| {
+                            this.dismiss_calendar_details(window, cx);
+                        },
+                    )),
+                ),
+            Some(Confirmation::Delete) => footer
+                .child(question("Move it to the trash?"))
+                .child(keep("calendar-cancel-trash", "Cancel", cx))
+                .child(
+                    calendar_button("calendar-confirm-trash", "Move to Trash", true).on_click(
+                        cx.listener(|this, _, window, cx| this.delete_calendar_event(window, cx)),
+                    ),
+                ),
+            None => footer.child(
+                calendar_button(
+                    "calendar-save-event",
+                    if form.source.is_some() { "Save event" } else { "Create event" },
+                    true,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.save_calendar_form(window, cx))),
+            ),
+        }
     }
 
     fn render_event_people(
@@ -689,47 +656,42 @@ impl CastleApp {
             })
             .collect();
         let selected = &form.fields.people_ids;
-        let summary = options
+        let names = options
             .iter()
             .filter(|(id, _)| selected.contains(id))
             .map(|(_, title)| title.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
+            .collect::<Vec<_>>();
+        let summary = match names.as_slice() {
+            [] => "Select people".to_owned(),
+            [name] => (*name).to_owned(),
+            [first, second] => format!("{first} and {second}"),
+            [first, rest @ ..] => format!("{first} and {} others", rest.len()),
+        };
         let open = form.people_open;
+        let button = calendar_button(label, summary, open)
+        .min_w_0()
+        .aria_expanded(open)
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if let Some(form) = &mut this.calendar.form {
+                form.people_open = !form.people_open;
+                cx.notify();
+            }
+        }));
         div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(div().text_xs().text_color(rgb(TEXT_SECONDARY)).child(label))
-            .child(
-                calendar_button(
-                    label,
-                    if summary.is_empty() {
-                        "Select people".to_owned()
-                    } else {
-                        summary
-                    },
-                    open,
-                )
-                .aria_expanded(open)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(form) = &mut this.calendar.form {
-                        form.people_open = !form.people_open;
-                        cx.notify();
-                    }
-                })),
-            )
+            .child(line(label).child(button))
             .when(open, |row| {
                 row.child(
                     div()
                         .id(SharedString::from(format!("calendar-options-{label}")))
-                        .max_h(px(144.))
+                        .pl(px(LABEL + 8.))
+                        .pt(px(8.))
+                        .max_h(px(152.))
                         .overflow_y_scroll()
                         .flex()
-                        .flex_col()
-                        .gap_1()
+                        .flex_wrap()
+                        .gap(px(4.))
                         .when(options.is_empty(), |list| {
-                            list.child(div().text_xs().child("No people available"))
+                            list.child(div().text_color(rgb(MUTED)).child("No people available"))
                         })
                         .children(options.into_iter().map(|(id, title)| {
                             calendar_button(
@@ -757,62 +719,61 @@ impl CastleApp {
             })
     }
 
-    pub(super) fn render_calendar_feedback(&self, cx: &mut Context<Self>) -> Div {
-        div()
-            .flex()
-            .flex_col()
-            .when(self.calendar.form.is_none(), |feedback| {
-                feedback.when_some(self.calendar.error.as_ref(), |feedback, error| {
-                    feedback.child(
-                        div()
-                            .id("calendar-error")
-                            .debug_selector(|| "calendar-error".into())
-                            .role(gpui::Role::Alert)
-                            .aria_label(error.clone())
-                            .px_4()
-                            .py_2()
-                            .text_xs()
-                            .text_color(rgb(ACCENT_HOVER))
-                            .child(error.clone()),
-                    )
-                })
-            })
-            .when_some(self.calendar.trashed.as_ref(), |feedback, event| {
-                feedback.child(
+    /// What went wrong, and what can be undone.
+    pub(super) fn render_calendar_feedback(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let error = self.calendar.error.as_ref();
+        let error = error.filter(|_| self.calendar.form.is_none()).map(|error| {
+            div()
+                .id("calendar-error")
+                .debug_selector(|| "calendar-error".into())
+                .role(gpui::Role::Alert)
+                .aria_label(error.clone())
+                .px(px(15.))
+                .py(px(10.))
+                .text_color(rgb(DANGER))
+                .child(error.clone())
+        });
+        let trashed = self.calendar.trashed.as_ref().map(|event| {
+            div()
+                .relative()
+                .h(self.metrics().course)
+                .px(px(15.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(self.brick.stone(None))
+                .child(
                     div()
-                        .px_4()
-                        .py_2()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .bg(rgb(NAV))
-                        .border_t_1()
-                        .border_color(rgb(LINE))
-                        .child(
-                            div()
-                                .text_xs()
-                                .child(format!("“{}” moved to Castle Trash.", event.title)),
-                        )
-                        .when(!self.calendar.busy(), |toast| {
-                            toast
-                                .child(
-                                    calendar_button("calendar-undo-trash", "Undo", false).on_click(
-                                        cx.listener(|this, _, window, cx| {
-                                            this.undo_calendar_trash(window, cx)
-                                        }),
-                                    ),
-                                )
-                                .child(
-                                    calendar_button("calendar-dismiss-trash", "Dismiss", false)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.calendar.trashed = None;
-                                            this.calendar.error = None;
-                                            cx.notify();
-                                        })),
-                                )
-                        }),
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(rgb(QUIET))
+                        .child(format!("“{}” is in the trash.", event.title)),
                 )
-            })
+                .when(!self.calendar.busy(), |toast| {
+                    toast
+                        .child(
+                            calendar_button("calendar-dismiss-trash", "Dismiss", false).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.calendar.trashed = None;
+                                    this.calendar.error = None;
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .child(
+                            calendar_button("calendar-undo-trash", "Undo", true).on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.undo_calendar_trash(window, cx)
+                                }),
+                            ),
+                        )
+                })
+        });
+        if error.is_none() && trashed.is_none() {
+            return None;
+        }
+        Some(div().flex_none().children(error).children(trashed))
     }
 }
 

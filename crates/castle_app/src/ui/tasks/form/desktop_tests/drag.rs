@@ -6,7 +6,11 @@ const NEXT: &str = "task-card-task_next";
 const SLOT: &str = "task-card-destination";
 const LANDING: &str = "task-card-landing";
 
-fn show_board(app: &Entity<CastleApp>, cx: &mut VisualTestContext, session: &LibrarySession) {
+pub(super) fn show_board(
+    app: &Entity<CastleApp>,
+    cx: &mut VisualTestContext,
+    session: &LibrarySession,
+) {
     cx.update(|window, cx| {
         cx.set_reduce_motion(false);
         app.update(cx, |app, cx| {
@@ -60,9 +64,9 @@ fn list_drag_keeps_the_row_and_drop_line(cx: &mut gpui::TestAppContext) {
     exercise_tasks(cx, |_, cx, _| {
         let source = cx.debug_bounds("task-list-task_explore_castle").unwrap();
         let target = cx.debug_bounds("task-list-task_next").unwrap();
-        drag(cx, source, target.center() + point(px(0.), px(1.)));
+        drag(cx, source, target.center() + point(px(0.), px(4.)));
         let line = cx.debug_bounds("task-drop-line").unwrap();
-        assert!(line.top() > target.center().y && line.bottom() <= target.bottom());
+        assert!(line.top() >= target.bottom() && line.bottom() <= target.bottom() + px(3.));
         let outside = point(px(2.), px(2.));
         cx.simulate_mouse_move(outside, Left, Default::default());
         release(cx, outside);

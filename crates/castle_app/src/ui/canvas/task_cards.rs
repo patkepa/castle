@@ -5,8 +5,9 @@
 use castle_runtime::{
     AppSnapshot, CanvasNode, CanvasNodeKind, Task, TaskCommand, TaskRelationKind,
 };
-use gpui::{Context, Div, Focusable, SharedString, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, Focusable, SharedString, Window, div, prelude::*, px};
 
+use super::view::{choice_list, choice_row, dialog_body, dialog_buttons};
 use super::{
     CastleApp, canvas_button,
     cards::{CardDialog, CardPurpose},
@@ -17,7 +18,6 @@ pub(super) mod face;
 pub(super) mod menu;
 
 use crate::{
-    theme::*,
     ui::{
         tasks::{TASK_STATUSES, readable_status, relations::NewRelatedTask},
         text_input::{TextInput, TextInputKind},
@@ -206,39 +206,29 @@ impl CastleApp {
             .any(|task| task.title.to_lowercase() == query);
         let heading = match &dialog.purpose {
             CardPurpose::Task(Some(link)) => match link.kind {
-                TaskRelationKind::Parent => "Add sub-task",
-                TaskRelationKind::BlockedBy => "Add next step",
-                TaskRelationKind::Blocking => "Add blocker",
-                TaskRelationKind::Child => "Add parent task",
-                TaskRelationKind::Related => "Add related task",
+                TaskRelationKind::Parent => "Add a sub-task",
+                TaskRelationKind::BlockedBy => "Add the next step",
+                TaskRelationKind::Blocking => "Add a blocker",
+                TaskRelationKind::Child => "Add a parent task",
+                TaskRelationKind::Related => "Add a related task",
             },
-            _ => "Add task",
+            _ => "Add a task",
         };
-        div()
+        dialog_body(heading)
             .on_action(
                 cx.listener(|this, _: &crate::ui::actions::SaveNote, _, cx| {
                     this.submit_task_card(None, cx)
                 }),
             )
-            .p_3()
-            .bg(rgb(PANEL))
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(heading)
             .child(div().h(px(32.)).child(dialog.input.clone()))
             .child(
-                div()
-                    .id("canvas-task-matches")
-                    .max_h(px(180.))
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
+                choice_list("canvas-task-matches")
                     .when(!query.is_empty() && !exact, |list| {
                         list.child(
-                            canvas_button(
+                            choice_row(
                                 "canvas-create-task",
                                 format!("New task “{}”", dialog.input.read(cx).text().trim()),
+                                "",
                                 true,
                             )
                             .on_click(
@@ -248,15 +238,15 @@ impl CastleApp {
                     })
                     .children(matches.into_iter().take(MAX_MATCHES).map(|task| {
                         let id = task.id.clone();
-                        let on_canvas = placed.contains(&task.id.as_str());
-                        canvas_button(
+                        let about = if placed.contains(&task.id.as_str()) {
+                            "On this canvas"
+                        } else {
+                            readable_status(task.status)
+                        };
+                        choice_row(
                             SharedString::from(format!("choose-task-{}", task.id)),
-                            format!(
-                                "{} · {}{}",
-                                task.title,
-                                readable_status(task.status),
-                                if on_canvas { " · on this canvas" } else { "" }
-                            ),
+                            task.title.clone(),
+                            about,
                             false,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -265,19 +255,17 @@ impl CastleApp {
                     })),
             )
             .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(
-                        canvas_button("confirm-new-task-card", "Add task", true).on_click(
-                            cx.listener(|this, _, _, cx| this.submit_task_card(None, cx)),
-                        ),
-                    )
+                dialog_buttons()
                     .child(
                         canvas_button("cancel-new-task-card", "Cancel", false).on_click(
                             cx.listener(|this, _, window, cx| {
                                 this.cancel_canvas_action(window, cx);
                             }),
+                        ),
+                    )
+                    .child(
+                        canvas_button("confirm-new-task-card", "Add task", true).on_click(
+                            cx.listener(|this, _, _, cx| this.submit_task_card(None, cx)),
                         ),
                     ),
             )
@@ -381,7 +369,6 @@ impl CastleApp {
         div()
             .flex()
             .flex_col()
-            .gap_3()
             .on_action(
                 cx.listener(|this, _: &crate::ui::actions::SaveNote, _, cx| {
                     if this.tasks_relation_picker_open() {
@@ -393,9 +380,11 @@ impl CastleApp {
             )
             .child(
                 div()
+                    .mx(px(-10.))
+                    .mb(px(8.))
                     .flex()
                     .flex_wrap()
-                    .gap_1()
+                    .gap(px(2.))
                     .children(TASK_STATUSES.map(|status| {
                         let id = task.id.clone();
                         canvas_button(
@@ -403,6 +392,7 @@ impl CastleApp {
                             readable_status(status),
                             task.status == status,
                         )
+                        .px(px(10.))
                         .when(
                             editable && task.status != status,
                             |button| {
@@ -418,18 +408,25 @@ impl CastleApp {
                     })),
             )
             .child(
-                canvas_button("canvas-open-task", "Open in Tasks", false).on_click(cx.listener(
-                    move |this, _, window, cx| this.show_task_in_tasks(&open, window, cx),
-                )),
+                canvas_button("canvas-open-task", "Open in Tasks", false)
+                    .mx(px(-11.))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.show_task_in_tasks(&open, window, cx)
+                    })),
             )
             .when(missing_count > 0, |pane| {
                 let node_id = node.id.clone();
                 pane.child(
                     canvas_button(
                         "canvas-show-related",
-                        format!("Show related tasks ({missing_count})"),
+                        if missing_count == 1 {
+                            "Show 1 related task".to_owned()
+                        } else {
+                            format!("Show {missing_count} related tasks")
+                        },
                         false,
                     )
+                    .mx(px(-11.))
                     .on_click(
                         cx.listener(move |this, _, _, cx| {
                             this.show_related_task_cards(&node_id, cx)
@@ -439,8 +436,9 @@ impl CastleApp {
             })
             .when(editable, |pane| {
                 pane.child(
-                    canvas_button("canvas-add-subtask-card", "Add sub-task card", false).on_click(
-                        cx.listener(move |this, _, window, cx| {
+                    canvas_button("canvas-add-subtask-card", "Add sub-task card", false)
+                        .mx(px(-11.))
+                        .on_click(cx.listener(move |this, _, window, cx| {
                             this.request_task_card(
                                 below,
                                 Some(sub_source.clone()),

@@ -1,5 +1,8 @@
 use super::{CastleApp, ViewMode};
-use crate::ui::motion::{PANEL_SLIDE, Reveal, destination_tint};
+use crate::ui::{
+    brick::GAP,
+    motion::{PANEL_SLIDE, Reveal, destination_tint},
+};
 use gpui::{Context, Div, Pixels, Rgba, Window, prelude::*, px, relative};
 use std::time::Instant;
 
@@ -53,16 +56,20 @@ impl CastleApp {
             .and(self.library_motion.pin_tint)
     }
 
-    pub(super) fn tile_height(&self) -> Pixels {
+    fn tile_height(&self) -> Pixels {
         let grid = self.library_motion.grid.shown();
-        px(self.library_row_height(1) * (1. - grid) + self.library_row_height(3) * grid)
+        let (row, stone) = (self.library_row_height(1) - 2., self.library_row_height(3) - GAP);
+        px(row * (1. - grid) + stone * grid)
     }
 
     /// The uniform list still lays out and virtualizes the destination
     /// rows. Move each visible tile from its slot in the other layout.
     pub(super) fn moving_tile(&self, tile: Div, index: usize, columns: usize) -> Div {
-        let Some(previous_scroll) = self.library_motion.previous_scroll else {
+        if self.on_phone() {
             return tile;
+        }
+        let Some(previous_scroll) = self.library_motion.previous_scroll else {
+            return tile.h(self.tile_height());
         };
         let grid = self.library_motion.grid.shown();
         let remaining = if columns == 3 { 1. - grid } else { grid };

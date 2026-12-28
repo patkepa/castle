@@ -3,7 +3,7 @@ use super::{
     Action, Agent, CastleApp, Coding,
     view::{caption, column, row},
 };
-use crate::{theme::*, ui::icons::icon};
+use crate::theme::*;
 use castle_runtime::coding::{ResetCredits, UsageWindow};
 use chrono::{DateTime, Local};
 use gpui::{Context, Div, FontWeight, Role, div, prelude::*, px, rgb};
@@ -77,7 +77,7 @@ fn usage_meter(index: usize, group: &str, window: &UsageWindow) -> Div {
     let meter = Progress::new(("code-usage-bar", index))
         .xsmall()
         .accessibility_label(format!("{group} {} remaining", window.label))
-        .color(rgb(if percent <= 10 { WAITING } else { ACCENT }))
+        .color(rgb(if percent <= 10 { DANGER } else { ACCENT }))
         .value(f32::from(percent));
     let reset = window
         .resets_at
@@ -184,8 +184,6 @@ impl Coding {
             details = details.child(
                 column()
                     .debug_selector(|| "code-usage-resets".into())
-                    .border_t_1()
-                    .border_color(rgb(LINE))
                     .pt_2()
                     .gap_1()
                     .child(div().text_xs().font_weight(FontWeight::MEDIUM).child(title))
@@ -200,19 +198,14 @@ impl CastleApp {
     pub(in crate::ui) fn code_usage_footer(&self, cx: &Context<Self>) -> Option<Div> {
         let coding = &self.coding;
         let app = cx.weak_entity();
-        let footer = row()
-            .border_t_1()
-            .border_color(rgb(LINE_SOFT))
-            .p_2()
-            .gap_1();
+        let footer = row().px_2().pb_2().pt_1().gap(px(2.));
         let footer = footer.when(coding.ready(), |footer| {
             footer.child(
                 row()
                     .id("code-usage")
                     .flex_1()
                     .h(self.metrics().sidebar_row)
-                    .justify_center()
-                    .gap_1()
+                    .px(px(10.))
                     .debug_selector(|| "code-usage".into())
                     .role(Role::Group)
                     .aria_label(format!(
@@ -221,11 +214,16 @@ impl CastleApp {
                         coding.plan_label(),
                         coding.usage_summary()
                     ))
-                    .rounded_md()
-                    .hover(|style| style.bg(rgb(HOVER)))
-                    .child(icon("timeline-line-chart", 14, MUTED))
-                    .child(div().text_size(px(13.)).child("Usage"))
-                    .child(caption(coding.usage_remaining()))
+                    .rounded(px(7.))
+                    .text_size(px(UI_SIZE))
+                    .text_color(rgb(QUIET))
+                    .hover(|style| style.bg(rgb(ROW_POINTED)).text_color(rgb(TEXT)))
+                    .child("Usage")
+                    .child(
+                        caption(coding.usage_remaining())
+                            .text_size(px(UI_SIZE))
+                            .figures(),
+                    )
                     .on_hover(cx.listener(|app, hovered, _, _| {
                         if *hovered {
                             app.coding.send(Action::Limits);
@@ -250,13 +248,7 @@ impl CastleApp {
             .and_then(|t| t.place())
             .is_some()
         {
-            return Some(
-                footer
-                    .when(coding.ready(), |footer| {
-                        footer.child(div().w_px().h(px(16.)).bg(rgb(LINE)))
-                    })
-                    .child(self.code_terminal_button(cx)),
-            );
+            return Some(footer.child(self.code_terminal_button(cx)));
         }
         coding.ready().then_some(footer)
     }

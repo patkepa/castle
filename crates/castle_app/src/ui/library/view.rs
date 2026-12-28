@@ -3,25 +3,76 @@
 
 use std::{ops::Range, sync::Arc};
 
-use castle_runtime::{AppSnapshot, CatalogNote, LibraryFolder, SectionSummary, is_library_section};
+use castle_runtime::{AppSnapshot, CatalogNote, LibraryFolder, NO_EXCERPT, SectionSummary};
+use chrono::{DateTime, Local};
 use gpui::{
     AnyElement, Context, Div, FontWeight, IntoElement, SharedString, UniformListScrollHandle, div,
-    prelude::*, px, rgb, uniform_list,
+    prelude::*, px, relative, rgb, uniform_list,
 };
 
-use super::*;
+use super::{
+    home::{Kind, edited, weight, weighted},
+    *,
+};
 use crate::{
     route::Route,
     theme::*,
     ui::{
         CastleApp,
-        controls::{button, primary_action, toolbar_button},
+        brick::{CORNER, FADED_INK, GAP, GROUND, INK, POINTED, Place, SOFT_INK},
+        controls::{button, primary_action},
         icons::icon,
         library_creation::EntryKind,
+        preview::plain_preview,
+        sentence::{OPENING, Sentence, Target, count},
     },
 };
 
+/// The hover group of a folder's or note's stone.
+pub(super) const ENTRY: &str = "library-entry";
+
+/// What a collection holds. While it is filtered, `shown` entries match.
+fn opening(
+    name: &str,
+    folders: usize,
+    notes: usize,
+    shown: Option<usize>,
+    latest: Option<&CatalogNote>,
+) -> Sentence {
+    let opening = Sentence::default().strong(name);
+    if let Some(shown) = shown {
+        return opening.words(format!("has {shown} of {} matching.", folders + notes));
+    }
+    let folder = |number: usize| count(number as i64, "a folder", "folders");
+    let holds = match (folders, notes) {
+        (0, 0) => "is empty.".to_owned(),
+        (0, notes) => format!("holds {}.", count(notes as i64, "a note", "notes")),
+        (folders, 0) => format!("holds {}.", folder(folders)),
+        (folders, notes) => format!(
+            "holds {} and {}.",
+            count(notes as i64, "a note", "notes"),
+            folder(folders)
+        ),
+    };
+    let opening = opening.words(holds);
+    match latest.filter(|_| notes > 1) {
+        Some(note) => opening
+            .words("You last edited")
+            .name(note.title.clone(), Target::Route(Route::Note(note.id.clone())))
+            .words("."),
+        None => opening,
+    }
+}
+
 impl CastleApp {
+    /// How many entries of a collection lie side by side.
+    pub(super) fn library_columns(&self) -> usize {
+        match self.view_mode() {
+            ViewMode::Grid if !self.on_phone() => 3,
+            _ => 1,
+        }
+    }
+
     /// Lists `route`, a section or folder of the library, scrolled by
     /// `scroll`. The phone also draws the folder a note was opened from,
     /// beneath the note as it slides in or out.
@@ -36,6 +87,9 @@ impl CastleApp {
         let Route::Library { section, directory } = route else {
             return div().id("library-page");
         };
+        if self.shows_home() && !self.first_note_home(cx) {
+            return self.render_home(library, window, cx);
+        }
         let section_id = section.as_deref();
         let metrics = self.metrics();
         let mut page = div()
@@ -48,6 +102,9 @@ impl CastleApp {
             .bg(rgb(CANVAS))
             .p(metrics.library_page)
             .pb(metrics.library_page_bottom);
+        if !self.on_phone() {
+            page = page.p_0();
+        }
         let query = self.search_input.read(cx).text().trim().to_lowercase();
 
         page = self.library_context_target(page, route.clone(), true, cx);
@@ -68,30 +125,18 @@ impl CastleApp {
             }
             // The phone names the place in its top bar instead.
             if !self.on_phone() {
-                let total = folder_count + note_count;
-                let summary = if query.is_empty() {
-                    let mut counts = Vec::new();
-                    if folder_count > 0 {
-                        counts.push(format!(
-                            "{folder_count} {}",
-                            plural(folder_count, "folder", "folders")
-                        ));
-                    }
-                    if note_count > 0 || folder_count == 0 {
-                        counts.push(format!(
-                            "{note_count} {}",
-                            plural(note_count, "note", "notes")
-                        ));
-                    }
-                    counts.join(" · ")
-                } else {
-                    format!(
-                        "{} of {total} {}",
-                        folders.len() + notes.len(),
-                        plural(total, "item", "items")
-                    )
-                };
-                page = page.child(self.library_heading(&current_label, &summary));
+                let shown = (!query.is_empty()).then_some(folders.len() + notes.len());
+                let latest = notes.iter().map(|&index| &library.notes[index]);
+                let latest = latest.max_by(|a, b| a.modified_at.cmp(&b.modified_at));
+                let opening = opening(&current_label, folder_count, note_count, shown, latest);
+                page = page.child(
+                    div()
+                        .flex_none()
+                        .pt(px(30.))
+                        .px(px(22.))
+                        .pb(px(20.))
+                        .child(self.sentence("collection", &opening, OPENING, cx).max_w(px(640.))),
+                );
             }
             if let Some((controls, body)) =
                 self.render_library_playlists(library, route, &notes, cx)
@@ -133,50 +178,42 @@ impl CastleApp {
                 return page.when(self.can_create_library_entry(EntryKind::Note), |page| {
                     page.child(
                         div()
-                            .flex_1()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .justify_center()
-                            .gap_3()
                             .debug_selector(|| "first-note-home".into())
-                            .child(icon("document", 32, ACCENT_HOVER))
+                            .relative()
+                            .flex_1()
+                            .overflow_hidden()
+                            .child(self.brick.keep(false))
                             .child(
                                 div()
-                                    .text_2xl()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Write your first note"),
-                            )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(rgb(MUTED))
-                                    .child("Castle saves it in Notes as you type."),
-                            )
-                            .child(div().mt_2().flex().child(
-                                primary_action("New note", "New note", cx).on_click(cx.listener(
-                                    |this, _, window, cx| {
-                                        this.open_library_creation(EntryKind::Note, window, cx)
-                                    },
-                                )),
-                            )),
+                                    .absolute()
+                                    .left(px(22.))
+                                    .bottom(px(26.))
+                                    .w(px(380.))
+                                    .child(
+                                        div()
+                                            .font_family(HEAD_FONT)
+                                            .text_size(px(20.))
+                                            .line_height(px(30.))
+                                            .text_color(rgb(MUTED))
+                                            .child(
+                                                "This castle is empty. Your first note is its \
+                                                 first stone.",
+                                            ),
+                                    )
+                                    .child(div().mt(px(16.)).flex().child(
+                                        primary_action("New note", "New note", cx).on_click(
+                                            cx.listener(|this, _, window, cx| {
+                                                this.open_library_creation(
+                                                    EntryKind::Note,
+                                                    window,
+                                                    cx,
+                                                )
+                                            }),
+                                        ),
+                                    )),
+                            ),
                     )
                 });
-            }
-            if query.is_empty()
-                && self.policy().library_creation_buttons
-                && window.viewport_size().height >= px(420.)
-                && let Some(row) = self.resume_note_row(library, window, cx)
-            {
-                page = page.child(row);
-            }
-            if self.policy().library_creation_buttons {
-                let summary = if query.is_empty() {
-                    String::new()
-                } else {
-                    format!("{} of {}", sections.len(), library.sections.len())
-                };
-                page = page.child(self.library_heading("Collections", &summary).mb_4());
             }
             page = if sections.is_empty() {
                 page.child(self.empty_search())
@@ -188,102 +225,6 @@ impl CastleApp {
         page
     }
 
-    fn resume_note_row(
-        &self,
-        library: &AppSnapshot,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
-        // Leave the collections reachable below the fixed home page heading.
-        let limit = if window.viewport_size().height < px(560.) {
-            1
-        } else {
-            3
-        };
-        let mut notes = self
-            .note_history
-            .recent()
-            .filter_map(|id| library.note_by_id(id))
-            .filter(|note| is_library_section(&note.section))
-            .take(limit)
-            .collect::<Vec<_>>();
-        let heading = if notes.is_empty() {
-            notes = library.recent_notes(limit);
-            "Recently edited"
-        } else {
-            "Continue reading"
-        };
-        if notes.is_empty() {
-            return None;
-        }
-        Some(
-            div()
-                .flex_none()
-                .mb_6()
-                .child(self.library_heading(heading, "").mb_2())
-                .children(notes.into_iter().enumerate().map(|(index, note)| {
-                    let id = note.id.clone();
-                    let button = if index == 0 {
-                        toolbar_button("resume-note")
-                    } else {
-                        toolbar_button(("recent-note", index))
-                    };
-                    button
-                        .w_full()
-                        .h(px(38.))
-                        .justify_start()
-                        .gap_3()
-                        .accessibility_label(format!("Open {}", note.title))
-                        .child(icon("document", 16, MUTED))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .flex_1()
-                                .truncate()
-                                .text_sm()
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(note.title.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(MUTED))
-                                .child(note.section_label.clone()),
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.follow_reader_route(Route::Note(id.clone()), None, window, cx);
-                        }))
-                })),
-        )
-    }
-
-    fn library_heading(&self, label: &str, summary: &str) -> Div {
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_3()
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(self.metrics().library_heading)
-                    .line_height(px(34.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(TEXT))
-                    .child(label.to_owned()),
-            )
-            .when(!summary.is_empty(), |row| {
-                row.child(
-                    div()
-                        .flex_none()
-                        .text_sm()
-                        .text_color(rgb(MUTED))
-                        .child(summary.to_owned()),
-                )
-            })
-    }
-
     fn render_sections(
         &self,
         sections: &[SectionSummary],
@@ -291,43 +232,15 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let sections = sections.to_vec();
-        let columns = if self.view_mode() == ViewMode::Grid {
-            3
-        } else {
-            1
-        };
-        let row_count = sections.len().div_ceil(columns);
-        let selected = self.library_selection.min(sections.len().saturating_sub(1));
-        let list_id = SharedString::from(format!("library-section-rows-{columns}"));
         uniform_list(
-            list_id,
-            row_count,
-            cx.processor(move |this, rows: Range<usize>, window, cx| {
-                let focused =
-                    window.last_input_was_keyboard() && this.shell_focus.is_focused(window);
-                rows.map(|row| {
-                    let mut container = div()
-                        .h(px(this.library_row_height(columns)))
+            "library-section-rows",
+            sections.len(),
+            cx.processor(move |this, rows: Range<usize>, _, cx| {
+                rows.map(|index| {
+                    let row = this.section_row(&sections[index], cx);
+                    div()
                         .w_full()
-                        .when(this.metrics().framed_lists, |row| {
-                            row.border_l_1().border_color(rgb(LINE_SOFT))
-                        })
-                        .when(columns == 3, |row| row.grid().grid_cols(3))
-                        .when(columns == 1, |row| row.flex());
-                    for (index, section) in sections
-                        .iter()
-                        .enumerate()
-                        .take(((row + 1) * columns).min(sections.len()))
-                        .skip(row * columns)
-                    {
-                        container = container.child(this.framed_tile(
-                            this.section_tile(section, index == selected, cx),
-                            index,
-                            columns,
-                            focused && index == selected,
-                        ));
-                    }
-                    container
+                        .child(this.lift(("tile-target", index), row))
                 })
                 .collect::<Vec<_>>()
             }),
@@ -336,65 +249,19 @@ impl CastleApp {
         .flex_1()
         .track_scroll(scroll)
         .pb(self.scroll_clearance())
-        .when(self.metrics().framed_lists, |list| {
-            list.pb(self.metrics().library_page_bottom)
-        })
     }
 
-    /// Holds a tile in its row. The first row draws the top of the frame over
-    /// its tiles, so the frame ends where the tiles do.
-    fn framed_tile(&self, tile: AnyElement, index: usize, columns: usize, focused: bool) -> Div {
-        let tile = div()
-            .relative()
-            .min_w_0()
-            .w_full()
-            .child(self.lift(("tile-target", index), tile))
-            .when(index < columns && self.metrics().framed_lists, |tile| {
-                tile.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .h(px(1.))
-                        .bg(rgb(LINE_SOFT)),
-                )
-            });
-        let tile = tile.when(focused, |tile| {
-            tile.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .border_1()
-                    .border_color(rgb(ACCENT)),
-            )
-        });
-        self.moving_tile(tile, index, columns)
-    }
-
-    fn section_tile(
-        &self,
-        section: &SectionSummary,
-        selected: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let destination = Route::Library {
-            section: Some(section.id.clone()),
-            directory: Vec::new(),
-        };
-        let detail = format!(
-            "{} {}",
-            section.count,
-            plural(section.count, "note", "notes")
-        );
-        self.entry_tile(
+    fn section_row(&self, section: &SectionSummary, cx: &mut Context<Self>) -> AnyElement {
+        self.phone_library_row(
             SharedString::from(format!("section-tile-{}", section.id)),
             &section.icon,
             section.label.clone(),
-            Some(detail),
+            Some(count(section.count as i64, "1 note", "notes")),
             false,
-            selected,
-            destination,
+            Route::Library {
+                section: Some(section.id.clone()),
+                directory: Vec::new(),
+            },
             cx,
         )
     }
@@ -412,51 +279,42 @@ impl CastleApp {
         let library = Arc::clone(library);
         let count = folders.len() + notes.len();
         let section_id = section_id.to_owned();
-        let columns = if self.view_mode() == ViewMode::Grid {
-            3
-        } else {
-            1
-        };
+        let columns = self.library_columns();
         let row_count = count.div_ceil(columns);
-        let selected = self.library_selection.min(count.saturating_sub(1));
         let list_id = SharedString::from(format!("library-entry-rows-{section_id}-{columns}"));
         uniform_list(
             list_id,
             row_count,
-            cx.processor(move |this, rows: Range<usize>, window, cx| {
-                let focused =
-                    window.last_input_was_keyboard() && this.shell_focus.is_focused(window);
+            cx.processor(move |this, rows: Range<usize>, _, cx| {
+                let now = Local::now();
                 rows.map(|row| {
-                    let mut container = div()
+                    let mut course = div()
                         .h(px(this.library_row_height(columns)))
                         .w_full()
-                        .when(this.metrics().framed_lists, |row| {
-                            row.border_l_1().border_color(rgb(LINE_SOFT))
-                        })
-                        .when(columns == 3, |row| row.grid().grid_cols(3))
-                        .when(columns == 1, |row| row.flex());
+                        .flex()
+                        .gap(px(GAP));
                     for index in row * columns..((row + 1) * columns).min(count) {
-                        let tile = if let Some(&folder) = folders.get(index) {
-                            this.folder_tile(
-                                &section_id,
-                                &library.folders[folder],
-                                index == selected,
-                                cx,
-                            )
-                            .into_any_element()
+                        let (title, stone) = if let Some(&folder) = folders.get(index) {
+                            let folder = &library.folders[folder];
+                            let name = folder.directory.last().map(|name| title_case(name));
+                            let name = name.unwrap_or_else(|| "Folder".into());
+                            let stone = this.folder_stone(&section_id, folder, &name, index, cx);
+                            (name, stone)
                         } else {
                             let note = &library.notes[notes[index - folders.len()]];
-                            this.note_tile(note, index == selected, cx)
-                                .into_any_element()
+                            let stone = if this.on_phone() {
+                                this.phone_note_row(note, cx)
+                            } else if columns == 1 {
+                                this.note_row(note, index, now, cx)
+                            } else {
+                                this.note_stone(&library, note, index, Kind::Medium, now, cx)
+                            };
+                            (note.title.clone(), stone)
                         };
-                        container = container.child(this.framed_tile(
-                            tile,
-                            index,
-                            columns,
-                            focused && index == selected,
-                        ));
+                        let cell = this.moving_tile(div().size_full().child(stone), index, columns);
+                        course = course.child(weighted(cell, weight(Kind::Medium, index, &title)));
                     }
-                    container
+                    course
                 })
                 .collect::<Vec<_>>()
             }),
@@ -465,150 +323,207 @@ impl CastleApp {
         .flex_1()
         .track_scroll(scroll)
         .pb(self.scroll_clearance())
-        .when(self.metrics().framed_lists, |list| {
-            list.mt_4().pb(self.metrics().library_page_bottom)
-        })
     }
 
-    fn folder_tile(
+    fn folder_stone(
         &self,
         section_id: &str,
         folder: &LibraryFolder,
-        selected: bool,
+        name: &str,
+        index: usize,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> AnyElement {
         let destination = Route::Library {
             section: Some(section_id.to_owned()),
             directory: folder.directory.clone(),
         };
-        let name = folder
-            .directory
-            .last()
-            .map(|name| title_case(name))
-            .unwrap_or_else(|| "Folder".into());
-        let detail = format!(
-            "{} {}{}",
-            folder.note_count,
-            plural(folder.note_count, "note", "notes"),
-            if folder.note_count == 0 && folder.entry_count > 0 {
-                format!(" · {} items", folder.entry_count)
-            } else {
-                String::new()
-            }
-        );
-        self.entry_tile(
-            SharedString::from(format!(
-                "folder-{}-{}",
-                section_id,
-                folder.directory.join("-")
-            )),
-            "folder-close",
-            name,
-            Some(detail),
-            false,
-            selected,
-            destination,
-            cx,
-        )
+        let detail = if folder.note_count == 0 && folder.entry_count > 0 {
+            count(folder.entry_count as i64, "1 item", "items")
+        } else {
+            count(folder.note_count as i64, "1 note", "notes")
+        };
+        let id = format!("folder-{section_id}-{}", folder.directory.join("-"));
+        if self.on_phone() {
+            let id = id.into();
+            let name = name.to_owned();
+            return self.phone_library_row(
+                id,
+                "folder-close",
+                name,
+                Some(detail),
+                false,
+                destination,
+                cx,
+            );
+        }
+        let place = Place::Folder(id.clone().into());
+        let on_white = self.brick.is_on(&place);
+        let color = |dark: u32, white: u32| rgb(if on_white { white } else { dark });
+        let title = div().truncate().text_color(color(TEXT, INK)).child(name.to_owned());
+        let detail = div()
+            .figures()
+            .text_size(px(12.5))
+            .line_height(px(17.))
+            .text_color(color(MUTED, SOFT_INK))
+            .child(detail);
+        let mark = icon("folder-close", 14, if on_white { SOFT_INK } else { QUIET });
+        let content = if self.library_columns() == 1 {
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .gap(px(13.))
+                .px(px(17.))
+                .child(mark)
+                .child(title.flex_1().min_w_0().font_weight(FontWeight::MEDIUM))
+                .child(detail)
+        } else {
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .px(px(15.))
+                .pt(px(13.))
+                .pb(px(12.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(9.))
+                        .child(mark)
+                        .child(
+                            title
+                                .min_w_0()
+                                .font_family(HEAD_FONT)
+                                .text_size(px(15.))
+                                .line_height(px(20.)),
+                        ),
+                )
+                .child(detail.mt_auto())
+        };
+        self.entry_stone(id, name, place, index, 0., destination, content, cx)
     }
 
-    fn note_tile(
+    /// A note as a row of the list: its title, how it begins, and when it was
+    /// edited.
+    fn note_row(
         &self,
         note: &CatalogNote,
-        selected: bool,
+        index: usize,
+        now: DateTime<Local>,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        self.entry_tile(
+    ) -> AnyElement {
+        let place = Place::Note(note.id.clone().into());
+        let on_white = self.brick.is_on(&place);
+        let color = |dark: u32, white: u32| rgb(if on_white { white } else { dark });
+        let below = if note.tags.is_empty() {
+            Some(plain_preview(&note.excerpt)).filter(|_| note.excerpt != NO_EXCERPT)
+        } else {
+            Some(note.tags.join(", "))
+        };
+        let content = div()
+            .size_full()
+            .flex()
+            .items_center()
+            .gap(px(13.))
+            .pl(px(17.))
+            .child(icon("document", 14, if on_white { SOFT_INK } else { MUTED }))
+            .child(
+                div()
+                    .min_w_0()
+                    .max_w(relative(0.64))
+                    .truncate()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(color(TEXT, INK))
+                    .child(note.title.clone()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(color(MUTED, FADED_INK))
+                    .children(below),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(100.))
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .pr(px(16.))
+                    .border_l_2()
+                    .border_color(rgb(GROUND))
+                    .figures()
+                    .text_size(px(13.))
+                    .text_color(color(QUIET, SOFT_INK))
+                    .child(edited(note, now)),
+            );
+        let id = format!("note-tile-{}", note.id);
+        let destination = Route::Note(note.id.clone());
+        self.entry_stone(id, &note.title, place, index, 0., destination, content, cx)
+    }
+
+    fn phone_note_row(&self, note: &CatalogNote, cx: &mut Context<Self>) -> AnyElement {
+        self.phone_library_row(
             SharedString::from(format!("note-tile-{}", note.id)),
             "document",
             note.title.clone(),
-            if self.view_mode() == ViewMode::Grid
-                && !note.excerpt.trim().is_empty()
-                && note.excerpt != castle_runtime::NO_EXCERPT
-            {
-                Some(crate::ui::preview::plain_preview(&note.excerpt))
-            } else {
-                (!note.tags.is_empty()).then(|| note.tags.join(" · "))
-            },
+            (!note.tags.is_empty()).then(|| note.tags.join(", ")),
             true,
-            selected,
             Route::Note(note.id.clone()),
             cx,
         )
     }
 
+    /// The stone of a folder or note, and what clicking it does.
     #[allow(clippy::too_many_arguments)]
-    fn entry_tile(
+    pub(super) fn entry_stone(
         &self,
-        id: SharedString,
-        icon_name: &str,
-        title: String,
-        detail: Option<String>,
-        note: bool,
-        selected: bool,
+        id: String,
+        title: &str,
+        place: Place,
+        index: usize,
+        base: f32,
         destination: Route,
+        content: Div,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if self.on_phone() {
-            return self.phone_library_row(id, icon_name, title, detail, note, destination, cx);
-        }
-        let grid = self.view_mode() == ViewMode::Grid;
-        self.library_context_target(div().id(id.clone()), destination.clone(), false, cx)
-            .debug_selector(|| id.to_string())
+        let picked = self.library_selection == Some(index);
+        let on_white = self.brick.is_on(&place);
+        let selector = id.clone();
+        let stone = div()
+            .id(SharedString::from(id.clone()))
+            .debug_selector(move || selector)
+            .group(ENTRY)
             .role(gpui::Role::Button)
-            .aria_label(title.clone())
-            .when_some(detail.clone(), |tile, detail| tile.aria_description(detail))
-            .h(self.tile_height())
+            .aria_label(title.to_owned())
+            .relative()
+            .size_full()
             .flex()
-            .items_center()
-            .gap_3()
-            .px_4()
             .overflow_hidden()
-            .border_r_1()
-            .border_b_1()
-            .border_color(rgb(LINE_SOFT))
-            .bg(rgb(if selected { ACTIVE } else { CANVAS }))
+            .rounded(CORNER)
+            .text_size(px(UI_SIZE))
+            .line_height(px(UI_LINE))
             .cursor_pointer()
-            .hover(|style| style.bg(rgb(HOVER)))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.focus_shell(window, cx);
-                this.navigate(destination.clone(), cx)
-            }))
-            .when(!note || !grid, |tile| {
-                tile.child(icon(
-                    icon_name,
-                    if grid { 20 } else { 16 },
-                    if note { MUTED } else { ACCENT_HOVER },
-                ))
-            })
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .when(note && grid, |content| content.h(px(60.)))
-                    .child(
-                        div()
-                            .truncate()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(TEXT))
-                            .child(title),
-                    )
-                    .when_some(detail, |content, detail| {
-                        content.child(
-                            div()
-                                .mt_1()
-                                .text_xs()
-                                .line_height(px(18.))
-                                .when(note && grid, |line| line.line_clamp(2))
-                                .when(!note || !grid, |line| line.truncate())
-                                .text_color(rgb(MUTED))
-                                .child(detail),
-                        )
-                    }),
-            )
-            .when(!note, |tile| tile.child(icon("chevron-right", 14, MUTED)))
-            .into_any_element()
+            .child(self.brick.stone(picked.then_some(place)).base(base))
+            .child(content)
+            .when(!on_white, |stone| {
+                stone.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(CORNER)
+                        .group_hover(ENTRY, |over| over.bg(gpui::rgba(POINTED))),
+                )
+            });
+        let stone = self.library_context_target(stone, destination.clone(), false, cx);
+        self.lift_row(stone.on_click(cx.listener(move |this, _, window, cx| {
+            this.focus_shell(window, cx);
+            this.navigate(destination.clone(), cx);
+        })))
     }
 
     pub(in crate::ui) fn library_icon(&self, icon_name: &str, note: bool) -> impl IntoElement {
@@ -618,14 +533,9 @@ impl CastleApp {
             .flex()
             .items_center()
             .justify_center()
-            .border_1()
-            .border_color(rgb(if note { LINE } else { 0x28466b }))
-            .bg(rgb(if note { RAISED } else { 0x0d1928 }))
-            .child(icon(
-                icon_name,
-                18,
-                if note { TEXT_SECONDARY } else { ACCENT_HOVER },
-            ))
+            .rounded(px(7.))
+            .bg(rgb(if note { RAISED } else { ACTIVE }))
+            .child(icon(icon_name, 18, if note { QUIET } else { TEXT }))
     }
 
     fn empty_library(&self, cx: &mut Context<Self>) -> impl IntoElement {

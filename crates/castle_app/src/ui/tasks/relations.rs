@@ -21,10 +21,15 @@ use gpui_kit::component::{
     menu::{DropdownMenu, PopupMenuItem},
 };
 
-use super::{CastleApp, TaskEdit, readable_status, status_color, status_icon};
+use super::{CastleApp, TaskEdit, readable_status, stone::task_mark};
 use crate::{
     theme::*,
-    ui::{actions::SaveNote, controls::form_input, icons::icon},
+    ui::{
+        actions::SaveNote,
+        controls::{form_input, words},
+        icons::icon,
+        panel::{afloat, section_heading},
+    },
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -417,8 +422,7 @@ impl CastleApp {
         Button::new(SharedString::from(format!("task-add-relation-{task_id}")))
             .ghost()
             .small()
-            .label("Add relation")
-            .dropdown_caret(true)
+            .child(words("Add relation").text_color(rgb(MUTED)))
             .accessibility_label("Add relation")
             .dropdown_menu(move |menu, _, _| {
                 RELATION_KINDS
@@ -464,37 +468,18 @@ impl CastleApp {
         layout: RelationLayout,
         cx: &mut Context<Self>,
     ) -> Div {
-        let row_height = self.metrics().task_relation_row;
         let editable = self.client.is_some()
             && !self.tasks.busy.contains(&task.id)
             && !self.task_form_edits(&task.id);
-        let mut section = div().flex().flex_col().gap_2().child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .flex_1()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Relations"),
-                )
-                .when(editable, |row| {
-                    row.child(self.relation_menu_button(&task.id, cx))
-                }),
-        );
+        let mut section = div().flex_none().flex().flex_col();
         if layout == RelationLayout::Inline
             && let Some(label) = waiting_label(tasks, task)
         {
             section = section.child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_xs()
+                    .text_size(px(UI_SIZE))
+                    .line_height(px(UI_LINE))
                     .text_color(rgb(WAITING))
-                    .child(icon("time", 12, WAITING))
                     .child(label),
             );
         }
@@ -507,31 +492,25 @@ impl CastleApp {
                 .iter()
                 .filter_map(|id| tasks.iter().find(|other| other.id == *id))
                 .collect::<Vec<_>>();
-            let heading = match kind {
-                TaskRelationKind::Child => format!(
-                    "{} · {}/{} done",
-                    relation_heading(kind),
-                    related
-                        .iter()
-                        .filter(|other| other.status == TaskStatus::Done)
-                        .count(),
-                    related.len()
-                ),
-                _ => relation_heading(kind).to_owned(),
-            };
-            section = section.child(
-                div()
-                    .pt_1()
-                    .text_size(px(10.))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(MUTED))
-                    .child(heading.to_uppercase()),
-            );
+            let finished = |other: &&&Task| other.status == TaskStatus::Done;
+            let progress = (kind == TaskRelationKind::Child).then(|| {
+                let done = related.iter().filter(finished).count();
+                div().figures().child(format!("{done} of {}", related.len()))
+            });
+            section = section.child(section_heading(relation_heading(kind)).children(progress));
             for other in related {
-                section =
-                    section.child(self.relation_row(task, kind, other, row_height, editable, cx));
+                section = section.child(self.relation_row(task, kind, other, editable, cx));
             }
         }
+        section = section.when(editable, |section| {
+            section.child(
+                div()
+                    .mt(px(18.))
+                    .ml(px(-8.))
+                    .flex()
+                    .child(self.relation_menu_button(&task.id, cx)),
+            )
+        });
         if let Some(picker) = self
             .tasks
             .relation_picker
@@ -542,10 +521,7 @@ impl CastleApp {
             section = match layout {
                 RelationLayout::Inline => section.child(picker),
                 RelationLayout::Inspector => {
-                    let popup = picker
-                        .w(px(328.))
-                        .bg(rgb(RAISED))
-                        .shadow_lg()
+                    let popup = afloat(picker.w(px(328.)))
                         .occlude()
                         .on_mouse_down_out(
                             cx.listener(|this, _, _, cx| this.close_relation_picker(cx)),
@@ -553,7 +529,7 @@ impl CastleApp {
                     section.relative().child(
                         div()
                             .absolute()
-                            .top(row_height)
+                            .bottom_0()
                             .right_0()
                             .child(gpui::deferred(
                                 gpui::anchored()
@@ -573,27 +549,29 @@ impl CastleApp {
         task: &Task,
         kind: TaskRelationKind,
         other: &Task,
-        height: gpui::Pixels,
         editable: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let open = other.id.clone();
         let (task_id, other_id) = (task.id.clone(), other.id.clone());
-        let done = other.status == TaskStatus::Done;
-        div()
-            .id(SharedString::from(format!(
-                "task-relation-{}-{:?}-{}",
-                task.id, kind, other.id
-            )))
-            .min_h(height)
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(icon(
-                status_icon(other.status),
-                10,
-                status_color(other.status),
-            ))
+        let row = format!("task-relation-{}-{:?}-{}", task.id, kind, other.id);
+        let remove = Button::new(SharedString::from(format!(
+            "remove-relation-{}-{:?}-{}",
+            task.id, kind, other.id
+        )))
+        .ghost()
+        .xsmall()
+        .child(icon("small-cross", 14, MUTED))
+        .accessibility_label(format!(
+            "Remove {} from {}",
+            other.title,
+            relation_heading(kind)
+        ))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.remove_task_relation(task_id.clone(), kind, other_id.clone(), cx)
+        }));
+        self.detail_row(row.clone())
+            .child(task_mark(other, false))
             .child(
                 div()
                     .id(SharedString::from(format!(
@@ -603,37 +581,15 @@ impl CastleApp {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_sm()
                     .cursor_pointer()
-                    .text_color(rgb(if done { MUTED } else { TEXT }))
-                    .when(done, |title| title.line_through())
-                    .hover(|style| style.text_color(rgb(ACCENT_HOVER)))
+                    .text_color(rgb(if other.status.is_closed() { MUTED } else { TEXT }))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.close_relation_picker(cx);
                         this.select_task(&open, window, cx);
                     }))
                     .child(other.title.clone()),
             )
-            .when(other.waiting, |row| row.child(icon("time", 12, WAITING)))
-            .when(editable, |row| {
-                row.child(
-                    Button::new(SharedString::from(format!(
-                        "remove-relation-{}-{:?}-{}",
-                        task.id, kind, other.id
-                    )))
-                    .ghost()
-                    .xsmall()
-                    .child(icon("small-cross", 14, MUTED))
-                    .accessibility_label(format!(
-                        "Remove {} from {}",
-                        other.title,
-                        relation_heading(kind)
-                    ))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.remove_task_relation(task_id.clone(), kind, other_id.clone(), cx)
-                    })),
-                )
-            })
+            .when(editable, |line| line.child(self.revealed(row).child(remove)))
             .into_any_element()
     }
 
@@ -715,11 +671,7 @@ impl CastleApp {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.add_task_relation(task_id.clone(), kind, target.clone(), cx)
                     }))
-                    .child(icon(
-                        status_icon(candidate.status),
-                        10,
-                        status_color(candidate.status),
-                    ))
+                    .child(task_mark(candidate, false))
                     .child(
                         div()
                             .flex_1()
@@ -738,7 +690,7 @@ impl CastleApp {
                             div()
                                 .flex_none()
                                 .text_xs()
-                                .text_color(rgb(status_color(candidate.status)))
+                                .text_color(rgb(MUTED))
                                 .child(readable_status(candidate.status)),
                         )
                     }),
@@ -749,21 +701,20 @@ impl CastleApp {
             .flex_col()
             .gap_2()
             .p_2()
-            .border_1()
-            .border_color(rgb(LINE))
-            .rounded(px(6.))
+            .bg(rgb(RAISED))
+            .rounded(px(8.))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(icon(relation_icon(kind), 14, MUTED))
+                    .pl_1()
                     .child(
                         div()
                             .flex_1()
                             .text_xs()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(TEXT_SECONDARY))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(QUIET))
                             .child(relation_menu_label(kind).trim_end_matches('…').to_owned()),
                     )
                     .child(

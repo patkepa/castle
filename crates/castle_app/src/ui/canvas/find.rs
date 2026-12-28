@@ -1,7 +1,7 @@
 use super::{CastleApp, TextInput, TextInputKind, elements::resolve};
 use crate::{
     theme::*,
-    ui::{actions::*, icons::icon},
+    ui::{actions::*, icons::icon, panel::afloat},
 };
 use castle_runtime::{AppSnapshot, CanvasNode};
 use gpui::{App, Context, Div, Entity, Focusable, Window, div, prelude::*, px, rgb};
@@ -112,20 +112,17 @@ impl CastleApp {
         } else {
             format!("{} of {}", find.index + 1, find.matches.len())
         };
-        div()
+        afloat(div())
             .absolute()
-            .top_2()
-            .right_2()
-            .w(px(350.))
+            .top(px(8.))
+            .right(px(8.))
+            .w(px(360.))
             .max_w(gpui::relative(0.95))
+            .h(px(40.))
+            .pr(px(6.))
             .flex()
             .items_center()
-            .gap_1()
-            .px_1()
             .occlude()
-            .bg(rgb(NAV))
-            .border_1()
-            .border_color(rgb(LINE))
             .on_action(cx.listener(|this, _: &SearchPrevious, _, cx| this.step_canvas_find(-1, cx)))
             .on_action(cx.listener(|this, _: &SearchNext, _, cx| this.step_canvas_find(1, cx)))
             .on_action(cx.listener(|this, _: &FindPrevious, _, cx| this.step_canvas_find(-1, cx)))
@@ -142,7 +139,10 @@ impl CastleApp {
             .child(div().min_w_0().flex_1().child(find.input.clone()))
             .child(
                 div()
-                    .text_size(px(11.))
+                    .flex_none()
+                    .px(px(8.))
+                    .figures()
+                    .text_size(px(12.5))
                     .text_color(rgb(MUTED))
                     .child(summary),
             )
@@ -158,7 +158,7 @@ impl CastleApp {
                         .small()
                         .accessibility_label(label)
                         .tooltip(label)
-                        .child(icon(name, 14, MUTED))
+                        .child(icon(name, 14, QUIET))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if step == 0 {
                                 this.cancel_canvas_action(window, cx);

@@ -10,6 +10,8 @@ use super::{
 };
 use crate::route::Route;
 
+mod home;
+pub(super) use home::HomeState;
 #[cfg(test)]
 mod layout_tests;
 mod motion;
@@ -35,6 +37,11 @@ impl CastleApp {
         let Some(library) = self.library_state.snapshot() else {
             return Vec::new();
         };
+        if self.shows_home() {
+            let notes = library.recent_notes(self.home.stones());
+            let route = |note: &CatalogNote| Route::Note(note.id.clone());
+            return notes.into_iter().map(route).collect();
+        }
         let query = self.search_input.read(cx).text().trim().to_lowercase();
         let Route::Library { section, directory } = &self.route else {
             return Vec::new();
@@ -77,45 +84,36 @@ impl CastleApp {
     fn move_library_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
         let count = self.selectable_library_routes(cx).len();
         if count == 0 {
-            self.library_selection = 0;
+            self.library_selection = None;
             return;
         }
-        let index = self
-            .library_selection
-            .min(count - 1)
-            .saturating_add_signed(delta)
-            .min(count - 1);
+        // The first arrow key only picks the first entry.
+        let index = self.library_selection.map_or(0, |index| {
+            let last = count - 1;
+            index.min(last).saturating_add_signed(delta).min(last)
+        });
         self.select_library_item(index, cx);
     }
 
     pub(super) fn select_library_item(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.library_selection = index;
-        let columns = if self.view_mode() == ViewMode::Grid {
-            3
-        } else {
-            1
-        };
+        self.library_selection = Some(index);
         self.library_scroll
-            .scroll_to_item(self.library_selection / columns, ScrollStrategy::Center);
+            .scroll_to_item(index / self.library_columns(), ScrollStrategy::Center);
         cx.notify();
     }
 
     pub(super) fn library_up(&mut self, _: &LibraryUp, _: &mut Window, cx: &mut Context<Self>) {
-        let step = if self.view_mode() == ViewMode::Grid {
-            -3
-        } else {
-            -1
-        };
-        self.move_library_selection(step, cx);
+        if self.shows_home() {
+            return self.step_on_wall(-1, cx);
+        }
+        self.move_library_selection(-(self.library_columns() as isize), cx);
     }
 
     pub(super) fn library_down(&mut self, _: &LibraryDown, _: &mut Window, cx: &mut Context<Self>) {
-        let step = if self.view_mode() == ViewMode::Grid {
-            3
-        } else {
-            1
-        };
-        self.move_library_selection(step, cx);
+        if self.shows_home() {
+            return self.step_on_wall(1, cx);
+        }
+        self.move_library_selection(self.library_columns() as isize, cx);
     }
 
     pub(super) fn library_left(&mut self, _: &LibraryLeft, _: &mut Window, cx: &mut Context<Self>) {
@@ -148,9 +146,12 @@ impl CastleApp {
 
     pub(super) fn selected_library_route(&self, cx: &gpui::App) -> Option<Route> {
         let routes = self.selectable_library_routes(cx);
-        routes
-            .get(self.library_selection.min(routes.len().saturating_sub(1)))
-            .cloned()
+        // Return opens the first entry of a folder before any is picked. On
+        // the home screen you are at the castle until then.
+        let index = self
+            .library_selection
+            .or_else(|| (!self.shows_home()).then_some(0))?;
+        routes.get(index.min(routes.len().saturating_sub(1))).cloned()
     }
 }
 

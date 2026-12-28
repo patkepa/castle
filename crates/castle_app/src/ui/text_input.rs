@@ -11,7 +11,7 @@ use gpui::{
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::form_factor::FormFactor;
-use crate::theme::{ACCENT, LINE, MUTED, PANEL, TEXT};
+use crate::theme::{ACCENT, FIELD, MUTED, PANEL, TEXT, UI_SIZE};
 
 const EDITOR_LINE_HEIGHT: f32 = 22.0;
 const HISTORY_LIMIT: usize = 128;
@@ -913,6 +913,11 @@ impl gpui::Render for TextInput {
             | TextInputKind::TaskSearch
             | TextInputKind::SheetCell
             | TextInputKind::FormField(_) => {
+                // These lie on a stone that already shows where the field is.
+                let on_stone = matches!(
+                    self.kind,
+                    TextInputKind::Search | TextInputKind::TaskSearch
+                );
                 base.flex()
                     .items_center()
                     .h(px(if self.kind == TextInputKind::Palette {
@@ -941,7 +946,8 @@ impl gpui::Render for TextInput {
                         |element| {
                             element.w(px(match self.kind {
                                 TextInputKind::Find => 260.0,
-                                _ => 220.0,
+                                TextInputKind::Search | TextInputKind::TaskSearch => 168.0,
+                                _ => 221.0,
                             }))
                         },
                     )
@@ -958,10 +964,18 @@ impl gpui::Render for TextInput {
                                 ),
                                 |field| field.rounded(px(6.)),
                             )
-                            .border_1()
-                            .border_color(rgb(if focused { ACCENT } else { LINE }))
-                            .bg(rgb(PANEL))
-                            .text_xs()
+                            .when(!on_stone, |field| {
+                                field
+                                    .rounded(px(5.))
+                                    .border_1()
+                                    .border_color(if focused {
+                                        rgb(ACCENT)
+                                    } else {
+                                        rgb(FIELD)
+                                    })
+                                    .bg(rgb(FIELD))
+                            })
+                            .text_size(px(UI_SIZE))
                     })
                     .when(self.plain, |element| element.h_auto().w_full())
                     .text_color(rgb(if self.content.is_empty() { MUTED } else { TEXT }))
@@ -985,8 +999,9 @@ impl gpui::Render for TextInput {
                 let line_count = self.line_starts.len();
                 let input = cx.entity();
                 base.size_full()
+                    .rounded(px(5.))
                     .border_1()
-                    .border_color(rgb(if focused { ACCENT } else { LINE }))
+                    .border_color(rgb(if focused { ACCENT } else { PANEL }))
                     .bg(rgb(PANEL))
                     .font_family(crate::theme::CODE_FONT)
                     .text_sm()

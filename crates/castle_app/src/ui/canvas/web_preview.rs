@@ -9,18 +9,16 @@ use gpui::{Context, Div, ObjectFit, RenderImage, StyledImage, Task, div, img, pr
 use super::{CastleApp, cards::canvas_web_url};
 use crate::{route::Route, theme::*};
 
-pub(super) const HEADER_HEIGHT: i64 = 18;
+pub(super) const HEADER_HEIGHT: i64 = 22;
 
 // The web document lives in board coordinates. Only resizing the card
 // changes this viewport, independent of screen rounding, clipping or zoom.
 pub(super) fn page_size(rect: super::geometry::Rect) -> gpui::Size<gpui::Pixels> {
+    let edges = 2 * super::frame::CARD_BORDER as i64;
+    let inside = |length: i64| gpui::px(length.clamp(1, 16384) as f32);
     gpui::size(
-        gpui::px(rect.width.saturating_sub(2).clamp(1, 16384) as f32),
-        gpui::px(
-            rect.height
-                .saturating_sub(HEADER_HEIGHT + 2)
-                .clamp(1, 16384) as f32,
-        ),
+        inside(rect.width.saturating_sub(edges)),
+        inside(rect.height.saturating_sub(HEADER_HEIGHT + edges)),
     )
 }
 
@@ -385,7 +383,7 @@ mod tests {
             height: 560,
         };
         let size = page_size(rect);
-        assert_eq!(size, gpui::size(gpui::px(838.), gpui::px(540.)));
+        assert_eq!(size, gpui::size(gpui::px(834.), gpui::px(532.)));
         rect.x = -1500;
         rect.y = 730;
         assert_eq!(page_size(rect), size);

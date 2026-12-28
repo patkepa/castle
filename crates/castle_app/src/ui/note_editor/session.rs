@@ -15,7 +15,7 @@ use gpui::{
 };
 
 use super::{
-    Host, NoteEditor, NoteEvent, PAGE_WIDTH,
+    Host, NoteEditor, NoteEvent, Opening, PAGE_WIDTH,
     bar::Choice,
     saving::{Phase, SaveError, Saving, Seen, Ticket},
 };
@@ -302,7 +302,6 @@ impl CastleApp {
                 .size_full()
                 .flex()
                 .justify_center()
-                .bg(rgb(CANVAS))
                 .child(
                     div()
                         .w_full()
@@ -379,11 +378,7 @@ impl CastleApp {
                         } = &peer.view
                             && *id == editor.host.note_id
                         {
-                            Some((
-                                *at,
-                                peer.label.clone(),
-                                crate::ui::cloud::live::peer_color(peer),
-                            ))
+                            Some((*at, peer.label.clone()))
                         } else {
                             None
                         }
@@ -609,7 +604,16 @@ impl CastleApp {
         let editor = cx.new(|cx| {
             let mut editor = NoteEditor::new(&source.markdown, host, cx);
             editor.show_ink(ink, cx);
-            editor.focus_new_body = created;
+            if !self.on_phone() {
+                editor.pen.borrow(self.brick.clone());
+            }
+            editor.opening = if created {
+                Opening::Write
+            } else if self.policy().requests_virtual_keyboard {
+                Opening::Read
+            } else {
+                Opening::Continue
+            };
             // Rendering consumes pending_heading before the async read
             // finishes. The committed destination still has the anchor.
             let destination = self.history().current();

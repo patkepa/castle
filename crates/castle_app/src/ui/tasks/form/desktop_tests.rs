@@ -22,6 +22,20 @@ fn exercise_with_events(
         &std::sync::mpsc::Receiver<RuntimeEvent>,
     ),
 ) -> std::sync::Arc<AppSnapshot> {
+    exercise_list(cx, 0, exercise)
+}
+
+// Adds `more` plain tasks, `task_0` onwards, below the two every test starts with.
+fn exercise_list(
+    cx: &mut gpui::TestAppContext,
+    more: usize,
+    exercise: impl FnOnce(
+        Entity<CastleApp>,
+        &mut gpui::VisualTestContext,
+        &LibrarySession,
+        &std::sync::mpsc::Receiver<RuntimeEvent>,
+    ),
+) -> std::sync::Arc<AppSnapshot> {
     let temp = tempfile::tempdir().unwrap();
     let library = temp.path().join("library");
     let cache = temp.path().join("cache");
@@ -36,6 +50,16 @@ fn exercise_with_events(
     fs::write(library.join("tasks/next.md"),
           "---\ntype: task\nschema_version: 1\nid: task_next\ntitle: Next task\nstatus: todo\nsort_order: 20\n---\n\n# Next task\n",
         ).unwrap();
+    for i in 0..more {
+        fs::write(
+            library.join(format!("tasks/{i}.md")),
+            format!(
+                "---\ntype: task\nschema_version: 1\nid: task_{i}\ntitle: Task {i}\nstatus: todo\nsort_order: {}\n---\n\n# Task {i}\n",
+                30 + i
+            ),
+        )
+        .unwrap();
+    }
     let project = crate::ui::import_test_project(&library);
     let open = || {
         let (session, events) =
@@ -359,7 +383,7 @@ fn a_completed_task_checks_in_place_before_its_row_collapses(cx: &mut gpui::Test
         let row = "task-list-task_explore_castle";
         advance_frame(cx, 160);
         let full = cx.debug_bounds(row).unwrap().size.height;
-        assert_eq!(full, px(56.));
+        assert_eq!(full, px(53.));
         advance_frame(cx, 140);
         let partial = cx.debug_bounds(row).unwrap().size.height;
         assert!(partial > px(0.) && partial < full);
@@ -536,6 +560,44 @@ fn narrow_list_waits_for_selection_and_inline_edit_only_changes_its_field(
     assert_eq!(task.subtasks.len(), 2);
 }
 
+#[gpui::test]
+#[ignore = "opens up to 1,000 tasks to measure GPUI redraws"]
+fn task_list_draw_times(cx: &mut gpui::TestAppContext) {
+    for tasks in [50, 500, 1_000] {
+        exercise_list(cx, tasks - 2, |_, cx, _, _| {
+            cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+            for state in ["at rest", "moving"] {
+                let mut times = Vec::new();
+                for i in 0..130 {
+                    if state == "moving" {
+                        // A new row now and then keeps the white on its way.
+                        if i % 6 == 0 {
+                            cx.simulate_keystrokes("down");
+                        }
+                        cx.executor().advance_clock(Duration::from_millis(16));
+                    }
+                    let elapsed = cx.update(|window, cx| {
+                        let start = std::time::Instant::now();
+                        window.refresh();
+                        window.draw(cx).clear(cx);
+                        start.elapsed()
+                    });
+                    if i >= 10 {
+                        times.push(elapsed);
+                    }
+                }
+                times.sort_unstable();
+                eprintln!(
+                    "{tasks} tasks {state}: median {:?}, 95th percentile {:?}, slowest {:?}",
+                    times[60], times[114], times[119]
+                );
+            }
+        });
+    }
+}
+
+mod brick;
+mod pictures;
 mod browsing;
 mod drag;
 

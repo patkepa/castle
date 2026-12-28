@@ -3,17 +3,20 @@ mod colors;
 use super::{Kind, Mark, Nib, Position};
 use crate::{
     theme::*,
-    ui::{CastleApp, controls::toolbar_button},
+    ui::{
+        CastleApp,
+        brick::CORNER,
+        controls::toolbar_button,
+        icons::{glyph, icon},
+        panel::afloat,
+    },
 };
 use colors::Color;
 use gpui::{
     App, Context, Div, HitboxBehavior, Pixels, SharedString, Size, TouchDragEvent, TouchPhase,
-    Window, canvas, div, prelude::*, px, rgb, svg,
+    Window, canvas, div, prelude::*, px, rgb,
 };
-use gpui_kit::{
-    assets::IconName,
-    component::{Selectable, button::Button},
-};
+use gpui_kit::component::{Selectable, button::Button};
 use std::rc::Rc;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -22,37 +25,23 @@ pub(in crate::ui) enum Tool {
     Erase,
 }
 
-const DRAW_ICON: IconName = IconName::PencilLine;
-
 const TOOLS: &[ToolSpec] = &[
-    (
-        Tool::Draw(Kind::Pen),
-        "pen",
-        "Pen (P)",
-        IconName::Pencil,
-        "p",
-    ),
+    (Tool::Draw(Kind::Pen), "pen", "Pen (P)", "pen", "p"),
     (
         Tool::Draw(Kind::Highlighter),
         "highlighter",
         "Highlighter (H)",
-        IconName::Highlighter,
+        "highlighter",
         "h",
     ),
     (
         Tool::Draw(Kind::Arrow),
         "arrow",
         "Draw arrow (A)",
-        IconName::MoveUpRight,
+        "arrow",
         "a",
     ),
-    (
-        Tool::Erase,
-        "eraser",
-        "Eraser options (E)",
-        IconName::Eraser,
-        "e",
-    ),
+    (Tool::Erase, "eraser", "Eraser options (E)", "eraser", "e"),
 ];
 
 const PEN_WIDTHS: [u8; 5] = [1, 2, 4, 8, 16];
@@ -120,7 +109,7 @@ impl Default for Tools {
             partial_eraser: false,
             eraser_size: 2,
             pen: Style {
-                color: 0xff746b.into(),
+                color: TEXT.into(),
                 weight: 2,
                 widths: PEN_WIDTHS,
             },
@@ -282,7 +271,7 @@ fn button(
         .p_0()
         .selected(selected)
         .toggled(selected)
-        .when(selected, |b| b.bg(rgb(0x182b40)))
+        .when(selected, |b| b.bg(rgb(BUTTON)))
 }
 
 /// Keep touches on the toolbar out of GPUI's pan recognizer. A finger can
@@ -320,36 +309,32 @@ pub(in crate::ui) fn activate(
 }
 
 fn panel() -> Div {
-    div()
+    afloat(div())
         .occlude()
-        .flex()
         .flex_none()
+        .flex()
         .flex_col()
-        .p(px(3.))
-        .bg(rgb(RAISED))
-        .border_1()
-        .border_color(rgb(LINE))
-        .rounded(px(6.))
-        .shadow_md()
+        .p(px(4.))
 }
 
-fn swatch(color: u32) -> Div {
+/// A small block of a color. The dark ones need an edge to be seen.
+pub(in crate::ui) fn swatch(color: u32) -> Div {
+    let dark = color.to_be_bytes()[1..].iter().all(|part| *part < 0x40);
     div()
-        .size(px(18.))
-        .rounded_full()
+        .size(px(16.))
+        .rounded(CORNER)
         .bg(rgb(color))
-        .border_1()
-        .border_color(gpui::rgba(0xffffff55))
+        .when(dark, |block| block.border_1().border_color(rgb(MUTED)))
 }
 
 type Act = Rc<dyn Fn(Action, &mut Window, &mut App)>;
 
-type ToolSpec = (Tool, &'static str, &'static str, IconName, &'static str);
+type ToolSpec = (Tool, &'static str, &'static str, &'static str, &'static str);
 
 fn tool_button(
     tools: &Tools,
     name: &str,
-    &(item, id, label, ref icon, _): &ToolSpec,
+    &(item, id, label, shape, _): &ToolSpec,
     size: Pixels,
 ) -> Button {
     let selected = tools.tool == Some(item);
@@ -358,16 +343,11 @@ fn tool_button(
     } else {
         label
     };
-    let color = if selected {
-        ACCENT_HOVER
-    } else {
-        TEXT_SECONDARY
-    };
     button(format!("{name}-{id}"), label, size, selected)
         .when(item == Tool::Erase, |button| {
             button.aria_expanded(tools.panel == Some(Panel::Eraser))
         })
-        .child(svg().path(icon.path()).size(px(19.)).text_color(rgb(color)))
+        .child(glyph(shape, 15., if selected { TEXT } else { QUIET }))
 }
 
 fn size_preview(weight: usize, width: u8, selected: bool, eraser: bool) -> Div {
@@ -402,12 +382,9 @@ fn size_preview(weight: usize, width: u8, selected: bool, eraser: bool) -> Div {
 pub(super) fn draw_button(id: &'static str, on: bool, size: Pixels, hold: bool) -> Button {
     let label = if on { "Stop drawing" } else { "Draw" };
     let glyph = if on {
-        crate::ui::icons::icon("cross", 16, TEXT_SECONDARY)
+        icon("cross", 16, QUIET)
     } else {
-        svg()
-            .path(DRAW_ICON.path())
-            .size(px(19.))
-            .text_color(rgb(TEXT_SECONDARY))
+        glyph("draw", 16., QUIET)
     };
     let gesture = if hold {
         "Hold and drag"
@@ -450,6 +427,68 @@ impl<'a> Toolbar<'a> {
         activate(button, move |window, cx| act(action, window, cx))
     }
 
+    fn tool(&self, spec: &ToolSpec, size: Pixels) -> Button {
+        self.bind(
+            tool_button(self.tools, self.name, spec, size),
+            if spec.0 == Tool::Erase && self.tools.panel != Some(Panel::Eraser) {
+                Action::Eraser
+            } else {
+                Action::Tool(spec.0)
+            },
+        )
+    }
+
+    fn style_buttons(&self, size: Pixels) -> [Button; 2] {
+        let tools = self.tools;
+        let style = tools.style();
+        let eraser = tools.tool == Some(Tool::Erase);
+        let (weight, width, label) = if eraser {
+            (
+                tools.eraser_size,
+                ERASER_WIDTHS[tools.eraser_size],
+                "Partial eraser size",
+            )
+        } else {
+            (style.weight, style.width(), "Stroke size")
+        };
+        let colors = tools.colors_open();
+        let sizes = tools.panel == Some(Panel::Size)
+            || (tools.panel == Some(Panel::Eraser) && tools.partial_eraser);
+        [
+            self.bind(
+                button(format!("{}-ink", self.name), "Ink color", size, colors)
+                    .aria_expanded(colors)
+                    .child(swatch(style.color.rgb())),
+                Action::Palette,
+            ),
+            self.bind(
+                button(
+                    format!("{}-size", self.name),
+                    format!("{label} · {width} px"),
+                    size,
+                    sizes,
+                )
+                .aria_expanded(sizes)
+                .child(size_preview(weight, width, sizes, eraser)),
+                Action::Size,
+            ),
+        ]
+    }
+
+    pub(in crate::ui) fn stones(&self, app: &CastleApp) -> Div {
+        let size = app.metrics().course;
+        let tools = TOOLS.iter().map(|spec| self.tool(spec, size));
+        div()
+            .flex()
+            .flex_none()
+            .gap(px(crate::ui::brick::GAP))
+            .children(
+                tools
+                    .chain(self.style_buttons(size))
+                    .map(|button| app.on_stone(button)),
+            )
+    }
+
     /// Notes and Calendar add a toggle to the same set of drawing tools.
     pub(in crate::ui) fn rail(
         &self,
@@ -477,31 +516,10 @@ impl<'a> Toolbar<'a> {
             .flex()
             .flex_col()
             .children(TOOLS.chunks(columns).map(|row| {
-                div().flex().children(row.iter().map(|spec| {
-                    self.bind(
-                        tool_button(tools, self.name, spec, size),
-                        if spec.0 == Tool::Erase && tools.panel != Some(Panel::Eraser) {
-                            Action::Eraser
-                        } else {
-                            Action::Tool(spec.0)
-                        },
-                    )
-                }))
+                div()
+                    .flex()
+                    .children(row.iter().map(|spec| self.tool(spec, size)))
             }));
-        let style = tools.style();
-        let eraser = tools.tool == Some(Tool::Erase);
-        let (weight, width, label) = if eraser {
-            (
-                tools.eraser_size,
-                ERASER_WIDTHS[tools.eraser_size],
-                "Partial eraser size",
-            )
-        } else {
-            (style.weight, style.width(), "Stroke size")
-        };
-        let colors = tools.colors_open();
-        let sizes = tools.panel == Some(Panel::Size)
-            || (tools.panel == Some(Panel::Eraser) && tools.partial_eraser);
         // When the tools wrap, the two settings share one row or column too.
         let stack = if horizontal {
             columns < TOOLS.len()
@@ -511,27 +529,7 @@ impl<'a> Toolbar<'a> {
         let settings = div()
             .flex()
             .when(stack, |row| row.flex_col())
-            .child(
-                self.bind(
-                    button(format!("{}-ink", self.name), "Ink color", size, colors)
-                        .aria_expanded(colors)
-                        .child(swatch(style.color.rgb())),
-                    Action::Palette,
-                ),
-            )
-            .child(
-                self.bind(
-                    button(
-                        format!("{}-size", self.name),
-                        format!("{label} · {width} px"),
-                        size,
-                        sizes,
-                    )
-                    .aria_expanded(sizes)
-                    .child(size_preview(weight, width, sizes, eraser)),
-                    Action::Size,
-                ),
-            );
+            .children(self.style_buttons(size));
         rail.child(buttons)
             .child(divider())
             .child(settings)
@@ -616,9 +614,9 @@ fn draw_button_and_tools_have_artwork() {
     use std::sync::Arc;
 
     let renderer = SvgRenderer::new(Arc::new(IconAssets));
-    let tools = TOOLS.iter().map(|(.., icon, _)| *icon);
-    for icon in std::iter::once(DRAW_ICON).chain(tools) {
-        let path = icon.path();
+    let tools = TOOLS.iter().map(|(.., shape, _)| *shape);
+    for shape in std::iter::once("draw").chain(tools) {
+        let path = format!("shape/{shape}");
         let svg = IconAssets.load(&path).unwrap().unwrap();
         let image = renderer.render_single_frame(&svg, 1.).unwrap();
         let (pixels, _) = image.as_bytes(0).unwrap().as_chunks::<4>();

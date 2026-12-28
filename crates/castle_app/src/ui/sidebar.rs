@@ -5,19 +5,28 @@ mod motion;
 
 use castle_runtime::UpdateViewPreference;
 use gpui::{
-    AnyElement, Context, Div, FontWeight, Role, SharedString, Stateful, Window, div, prelude::*,
-    px, rgb, rgba,
+    AnyElement, Context, Corners, Div, FontWeight, Role, SharedString, Stateful, Window, div,
+    prelude::*, px, rgb, rgba,
 };
-use gpui_kit::component::{
-    Disableable,
-    button::{Button, ButtonVariants},
+use gpui_kit::{
+    base::{Checkbox, CheckboxIndicator},
+    component::{
+        Disableable,
+        button::{Button, ButtonVariants},
+    },
 };
 
 pub(super) use motion::SidebarMotion;
 
-use super::{CastleApp, actions, icons::motion as glyph, top_bar::TOP_BAR_HEIGHT};
+use super::{
+    CastleApp, actions,
+    brick::{self, Place},
+    icons::motion as glyph,
+    top_bar::TOP_BAR_HEIGHT,
+};
 use crate::{route::Route, theme::*};
 
+/// The sidebar and the gap to its left.
 pub(super) const SIDEBAR_WIDTH: f32 = 240.;
 /// Below this width the sidebar opens over the page instead of beside it.
 const BESIDE_MIN_WIDTH: f32 = 800.;
@@ -230,9 +239,9 @@ impl CastleApp {
             .debug_selector(|| "sidebar-toggle".into())
             .ghost()
             .flex_none()
-            .size(px(if self.on_tablet() { 44. } else { 30. }))
+            .size(px(if self.on_tablet() { 44. } else { 28. }))
             .p_0()
-            .rounded(px(6.))
+            .rounded(px(5.))
             .accessibility_label(label)
             .aria_expanded(visible)
             .tooltip(label)
@@ -255,7 +264,14 @@ impl CastleApp {
                 .flex_none()
                 .w(px(self.sidebar_width()))
                 .overflow_hidden()
-                .child(div().absolute().top_0().bottom_0().right_0().child(sidebar)),
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom(px(brick::GAP))
+                        .right_0()
+                        .child(sidebar),
+                ),
         )
     }
 
@@ -289,8 +305,8 @@ impl CastleApp {
                     div()
                         .absolute()
                         .top_0()
-                        .bottom_0()
-                        .left(px((SIDEBAR_WIDTH * (shown - 1.)).round()))
+                        .bottom(px(brick::GAP))
+                        .left(px((SIDEBAR_WIDTH * (shown - 1.)).round() + brick::GAP))
                         .occlude()
                         .child(sidebar),
                 ),
@@ -338,15 +354,17 @@ impl CastleApp {
                 )
                 .track_focus(&self.focus_regions.sidebar)
                 .on_action(cx.listener(|_, _: &actions::OpenSelected, _, cx| cx.stop_propagation()))
-                .w(px(SIDEBAR_WIDTH))
+                .relative()
+                .w(px(SIDEBAR_WIDTH - brick::GAP))
                 .h_full()
                 .flex_none()
                 .flex()
                 .flex_col()
                 .overflow_hidden()
-                .bg(rgb(NAV))
-                .border_r_1()
-                .border_color(rgb(LINE_SOFT))
+                .child(self.brick.stone(None).back().corners(Corners {
+                    bottom_left: brick::OUTER_CORNER,
+                    ..Corners::all(brick::CORNER)
+                }))
                 .children(actions.map(|actions| actions.flex_none()))
                 .child(
                     div()
@@ -373,8 +391,12 @@ impl CastleApp {
         selected: bool,
     ) -> Stateful<Div> {
         let label = label.into();
+        let id = id.into();
+        let place = Place::Row(id.clone());
+        let on_white = selected && self.brick.is_on(&place);
         div()
             .id(id)
+            .relative()
             .role(Role::Button)
             .aria_label(label.clone())
             .tab_index(0)
@@ -386,18 +408,69 @@ impl CastleApp {
             .items_center()
             .gap_2()
             .min_h(self.metrics().sidebar_row)
-            .px_2()
-            .rounded_md()
+            .px(px(10.))
+            .rounded(px(7.))
             .cursor_pointer()
-            .text_size(px(13.))
-            .text_color(rgb(if selected { TEXT } else { MUTED }))
-            .when(selected, |row| row.bg(rgb(ACTIVE)))
+            .text_size(px(UI_SIZE))
+            .text_color(rgb(match (on_white, selected) {
+                (true, _) => brick::INK,
+                (_, true) => TEXT,
+                _ => QUIET,
+            }))
+            .when(selected, |row| row.child(self.brick.row(place)))
             .when(!selected, |row| {
-                row.hover(|style| style.bg(rgb(HOVER)).text_color(rgb(TEXT)))
+                row.hover(|style| style.bg(rgb(ROW_POINTED)).text_color(rgb(TEXT)))
             })
-            .focus(|style| style.bg(rgb(LINE)).text_color(rgb(TEXT)))
+            .when(!on_white, |row| {
+                row.focus_visible(|style| style.bg(rgb(LINE)).text_color(rgb(TEXT)))
+            })
             .children(glyph)
             .child(div().min_w_0().flex_1().truncate().child(label))
+    }
+
+    /// Shows or hides something on the page. The brick in front of its name is
+    /// whole while it is shown.
+    pub(super) fn sidebar_filter(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        label: impl Into<SharedString>,
+        count: Option<usize>,
+        shown: bool,
+    ) -> Checkbox {
+        let label = label.into();
+        let brick = CheckboxIndicator::new()
+            .checked(shown)
+            .flex_none()
+            .size(px(11.))
+            .rounded(px(2.5))
+            .border(px(1.5))
+            .border_color(rgb(if shown { QUIET } else { FAINT }))
+            .when(shown, |brick| brick.bg(rgb(QUIET)));
+        Checkbox::new(id)
+            .accessibility_label(label.clone())
+            .checked(shown)
+            .flex()
+            .items_center()
+            .gap(px(11.))
+            .min_h(self.metrics().sidebar_row)
+            .px(px(10.))
+            .rounded(px(7.))
+            .cursor_pointer()
+            .text_size(px(UI_SIZE))
+            .text_color(rgb(if shown { QUIET } else { STILL }))
+            .hover(|row| row.bg(rgb(ROW_POINTED)).text_color(rgb(TEXT)))
+            .focus_visible(|row| row.bg(rgb(LINE)).text_color(rgb(TEXT)))
+            .child(brick)
+            .child(div().min_w_0().flex_1().truncate().child(label))
+            .when_some(count, |row, count| {
+                row.child(
+                    div()
+                        .figures()
+                        .flex_none()
+                        .text_color(rgb(if shown { MUTED } else { FAINT }))
+                        .child(count.to_string()),
+                )
+            })
     }
 
     /// Makes a row the fallback for F6 when the sidebar has no selection.
@@ -418,21 +491,21 @@ pub(super) fn sidebar_label(label: impl Into<SharedString>) -> Div {
     div()
         .min_h(px(28.))
         .mt_3()
-        .px_2()
+        .px(px(10.))
         .flex()
         .items_center()
         .justify_between()
-        .text_size(px(11.))
+        .text_size(px(12.5))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(rgb(0x858d99))
+        .text_color(rgb(MUTED))
         .child(label.into())
 }
 
 pub(super) fn sidebar_message(message: impl Into<SharedString>) -> Div {
     div()
-        .px_2()
+        .px(px(10.))
         .py_1()
-        .text_xs()
+        .text_size(px(13.))
         .text_color(rgb(MUTED))
         .child(message.into())
 }

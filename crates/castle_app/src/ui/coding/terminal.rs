@@ -12,14 +12,11 @@ use std::{
 
 use alacritty_terminal::tty::Shell;
 use gpui::{
-    AnimationExt, App, Bounds, Context, CursorStyle, Div, DragMoveEvent, Empty, Entity,
+    AnimationExt, App, Bounds, Context, Corners, CursorStyle, Div, DragMoveEvent, Empty, Entity,
     FocusHandle, KeyBinding, MouseButton, NoAction, Pixels, PromptLevel, SpringAnimation, Window,
-    div, prelude::*, px, rgb, svg,
+    div, prelude::*, px, rgb,
 };
-use gpui_kit::{
-    assets::IconName,
-    component::{Selectable, button::Button},
-};
+use gpui_kit::component::{Selectable, button::Button};
 
 use super::{
     CastleApp, Coding, Workspace,
@@ -28,7 +25,9 @@ use super::{
 };
 use crate::theme::*;
 use crate::ui::{
-    controls::{button, icon_button, toolbar_button},
+    brick,
+    controls::{button, icon_button, toolbar_button, words},
+    icons::glyph,
     motion,
     text_input::{Copy, Paste},
 };
@@ -140,14 +139,15 @@ impl CastleApp {
             .p_0()
             .toggled(open)
             .selected(open)
-            .when(open, |button| button.bg(rgb(ACTIVE)))
+            .rounded(px(7.))
+            .when(open, |button| button.bg(rgb(RAISED)))
+            .child(glyph("terminal", 14., if open { TEXT } else { MUTED }))
             .child(
-                svg()
-                    .path(IconName::SquareTerminal.path())
-                    .size(px(16.))
-                    .text_color(rgb(if open { ACCENT_HOVER } else { MUTED })),
+                div()
+                    .text_size(px(UI_SIZE))
+                    .text_color(rgb(if open { TEXT } else { QUIET }))
+                    .child("Terminal"),
             )
-            .child(div().text_size(px(13.)).child("Terminal"))
             .on_click(cx.listener(|app, _, window, cx| {
                 app.close_sidebar_overlay(cx);
                 app.toggle_code_terminal(&ToggleTerminal, window, cx)
@@ -336,7 +336,6 @@ impl CastleApp {
                 .right_0()
                 .h(height)
                 .gap_0()
-                .bg(rgb(PANEL))
                 .debug_selector(|| "code-terminal-panel".into())
                 .on_drag_move(
                     cx.listener(|app, event: &DragMoveEvent<ResizeTerminal>, _, cx| {
@@ -346,17 +345,30 @@ impl CastleApp {
                     }),
                 )
                 .child(
+                    div().absolute().inset_0().top(px(brick::GAP)).child(
+                        self.brick.stone(None).back().corners(Corners {
+                            bottom_right: brick::OUTER_CORNER,
+                            ..Corners::all(brick::CORNER)
+                        }),
+                    ),
+                )
+                .child(
                     div()
                         .id("code-terminal-resize")
                         .debug_selector(|| "code-terminal-resize".into())
                         .flex_none()
-                        .h(px(6.))
+                        .h(px(8.))
                         .w_full()
-                        .border_t_1()
-                        .border_color(rgb(LINE))
                         .cursor(CursorStyle::ResizeUpDown)
                         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                        .hover(|bar| bar.border_color(rgb(ACCENT)).bg(rgb(ACTIVE)))
+                        .group("code-terminal-resize")
+                        .child(
+                            // The gap above the terminal lights up where it can be dragged.
+                            div()
+                                .h(px(brick::GAP))
+                                .w_full()
+                                .group_hover("code-terminal-resize", |gap| gap.bg(rgb(STILL))),
+                        )
                         .on_drag(ResizeTerminal, |_, _, _, cx| cx.new(|_| Empty)),
                 )
                 .child(slot.view.clone())
@@ -373,7 +385,6 @@ impl CastleApp {
                     .relative()
                     .flex_none()
                     .overflow_hidden()
-                    .bg(rgb(PANEL))
                     .with_spring(
                         "code-terminal-slide",
                         SpringAnimation::new(motion::PANEL_SLIDE)
@@ -391,15 +402,11 @@ impl Render for Terminal {
         let full_path = path.display().to_string();
         let title = row()
             .flex_none()
-            .px_3()
+            .pl(px(16.))
+            .pr(px(10.))
+            .pt(px(2.))
             .pb_1()
-            .child(
-                svg()
-                    .path(IconName::SquareTerminal.path())
-                    .size(px(15.))
-                    .text_color(rgb(MUTED)),
-            )
-            .child(div().text_size(px(13.)).child("Terminal"))
+            .child(words("Terminal"))
             .child(
                 caption(name(path))
                     .id("terminal-folder")
@@ -430,8 +437,8 @@ impl Render for Terminal {
                 .flex_1()
                 .min_h_0()
                 .overflow_hidden()
-                .px_3()
-                .pb_2()
+                .px(px(16.))
+                .pb(px(10.))
                 .id("code-terminal-screen")
                 .debug_selector(|| "code-terminal-screen".into())
                 .track_focus(&self.focus)

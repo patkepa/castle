@@ -2,7 +2,8 @@
 //! and doubles as the window's title bar on macOS.
 
 use gpui::{
-    AnyElement, Context, Div, FontWeight, MouseButton, Window, deferred, div, prelude::*, px, rgb,
+    Context, Corners, Div, Entity, FontWeight, MouseButton, Pixels, Point, Stateful, Window,
+    deferred, div, prelude::*, px, rgb,
 };
 use gpui_kit::component::{
     Disableable, Selectable,
@@ -12,21 +13,26 @@ use gpui_kit::component::{
 use super::{
     CastleApp,
     actions::ToggleSearchPalette,
+    brick::{self, GAP, Place},
+    controls,
     icons::{icon, motion},
     route_history::{Destination, Navigation},
-    sidebar::SidebarApp,
+    sidebar::{SIDEBAR_WIDTH, SidebarApp},
 };
 use crate::{route::Route, theme::*};
 
+/// The stones in the bar and the gaps above and below them.
 pub(crate) const TOP_BAR_HEIGHT: f32 = 48.;
+/// From this width the section names have all the room they want.
+const WIDE: f32 = 1240.;
 /// Below this width app names give way to icons, as in iPad Split View.
 const NAMES_MIN_WIDTH: f32 = 720.;
 /// Below this width the buttons sit closer, as in the narrowest iPad window.
 const ROOMY_MIN_WIDTH: f32 = 360.;
 /// Keep the section buttons visible even with a long project name.
 const PROJECT_NAME_MIN_WIDTH: f32 = 920.;
-/// Room for the macOS window buttons.
-const WINDOW_BUTTONS_WIDTH: f32 = 82.;
+/// Room for the macOS window buttons, from the edge of the first stone.
+const WINDOW_BUTTONS_WIDTH: f32 = 72.;
 
 impl CastleApp {
     pub(super) fn project_name(&self) -> Option<&str> {
@@ -53,7 +59,7 @@ impl CastleApp {
 
     pub(super) fn render_top_bar(
         &self,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let width = f32::from(window.viewport_size().width);
@@ -66,115 +72,134 @@ impl CastleApp {
         let document = self.selected_document_tab();
         let tablet = self.on_tablet();
         let names = width >= NAMES_MIN_WIDTH + reserved;
-        let scroll_apps = if tablet {
-            width < 452. + if tabs { 130. } else { 0. }
-        } else {
-            (tabs && width < 526.) || width < top_bar_inset(window, tablet) + 341.
-        };
         let roomy = width >= if tablet { 520. } else { ROOMY_MIN_WIDTH };
         let active = self.library_state.snapshot().is_some();
-        div()
+        let named = width >= PROJECT_NAME_MIN_WIDTH + reserved;
+        let press = window.use_keyed_state("top-bar-press", cx, |_, _| None);
+        let bar = div()
             .id("top-bar")
             .h(px(TOP_BAR_HEIGHT))
             .w_full()
             .flex_none()
             .flex()
-            .items_center()
-            .gap_1()
-            .pr_3()
-            .bg(rgb(NAV))
-            .border_b_1()
-            .border_color(rgb(LINE_SOFT))
-            .child(
-                window_drag_area()
-                    .flex_none()
-                    .w(px(top_bar_inset(window, tablet))),
-            )
+            .gap(px(GAP))
+            .p(px(GAP))
+            .bg(rgb(brick::GROUND));
+        moves_window(bar, press)
+            .child(self.project_stone(named, window, cx))
             .when(active, |bar| {
-                let trigger = self.castle_button(width >= PROJECT_NAME_MIN_WIDTH + reserved);
-                bar.child(self.lift("project-target", self.settings_popover(trigger, window, cx)))
-                    .child(if self.sidebar_app().is_some() {
-                        self.lift("sidebar-target", self.sidebar_toggle(cx))
+                bar.child({
+                    let spacing = if !roomy {
+                        Spacing::Tight
+                    } else if width >= WIDE + reserved {
+                        Spacing::Wide
                     } else {
-                        self.sidebar_toggle(cx).into_any_element()
-                    })
-                    .when(roomy, |bar| bar.child(div().w_1().flex_none()))
-                    .child({
-                        let apps = self.app_tabs(names, roomy, document.is_none(), cx);
-                        // Let the app icons scroll in a narrow split view so
-                        // the drop target and search stay on screen.
-                        if scroll_apps {
-                            div()
-                                .id("scrollable-apps")
-                                .flex_none()
-                                .max_w(px((width
-                                    - top_bar_inset(window, tablet)
-                                    - if tablet {
-                                        if tabs { 292. } else { 180. }
-                                    } else if tabs {
-                                        226.
-                                    } else {
-                                        136.
-                                    })
-                                .max(40.)))
-                                .overflow_x_scroll()
-                                .child(apps)
-                                .into_any_element()
-                        } else {
-                            apps.when(tablet && self.can_navigate_from_shell(), |apps| {
-                                apps.on_scroll(cx.listener(Self::swipe_apps))
-                            })
-                            .into_any_element()
-                        }
-                    })
+                        Spacing::Close
+                    };
+                    let apps = self.app_tabs(names, spacing, document.is_none(), cx);
+                    // The section icons scroll in a narrow split view, so the
+                    // drop target and search stay on screen.
+                    div()
+                        .id("scrollable-apps")
+                        .h_full()
+                        .min_w(px(40.))
+                        .overflow_x_scroll()
+                        .child(apps)
+                        .when(tablet && self.can_navigate_from_shell(), |apps| {
+                            apps.on_scroll(cx.listener(Self::swipe_apps))
+                        })
+                })
             })
             .when(tabs, |bar| {
                 bar.child(self.render_document_tabs(window_drag_area(), document, cx))
             })
-            .when(!tabs, |bar| bar.child(window_drag_area().flex_1()))
+            .when(!active, |bar| {
+                bar.child(self.brick.slab().flex_1().child(window_drag_area()))
+            })
             .when(active, |bar| {
-                bar.when(width >= NAMES_MIN_WIDTH, |bar| {
-                    bar.child(self.presence_badge(cx))
-                })
-                .child(self.lift("search-target", self.search_button(cx)))
+                bar.child(self.search_stone(!tabs && names, cx)).when(
+                    width >= NAMES_MIN_WIDTH,
+                    |bar| {
+                        bar.child(
+                            div()
+                                .relative()
+                                .h_full()
+                                .flex_none()
+                                .child(self.brick.stone(None).corners(Corners {
+                                    top_right: brick::OUTER_CORNER,
+                                    ..Corners::all(brick::CORNER)
+                                }))
+                                .child(self.presence_badge(cx)),
+                        )
+                    },
+                )
             })
     }
 
-    /// The project icon opens settings, even when the name doesn't fit.
+    /// The first stone: the window buttons, the project and the sidebar's
+    /// toggle. It is as wide as the sidebar below it.
+    fn project_stone(&self, named: bool, window: &Window, cx: &mut Context<Self>) -> Div {
+        let inset = top_bar_inset(window, self.on_tablet());
+        let active = self.library_state.snapshot().is_some();
+        let drag = window_drag_area().flex_none().w(px(inset));
+        div()
+            .relative()
+            .h_full()
+            .flex()
+            .flex_none()
+            .items_center()
+            .when(named, |stone| stone.w(px(SIDEBAR_WIDTH - GAP)))
+            .child(self.brick.stone(None).corners(Corners {
+                top_left: brick::OUTER_CORNER,
+                ..Corners::all(brick::CORNER)
+            }))
+            .child(drag)
+            .when(active, |stone| {
+                let trigger = self.castle_button(named);
+                let settings =
+                    self.lift("project-target", self.settings_popover(trigger, window, cx));
+                let toggle = if self.sidebar_app().is_some() {
+                    self.lift("sidebar-target", self.sidebar_toggle(cx))
+                } else {
+                    self.sidebar_toggle(cx).into_any_element()
+                };
+                stone
+                    .child(div().flex().flex_1().min_w_0().child(settings))
+                    .child(toggle)
+                    .pr(px(6.))
+            })
+    }
+
+    /// The project opens settings, even when its name doesn't fit.
     fn castle_button(&self, show_name: bool) -> Button {
         let open = self.view_settings.open;
         let name = self.project_name().unwrap_or("Castle");
+        let touch = self.on_tablet();
         Button::new("castle-settings")
             .debug_selector(|| "castle-settings".into())
             .track_focus(self.view_settings.trigger())
             .ghost()
             .flex_none()
             .when(!show_name, |button| {
-                button
-                    .size(px(if self.on_tablet() { 44. } else { 26. }))
-                    .p_0()
+                button.size(px(if touch { 44. } else { 28. })).p_0()
             })
-            .rounded(px(6.))
+            .rounded(px(5.))
             .when(open, |button| button.bg(rgb(ACTIVE)))
             .accessibility_label("Castle settings")
             .aria_expanded(open)
             .tooltip(format!("{name} · Settings"))
             .child(self.project_icon().render(TEXT))
             .when(show_name, |button| {
-                button
-                    .h(px(if self.on_tablet() { 44. } else { 28. }))
-                    .px_2()
-                    .child(
-                        div()
-                            .debug_selector(|| "top-bar-project-name".into())
-                            .max_w(px(144.))
-                            .truncate()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(TEXT))
-                            .child(name.to_owned()),
-                    )
-                    .child(icon("chevron-down", 12, MUTED))
+                button.h(px(if touch { 44. } else { 28. })).px_2().child(
+                    div()
+                        .debug_selector(|| "top-bar-project-name".into())
+                        .max_w(px(if touch { 144. } else { 88. }))
+                        .truncate()
+                        .text_size(px(UI_SIZE))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(TEXT))
+                        .child(name.to_owned()),
+                )
             })
     }
 
@@ -191,7 +216,7 @@ impl CastleApp {
     fn app_tabs(
         &self,
         names: bool,
-        roomy: bool,
+        spacing: Spacing,
         highlight_app: bool,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -199,62 +224,73 @@ impl CastleApp {
         // Only one button in the whole bar owns the selection highlight.
         let current = self.current_app_index();
         let selected = current.filter(|_| highlight_app);
-        let buttons =
-            div()
-                .flex()
-                .gap_1()
-                .when(self.on_tablet() && !roomy, |tabs| tabs.gap(px(2.)))
-                .children(SidebarApp::available().iter().copied().enumerate().map(
-                    |(index, app)| {
-                        let button = self
-                            .app_button(app, names, selected == Some(index), cx)
-                            .when(!roomy, |button| button.px(px(6.)));
-                        div()
-                            .id(("app-source", index))
-                            .flex()
-                            .child(self.lift("app-target", button))
-                            .when(current == Some(index), |bar| {
-                                self.document_drag_source(bar, cx)
-                            })
-                    },
-                ));
-        super::motion::selection_at("top-bar-selection", buttons, self.preview_app(selected))
+        let buttons = div().flex().h_full().gap(px(GAP)).children(
+            SidebarApp::available()
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(index, app)| {
+                    let is_selected = selected == Some(index);
+                    let on_white = self.brick.is_on(&Place::App(index));
+                    let button = self.app_button(app, names, spacing, is_selected, on_white, cx);
+                    div()
+                        .id(("app-source", index))
+                        .h_full()
+                        .flex()
+                        // Lifting a button fills it, which would hide the white.
+                        .child(if is_selected {
+                            button.into_any_element()
+                        } else {
+                            self.lift("app-target", button)
+                        })
+                        .when(current == Some(index), |bar| {
+                            self.document_drag_source(bar, cx)
+                        })
+                }),
+        );
+        self.brick
+            .tabs(buttons, selected, self.preview_app(selected))
+            .h_full()
     }
 
     fn app_button(
         &self,
         app: SidebarApp,
         names: bool,
+        spacing: Spacing,
         current: bool,
+        on_white: bool,
         cx: &mut Context<Self>,
     ) -> Button {
         let available = self.library_state.snapshot().is_some() && !self.switching_library;
-        let color = if current { TEXT } else { MUTED };
-        Button::new(app.id())
+        let color = if on_white {
+            brick::INK
+        } else if current {
+            TEXT
+        } else {
+            QUIET
+        };
+        controls::stone_button(app.id(), cx)
             .debug_selector(move || format!("app-{}", app.id()))
-            .ghost()
             .flex_none()
-            .h(px(if self.on_tablet() { 44. } else { 28. }))
-            .px_3()
-            .rounded(px(6.))
             .accessibility_label(app.label())
             .selected(current)
             .aria_selected(current)
             .disabled(!available)
             .when(current, |button| button.bg(gpui::transparent_black()))
             .when(names, |button| {
-                button.child(
-                    div()
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(color))
-                        .child(app.label()),
-                )
+                button
+                    .px(px(if spacing == Spacing::Wide { 17. } else { 12. }))
+                    .child(controls::words(app.label()).text_color(rgb(color)))
             })
             .when(!names, |button| {
                 button
-                    .px_2()
-                    .when(self.on_tablet(), |button| button.w(px(44.)).p_0())
+                    .p_0()
+                    .w(px(match (spacing, self.on_tablet()) {
+                        (_, true) => 44.,
+                        (Spacing::Tight, false) => 28.,
+                        _ => 38.,
+                    }))
                     .tooltip(app.label())
                     .child(icon(app.icon(), 16, color))
             })
@@ -336,37 +372,110 @@ impl CastleApp {
             .cloned()
     }
 
-    fn search_button(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// Search takes the rest of the bar, or only an icon beside document tabs.
+    fn search_stone(&self, wide: bool, cx: &mut Context<Self>) -> Div {
         let open = self.search_palette.is_some();
         let label = if open { "Close search" } else { "Search" };
-        let button = Button::new("top-bar-search")
-            .debug_selector(|| "top-bar-search".into())
-            .ghost()
-            .flex_none()
-            .size(px(if self.on_tablet() { 44. } else { 30. }))
-            .p_0()
-            .rounded(px(6.))
-            .accessibility_label(label)
-            .tooltip(label)
-            .selected(open)
-            .disabled(self.library_state.snapshot().is_none() || self.library_chooser_visible)
+        let color = if open { TEXT } else { MUTED };
+        let button = self
+            .top_bar_icon("top-bar-search", label, open, cx)
             .aria_expanded(open)
-            .child(motion::search(
-                self.search_reveal.shown(),
-                if open { TEXT } else { MUTED },
-            ))
+            .when(wide, |button| {
+                button.w_full().px(px(13.)).child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(motion::search(self.search_reveal.shown(), color))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(UI_SIZE))
+                                .text_color(rgb(MUTED))
+                                .child("Search or run a command"),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(px(12.5))
+                                .text_color(rgb(MUTED))
+                                .child("⌘K"),
+                        ),
+                )
+            })
+            .when(!wide, |button| {
+                button.child(motion::search(self.search_reveal.shown(), color))
+            })
             .on_click(cx.listener(|this, _, window, cx| {
                 this.toggle_search_palette(&ToggleSearchPalette, window, cx);
             }));
         // Keep only the dismiss control above the palette's full-window backdrop.
-        if open {
+        let button = if open {
             deferred(button.occlude())
                 .with_priority(1)
                 .into_any_element()
         } else {
             button.into_any_element()
-        }
+        };
+        div()
+            .relative()
+            .h_full()
+            .when(wide, |stone| stone.flex_1().min_w(px(120.)))
+            .when(!wide, |stone| stone.flex_none())
+            .child(self.brick.stone(None))
+            .child(self.lift("search-target", button))
     }
+
+    fn top_bar_icon(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        selected: bool,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        controls::stone_button(id, cx)
+            .debug_selector(move || id.into())
+            .flex_none()
+            .w(px(if self.on_tablet() { 44. } else { 42. }))
+            .p_0()
+            .accessibility_label(label)
+            .tooltip(label)
+            .selected(selected)
+            .disabled(self.library_state.snapshot().is_none() || self.library_chooser_visible)
+    }
+}
+
+/// How much room the section names have.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Spacing {
+    Wide,
+    Close,
+    Tight,
+}
+
+/// Lets any stone in the bar drag the window along, once the pointer has moved
+/// too far for a click.
+fn moves_window(bar: Stateful<Div>, press: Entity<Option<Point<Pixels>>>) -> Stateful<Div> {
+    let started = press.clone();
+    bar.capture_any_mouse_down(move |event, _, cx| {
+        let at = (event.button == MouseButton::Left).then_some(event.position);
+        started.update(cx, |press, _| *press = at);
+    })
+    .on_mouse_move(move |event, window, cx| {
+        let Some(from) = *press.read(cx) else {
+            return;
+        };
+        let moved = event.position - from;
+        if event.pressed_button != Some(MouseButton::Left) || cx.has_active_drag() {
+            press.update(cx, |press, _| *press = None);
+        } else if f32::from(moved.x).hypot(f32::from(moved.y)) > 4. {
+            press.update(cx, |press, _| *press = None);
+            window.start_window_move();
+        }
+    })
 }
 
 /// Where the Castle button starts: past the window buttons, when shown.
@@ -374,7 +483,7 @@ fn top_bar_inset(window: &Window, tablet: bool) -> f32 {
     if !tablet && cfg!(target_os = "macos") && !window.is_fullscreen() {
         WINDOW_BUTTONS_WIDTH
     } else {
-        10.
+        6.
     }
 }
 
@@ -581,32 +690,23 @@ pub(super) mod tests {
         let (_, cx, fixture) = open(cx);
         cx.update(|_, cx| cx.set_reduce_motion(false));
         let from = cx.debug_bounds("app-library").unwrap();
-        let to = cx.debug_bounds("app-tasks").unwrap();
-        let background = |cx: &mut VisualTestContext| {
-            cx.update(|window, _| {
-                let scale = window.scale_factor();
-                window
-                    .painted_quads()
-                    .into_iter()
-                    .find(|quad| {
-                        quad.background == rgb(ACTIVE).into()
-                            && quad.bounds.top() == from.top().scale(scale)
-                    })
-                    .expect("selected tab background")
-                    .bounds
-            })
+        let to = cx.debug_bounds("app-calendar").unwrap();
+        let white = |cx: &mut VisualTestContext| {
+            cx.update(|window, _| crate::ui::brick::tests::white(window))
         };
-        let scale = cx.update(|window, _| window.scale_factor());
-        assert_eq!(background(cx), from.scale(scale));
-        click(cx, "app-tasks");
-        draw_frames(cx, 3);
-        let sliding = background(cx);
+        assert_eq!(white(cx), [from]);
+        click(cx, "app-calendar");
+        draw_frames(cx, 4);
+        let strips = white(cx);
         assert!(
-            sliding.left() > from.left().scale(scale) && sliding.left() < to.left().scale(scale)
+            strips
+                .iter()
+                .any(|strip| strip.left() > from.left() && strip.left() < to.left()),
+            "{strips:?}"
         );
-        assert_eq!(cx.debug_bounds("app-tasks").unwrap(), to);
+        assert_eq!(cx.debug_bounds("app-calendar").unwrap(), to);
         draw_frames(cx, 28);
-        assert_eq!(background(cx), to.scale(scale));
+        assert_eq!(white(cx), [to]);
         fixture.session.shutdown();
     }
 

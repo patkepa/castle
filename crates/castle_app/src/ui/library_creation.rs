@@ -1,7 +1,7 @@
 use gpui::{Context, Div, Entity, Focusable, FontWeight, Window, div, prelude::*, px, rgb};
 
 use gpui_kit::component::{
-    Disableable, Icon,
+    Disableable,
     input::{InputEvent, InputState},
     menu::{DropdownMenu, PopupMenuItem},
 };
@@ -9,7 +9,7 @@ use gpui_kit::component::{
 use super::{
     CastleApp,
     actions::SubmitLibraryEntry,
-    controls::{button, form_input, primary_action},
+    controls::{button, choice_button, form_input, primary_action},
     library::note_directory,
 };
 use crate::{route::Route, theme::*};
@@ -143,9 +143,8 @@ impl CastleApp {
         let can_create_note = self.can_create_library_entry(EntryKind::Note);
         let app = cx.weak_entity();
         Some(
-            primary_action("library-add", "Add", cx)
-                .icon(Icon::default().path("16/small-plus"))
-                .dropdown_caret(true)
+            choice_button("library-add", "Add", true, cx)
+                .debug_selector(|| "library-add".into())
                 .dropdown_menu(move |mut menu, _, _| {
                     for kind in EntryKind::ALL {
                         if matches!(kind, EntryKind::Note) && !can_create_note {

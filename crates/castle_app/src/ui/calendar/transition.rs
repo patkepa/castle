@@ -2,7 +2,7 @@
 //! while changing the period or the level of detail.
 
 use super::*;
-use crate::ui::motion;
+use crate::ui::{brick::GROUND, motion};
 
 impl CastleApp {
     pub(super) fn calendar_transition(
@@ -19,7 +19,7 @@ impl CastleApp {
             .min_w_0()
             .min_h_0()
             .overflow_hidden();
-        let mut page = div().absolute().inset_0().flex().bg(rgb(CANVAS));
+        let mut page = div().absolute().inset_0().flex().bg(rgb(GROUND));
         if let Some(((old, date), t)) = change {
             let progress = gpui::ease_out_quint()(t);
             if old == view {
@@ -38,7 +38,7 @@ impl CastleApp {
                         .inset_0()
                         .flex()
                         .opacity(1. - progress)
-                        .child(self.calendar_body(library, old, date, cx)),
+                        .child(self.calendar_body(library, old, date, false, cx)),
                 );
                 page = page.opacity(progress);
                 if old == View::Month && view == View::Day {
@@ -82,7 +82,7 @@ impl CastleApp {
             }));
         }
         stage
-            .child(page.child(self.calendar_body(library, view, anchor, cx)))
+            .child(page.child(self.calendar_body(library, view, anchor, true, cx)))
             .children(self.calendar_ink_surface(window, cx))
             .children(self.calendar_ink_tools(window, cx))
     }

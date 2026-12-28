@@ -6,13 +6,13 @@ use std::cell::OnceCell;
 use castle_runtime::EditorState;
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, IntoElement, Pixels, Window, div, prelude::*, px,
-    rgb,
+    rgb, rgba,
 };
 
 use super::{Host, NoteEditor, NoteEvent};
 use crate::{
     theme::*,
-    ui::{CastleApp, text_input::TextInput},
+    ui::{CastleApp, controls::TINT, text_input::TextInput},
 };
 
 pub(super) struct Field {
@@ -198,10 +198,14 @@ impl RenderOnce for FieldInput {
                 div()
                     .size_full()
                     .overflow_hidden()
-                    .rounded_md()
+                    .rounded(px(5.))
                     .border_1()
-                    .border_color(rgb(if focused { ACCENT } else { LINE }))
-                    .bg(rgb(PANEL))
+                    .border_color(if focused {
+                        rgb(ACCENT)
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .bg(rgba(TINT))
                     .child(editor)
                     .into_any_element()
             }

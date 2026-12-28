@@ -1,14 +1,12 @@
+use super::view::{choice_list, choice_row, dialog_body, dialog_buttons, dialog_note};
 use super::{
     CastleApp, FieldInput, TextInput, TextInputKind, canvas_button, connections::Source, field_for,
     geometry::Rect,
 };
+use crate::ui::actions::{OpenSearchResult, SearchNext, SearchPrevious};
 use crate::ui::document_tabs::Document;
-use crate::{
-    theme::*,
-    ui::actions::{OpenSearchResult, SearchNext, SearchPrevious},
-};
 use castle_runtime::{AppSnapshot, CanvasNode, CanvasNodeKind};
-use gpui::{Context, Div, Entity, Focusable, SharedString, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, Entity, Focusable, SharedString, Window, prelude::*};
 use percent_encoding::percent_decode_str;
 use url::Url;
 
@@ -340,7 +338,12 @@ impl CastleApp {
         let can_add = picker
             .as_ref()
             .is_none_or(|(picker, rows)| picker.selection < rows.len());
-        div()
+        let title = if dialog.kind == CanvasNodeKind::File {
+            "Add a note"
+        } else {
+            "Add a web link"
+        };
+        dialog_body(title)
             .on_action(cx.listener(|this, _: &SearchPrevious, _, cx| this.step_canvas_note(-1, cx)))
             .on_action(cx.listener(|this, _: &SearchNext, _, cx| this.step_canvas_note(1, cx)))
             .on_action(cx.listener(|this, _: &OpenSearchResult, window, cx| {
@@ -351,31 +354,13 @@ impl CastleApp {
                     this.submit_card(None, window, cx)
                 }),
             )
-            .p_3()
-            .bg(rgb(PANEL))
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(if dialog.kind == CanvasNodeKind::File {
-                "Add note"
-            } else {
-                "Add web link"
-            })
             .child(dialog.input.clone())
             .when_some(picker, |form, (picker, rows)| {
                 if rows.is_empty() {
-                    return form.child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(MUTED))
-                            .child("No matching notes. Try another title."),
-                    );
+                    return form.child(dialog_note("No matching notes. Try another title."));
                 }
                 form.child(
-                    div()
-                        .id("canvas-note-matches")
-                        .max_h(px(180.))
-                        .overflow_y_scroll()
+                    choice_list("canvas-note-matches")
                         .track_scroll(&picker.scroll)
                         .children(rows.into_iter().enumerate().map(|(index, (title, path))| {
                             let location = library
@@ -383,13 +368,10 @@ impl CastleApp {
                                 .map(note_location)
                                 .unwrap_or_else(|| path.to_owned());
                             let path = path.to_owned();
-                            canvas_button(
+                            choice_row(
                                 SharedString::from(format!("choose-{path}")),
-                                div()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .truncate()
-                                    .child(format!("{title} · {location}")),
+                                title.to_owned(),
+                                location,
                                 index == picker.selection,
                             )
                             .on_click(cx.listener(
@@ -401,9 +383,14 @@ impl CastleApp {
                 )
             })
             .child(
-                div()
-                    .flex()
-                    .gap_2()
+                dialog_buttons()
+                    .child(
+                        canvas_button("cancel-new-card", "Cancel", false).on_click(cx.listener(
+                            |this, _, window, cx| {
+                                this.cancel_canvas_action(window, cx);
+                            },
+                        )),
+                    )
                     .child(
                         canvas_button("confirm-new-card", "Add card", can_add)
                             .when(can_add, |button| {
@@ -412,12 +399,7 @@ impl CastleApp {
                                 }))
                             })
                             .when(!can_add, |button| button.opacity(0.5).cursor_default()),
-                    )
-                    .child(canvas_button("cancel-new-card", "Cancel", false).on_click(
-                        cx.listener(|this, _, window, cx| {
-                            this.cancel_canvas_action(window, cx);
-                        }),
-                    )),
+                    ),
             )
     }
 }

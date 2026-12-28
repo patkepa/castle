@@ -1,6 +1,9 @@
 //! Filter the snapshot once. The simulation and the renderer use the same
 //! node order, including when a hidden department redirects an edge.
-use super::{Edge, Kind, PeopleState, RelationshipView, matches_query};
+use super::{
+    Edge, Kind, PeopleState, RelationshipNode, RelationshipView, matches_query,
+    presentation::{Shape, roomy_zoom},
+};
 use gpui::SharedString;
 use std::collections::HashMap;
 
@@ -12,6 +15,8 @@ pub(super) struct Graph {
     people_only: bool,
     pub first_match: Option<String>,
     pub match_count: usize,
+    /// The zoom from which there is room for every name.
+    pub roomy_zoom: f32,
 }
 
 pub(super) struct Node {
@@ -21,6 +26,8 @@ pub(super) struct Node {
     pub label: SharedString,
     pub element_id: SharedString,
     pub matched: bool,
+    /// The stone its name is on.
+    pub shape: Shape,
 }
 
 pub(super) struct Connection {
@@ -31,16 +38,23 @@ pub(super) struct Connection {
 }
 
 impl Graph {
-    pub fn new(view: &RelationshipView, people: &PeopleState) -> Self {
+    pub fn new(
+        view: &RelationshipView,
+        people: &PeopleState,
+        shape: impl Fn(&RelationshipNode, &SharedString) -> Shape,
+    ) -> Self {
         let mut nodes = Vec::new();
         let mut slots = HashMap::new();
         for (index, node) in view.nodes.iter().enumerate() {
             if people.node_visible(node) {
                 slots.insert(node.id.as_str(), nodes.len());
+                // A name is measured and drawn as a single line.
+                let label = node.label.replace(['\n', '\r'], " ").into();
                 nodes.push(Node {
                     index,
                     id: node.id.as_str().into(),
-                    label: node.label.as_str().into(),
+                    shape: shape(node, &label),
+                    label,
                     element_id: format!("people-graph-node-{}", node.id).into(),
                     matched: false,
                 });
@@ -77,11 +91,27 @@ impl Graph {
                 })
             })
             .collect();
+        let shapes = nodes.iter().map(|node| node.shape);
         Self {
+            roomy_zoom: roomy_zoom(shapes, (view.width, view.height)),
             nodes,
             edges,
             ..Self::default()
         }
+    }
+
+    pub fn searching(&self) -> bool {
+        !self.query.is_empty()
+    }
+
+    /// The biggest stone in the graph.
+    pub fn largest(&self) -> Shape {
+        self.nodes.iter().fold(Shape::default(), |most, node| {
+            Shape::new(
+                most.width.max(node.shape.width),
+                most.height.max(node.shape.height),
+            )
+        })
     }
 
     pub fn search(&mut self, view: &RelationshipView, query: &str, people_only: bool) {

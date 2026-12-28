@@ -174,7 +174,10 @@ impl CastleApp {
                     Navigation::Push(next) if routes.contains(&next.route) => {
                         Some(next.route.clone())
                     }
-                    _ => routes.get(self.library_selection).cloned(),
+                    _ => self
+                        .library_selection
+                        .and_then(|index| routes.get(index))
+                        .cloned(),
                 };
                 PagePosition::Library {
                     filter: self.search_input.read(cx).text().to_owned(),

@@ -154,9 +154,10 @@ impl OpenCanvas {
                                 .w(px(36.))
                                 .h(px(16.))
                                 .text_center()
-                                .text_size(px(10.))
+                                .figures()
+                                .text_size(px(12.))
                                 .line_height(px(16.))
-                                .bg(rgb(NAV))
+                                .bg(rgb(CANVAS))
                                 .text_color(rgb(color))
                                 .child((line.end - line.start).to_string()),
                         );

@@ -9,7 +9,6 @@ pub(super) struct Location {
     pub maps_url: String,
     pub precision: Precision,
     pub coordinate: Coordinate,
-    pub color: String,
     pub placements: Vec<Placement>,
 }
 
@@ -34,7 +33,6 @@ pub(super) struct Placement {
 struct Source {
     address: String,
     url: String,
-    color: String,
     coordinate: Option<Coordinate>,
     placements: Vec<Placement>,
 }
@@ -56,11 +54,6 @@ pub(super) fn map_locations(view: &RelationshipView) -> Vec<Location> {
             .or_insert_with(|| Source {
                 address: address.to_owned(),
                 url: url.to_owned(),
-                color: if node.relation_color.is_empty() {
-                    node.color.clone()
-                } else {
-                    node.relation_color.clone()
-                },
                 coordinate: None,
                 placements: Vec::new(),
             });
@@ -130,7 +123,6 @@ pub(super) fn map_locations(view: &RelationshipView) -> Vec<Location> {
                 maps_url: source.url,
                 precision,
                 coordinate,
-                color: source.color,
                 placements: Vec::new(),
             })
             .placements

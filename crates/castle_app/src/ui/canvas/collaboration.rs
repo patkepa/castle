@@ -1,10 +1,13 @@
 //! Reconcile the open editor with the project's committed copy without
 //! navigating away, moving the camera or saving a received edit back.
-use super::super::{cloud::live, ink::Mark};
+use super::super::{
+    brick::{Tail, paint_guest},
+    ink::Mark,
+};
 use super::*;
 use anyhow::Context as _;
 use castle_runtime::{LiveStroke, LiveView};
-use gpui::{Bounds, Pixels, Point, canvas, fill, point, px, size};
+use gpui::{Pixels, Point, canvas, point, px};
 use std::{cell::RefCell, rc::Rc, sync::Arc, time::Instant};
 
 mod cursor;
@@ -13,6 +16,7 @@ use cursor::Cursor;
 #[derive(Default)]
 struct PeerDrawing {
     cursor: Option<Cursor>,
+    tail: Option<Tail>,
     // Keep the mark and its tessellated outline across cursor frames.
     ink: Vec<(Arc<LiveStroke>, Rc<Mark>)>,
 }
@@ -62,6 +66,14 @@ impl SyncedBoard {
 }
 
 impl OpenCanvas {
+    /// Whether something is on its way to a place on the board.
+    pub(super) fn needs_grid(&self) -> bool {
+        self.drag.is_some()
+            || self.tool.is_some()
+            || self.drawing.tool.is_some()
+            || self.gesture.as_ref().is_some_and(|gesture| gesture.bounds().is_some())
+    }
+
     fn interacting(&self, cx: &App) -> bool {
         self.gesture.is_some()
             || self.drag.is_some()
@@ -224,10 +236,15 @@ impl CastleApp {
                     let cursor = drawing.cursor.get_or_insert_with(|| Cursor::new(at, now));
                     let position =
                         cursor.sample(at, now, board.viewport.zoom, on_tip || cx.reduce_motion());
-                    moving |= position != at;
-                    cursors.push((position, peer.label.clone(), live::peer_color(peer)));
+                    let still = on_tip || cx.reduce_motion();
+                    let tail = drawing.tail.get_or_insert_with(|| Tail::new(position, now));
+                    let trailing = tail.follow(position, board.viewport.zoom, now, still);
+                    moving |= position != at || trailing;
+                    let strips = tail.strips(board.viewport.zoom);
+                    cursors.push((position, peer.label.clone(), strips));
                 } else {
                     drawing.cursor = None;
+                    drawing.tail = None;
                 }
             }
         }
@@ -245,35 +262,15 @@ impl CastleApp {
                     for mark in previews {
                         mark.paint(view, bounds.origin, window);
                     }
-                    for ((x, y), label, color) in cursors {
-                        let center = bounds.origin
+                    for ((x, y), label, strips) in cursors {
+                        let at = bounds.origin
                             + point(
                                 px(geometry::display((x - view.x) * view.zoom)),
                                 px(geometry::display((y - view.y) * view.zoom)),
                             );
-                        if !bounds.contains(&center) {
-                            continue;
+                        if bounds.contains(&at) {
+                            paint_guest(&label, at, &strips, bounds, window, cx);
                         }
-                        for (radius, paint) in [(px(6.), CANVAS), (px(4.5), color)] {
-                            window.paint_quad(
-                                fill(
-                                    Bounds::new(
-                                        center - point(radius, radius),
-                                        size(radius * 2., radius * 2.),
-                                    ),
-                                    rgb(paint),
-                                )
-                                .corner_radii(radius),
-                            );
-                        }
-                        live::paint_label(
-                            &label,
-                            color,
-                            center + point(px(7.), px(7.)),
-                            bounds,
-                            window,
-                            cx,
-                        );
                     }
                 },
             )

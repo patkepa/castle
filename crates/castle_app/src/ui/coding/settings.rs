@@ -5,7 +5,7 @@ use super::*;
 use crate::{
     theme::*,
     ui::{
-        controls::{button, switch, toolbar_button},
+        controls::{button, switch, toolbar_button, words},
         icons::icon,
     },
 };
@@ -220,18 +220,15 @@ fn choice_label(value: &str) -> String {
     }
 }
 
-pub(super) fn section(label: &'static str) -> Div {
-    column()
-        .pt_3()
-        .pb_2()
-        .border_t_1()
-        .border_color(rgb(LINE))
-        .child(
-            div()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(label),
-        )
+pub(super) fn section(label: impl Into<gpui::SharedString>) -> Div {
+    column().pt(px(20.)).child(
+        div()
+            .text_size(px(12.5))
+            .line_height(px(18.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(MUTED))
+            .child(label.into()),
+    )
 }
 
 impl CastleApp {
@@ -288,9 +285,11 @@ impl CastleApp {
             .tooltip(title)
             .disabled(!enabled)
             .max_w(px(if composer { 195. } else { 230. }))
+            .text_color(rgb(QUIET))
             .child(agent_icon(selected))
-            .child(div().truncate().min_w_0().text_sm().child(label))
-            .child(icon("chevron-down", 12, MUTED));
+            .child(div().truncate().min_w_0().text_size(px(13.)).child(label))
+            // In the message box there are enough other shapes.
+            .when(!composer, |button| button.child(icon("chevron-down", 12, MUTED)));
         let app = cx.weak_entity();
         let agents = if !defaults && t.unsent() {
             Agent::ALL.to_vec()
@@ -395,8 +394,9 @@ impl CastleApp {
                     .accessibility_label(title.clone())
                     .tooltip(title)
                     .disabled(!enabled)
-                    .label(label)
-                    .child(icon("chevron-down", 12, MUTED))
+                    .text_color(rgb(QUIET))
+                    .child(div().text_size(px(13.)).child(label))
+                    .when(!composer, |button| button.child(icon("chevron-down", 12, MUTED)))
                     .dropdown_menu_with_anchor(anchor, move |menu, _, _| {
                         let mut menu = menu.min_w(px(175.)).label("Reasoning effort");
                         for effort in &efforts {
@@ -457,13 +457,11 @@ impl CastleApp {
                 row()
                     .flex_wrap()
                     .child(
-                        div()
+                        words(path)
                             .min_w_0()
                             .flex_1()
                             .truncate()
-                            .text_sm()
-                            .text_color(rgb(TEXT_SECONDARY))
-                            .child(path),
+                            .text_color(rgb(QUIET)),
                     )
                     .child(
                         button("code-choose-default-folder", label)
@@ -496,18 +494,12 @@ impl CastleApp {
         let mut settings = column().child(
             row()
                 .flex_wrap()
-                .child(icon("person", 15, MUTED))
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(coding.plan_label()),
-                )
-                .child(caption(coding.usage_summary()))
+                .child(words(coding.plan_label()))
+                .child(caption(coding.usage_summary()).figures())
                 .child(div().flex_1())
                 .child(
                     button("code-refresh-models", "Refresh")
-                        .child(icon("refresh", 14, MUTED))
+                        .text_color(rgb(QUIET))
                         .disabled(backend.models_loading)
                         .tooltip("Refresh models and usage")
                         .on_click(cx.listener(|app, _, _, cx| {
@@ -525,7 +517,7 @@ impl CastleApp {
                 row()
                     .flex_wrap()
                     .justify_between()
-                    .child(div().text_sm().text_color(rgb(TEXT_SECONDARY)).child(label))
+                    .child(words(label).text_color(rgb(QUIET)))
                     .child(self.code_model_picker(scope, cx)),
             );
         }
