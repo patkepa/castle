@@ -11,7 +11,7 @@ use super::{
 use crate::route::Route;
 
 #[cfg(test)]
-mod layout_tests;
+pub(super) mod layout_tests;
 mod motion;
 pub(super) use motion::LibraryMotion;
 mod sidebar;

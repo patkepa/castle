@@ -210,7 +210,11 @@ async fn open_desktop_window(
         })
         .await?;
     window.update(cx, |_, window, cx| {
-        view.update(cx, |view, cx| view.focus_shell(window, cx));
+        view.update(cx, |view, cx| {
+            view.focus_shell(window, cx);
+            #[cfg(target_os = "macos")]
+            view.install_controller(window, cx);
+        });
         let view = view.downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             let Some(active_view) = view.upgrade() else {
