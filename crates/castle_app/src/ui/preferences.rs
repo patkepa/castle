@@ -1,8 +1,13 @@
 use castle_runtime::{UpdateViewPreference, is_library_section};
-use gpui::{Context, div, prelude::*, px, rgb};
+use gpui::{Context, prelude::*, px, rgb};
 use gpui_kit::component::{Selectable, button::Button};
 
-use super::{CastleApp, controls::toolbar_button, icons::motion, library::ViewMode};
+use super::{
+    CastleApp,
+    controls::{stone_button, toolbar_button, words},
+    icons::motion,
+    library::ViewMode,
+};
 use crate::{
     route::{Route, folder_path},
     theme::*,
@@ -91,32 +96,18 @@ impl CastleApp {
             .preferences()
             .pinned_folder_routes
             .contains(&path);
+        let label = if pinned { "Unpin folder" } else { "Pin folder" };
         Some(
-            preference_button(
-                "pin-folder",
-                motion::pin(path.clone(), pinned),
-                if pinned { "Unpin folder" } else { "Pin folder" },
-                pinned,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.update_preference(UpdateViewPreference::ToggleFolderPin(path.clone()), cx);
-            })),
+            stone_button("pin-folder", cx)
+                .debug_selector(|| "pin-folder".into())
+                .accessibility_label(label)
+                .selected(pinned)
+                .toggled(pinned)
+                .child(motion::pin(path.clone(), pinned))
+                .child(words(label).text_color(rgb(if pinned { TEXT } else { QUIET })))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.update_preference(UpdateViewPreference::ToggleFolderPin(path.clone()), cx);
+                })),
         )
     }
-}
-
-pub(super) fn preference_button(
-    id: &'static str,
-    glyph: impl IntoElement,
-    label: &'static str,
-    selected: bool,
-) -> Button {
-    toolbar_button(id)
-        .debug_selector(move || id.into())
-        .accessibility_label(label)
-        .selected(selected)
-        .toggled(selected)
-        .when(selected, |button| button.bg(rgb(ACTIVE)))
-        .child(glyph)
-        .child(div().truncate().text_xs().child(label))
 }

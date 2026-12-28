@@ -134,6 +134,11 @@ impl CastleApp {
             .flex_col()
             .child(
                 div()
+                    // Each status mark owns its check animation, including empty columns.
+                    .id(SharedString::from(format!(
+                        "task-column-heading-{}",
+                        status.as_str()
+                    )))
                     .h(px(44.))
                     .flex_none()
                     .flex()
@@ -144,7 +149,13 @@ impl CastleApp {
                     .line_height(px(18.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(QUIET))
-                    .child(task_mark(&Task { status, ..Default::default() }, false))
+                    .child(task_mark(
+                        &Task {
+                            status,
+                            ..Default::default()
+                        },
+                        false,
+                    ))
                     .child(readable_status(status))
                     .child(
                         div()

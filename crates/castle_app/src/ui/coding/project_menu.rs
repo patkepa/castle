@@ -9,10 +9,7 @@ use super::{
 };
 use crate::{
     theme::*,
-    ui::{
-        controls::primary_action,
-        icons::icon,
-    },
+    ui::{controls::primary_action, icons::icon},
 };
 use gpui::{Anchor, Div, div, rgb};
 use gpui_kit::component::{Disableable, Side, menu::DropdownMenu};

@@ -59,20 +59,29 @@ impl MarkdownCache {
     }
 }
 
+pub(super) struct CardLayout {
+    pub inner_width: f64,
+    pub ink: Option<super::drawing::NoteLayout>,
+    pub inks: Inks,
+}
+
 impl CastleApp {
     pub(super) fn render_canvas_markdown(
         &self,
         blocks: Rc<[Block]>,
         source_id: &str,
         library: &AppSnapshot,
-        (card_inner_width, ink): (f64, Option<super::drawing::NoteLayout>),
-        inks: Inks,
+        CardLayout {
+            inner_width,
+            ink,
+            inks,
+        }: CardLayout,
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let zoom = self.canvas.zoom();
         let scale = |size: f32| px(size * zoom as f32);
-        let width = px((card_inner_width as f32 - 2. * CARD_SIDES).max(0.));
+        let width = px((inner_width as f32 - 2. * CARD_SIDES).max(0.));
         let content_width = width * zoom as f32;
         let footnotes =
             matches!(blocks.last(), Some(Block::Footnotes(_))).then(FootnoteNavigation::default);

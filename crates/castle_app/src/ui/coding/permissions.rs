@@ -134,9 +134,7 @@ impl CastleApp {
                 row()
                     .flex_wrap()
                     .justify_between()
-                    .child(
-                        words("This thread").text_color(rgb(QUIET)),
-                    )
+                    .child(words("This thread").text_color(rgb(QUIET)))
                     .child(self.code_permissions_picker(t, None, cx)),
             )
             .child(caption(hint))

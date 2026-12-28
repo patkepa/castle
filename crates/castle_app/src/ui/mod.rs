@@ -43,6 +43,7 @@ mod playback;
 mod playlists;
 mod preferences;
 mod preview;
+mod project_chooser;
 mod reading;
 mod remote_agents;
 mod route_history;
@@ -164,6 +165,7 @@ pub struct CastleApp {
     search_input: Entity<TextInput>,
     search_palette: Option<search_palette::SearchPalette>,
     search_reveal: motion::Reveal,
+    search_unfolding: search_palette::Unfolding,
     /// The iPhone Search tab's field and results.
     phone_search: Option<phone::PhoneSearch>,
     search_diagnostics: search_palette::diagnostics::SearchDiagnostics,
@@ -275,6 +277,9 @@ impl CastleApp {
 
         let on_phone = form_factor.is_phone();
         let policy = form_factor.policy();
+        if !on_phone {
+            brick::Glitch::init(launcher.cache_root(), cx);
+        }
         let phone = on_phone.then(|| phone::load_phone_navigation(launcher.cache_root()));
         let mut calendar = calendar::CalendarState::for_layout(policy);
         if phone
@@ -330,6 +335,7 @@ impl CastleApp {
             search_input,
             search_palette: None,
             search_reveal: motion::Reveal::default(),
+            search_unfolding: Default::default(),
             phone_search: on_phone.then(|| phone::PhoneSearch::new(cx)),
             search_diagnostics: search_palette::diagnostics::SearchDiagnostics::default(),
             view_settings: view_settings::ViewSettings::new(cx),
@@ -640,6 +646,7 @@ impl CastleApp {
         self.library_context_timer = None;
         self.search_palette = None;
         self.search_reveal = motion::Reveal::default();
+        self.search_unfolding = Default::default();
         self.removal_pending = false;
         self.folder_removal_error = None;
         self.reset_library_filter(cx);
@@ -951,15 +958,15 @@ impl CastleApp {
                     main.child(self.render_library_toolbar(window, cx))
                 })
                 .when_some(self.folder_removal_error.as_ref(), |main, error| {
-                        main.child(
-                            div()
-                                .px_4()
-                                .py_2()
-                                .text_sm()
-                                .text_color(rgb(MUTED))
-                                .child(error.clone()),
-                        )
-                    })
+                    main.child(
+                        div()
+                            .px_4()
+                            .py_2()
+                            .text_sm()
+                            .text_color(rgb(MUTED))
+                            .child(error.clone()),
+                    )
+                })
             })
             .when(
                 show_project
@@ -968,10 +975,16 @@ impl CastleApp {
                         Route::Sheet(_) | Route::SheetLibrary(_) | Route::KnowledgeInsights
                     ),
                 |main| {
-                    main.child(self.document_drag_source(
-                        self.page_toolbar(window, cx).id("sheet-toolbar"),
-                        cx,
-                    ))
+                    main.child(
+                        self.document_drag_source(
+                            self.page_toolbar(window, cx)
+                                .when(self.route == Route::KnowledgeInsights, |toolbar| {
+                                    toolbar.child(self.insights_tools(cx))
+                                })
+                                .id("sheet-toolbar"),
+                            cx,
+                        ),
+                    )
                 },
             )
             .when(show_project && self.route.is_note(), |main| {
@@ -1030,7 +1043,10 @@ impl CastleApp {
                     self.remove_folder_button(cx)
                         .map(|button| self.on_stone(button)),
                 )
-                .children(self.pin_folder_button(cx).map(|button| self.on_stone(button)))
+                .children(
+                    self.pin_folder_button(cx)
+                        .map(|button| self.on_stone(button)),
+                )
         };
         let two_rows = self.page_width(window) < if in_folder { ONE_ROW_MIN_WIDTH } else { 580. };
         let top = self
@@ -1073,11 +1089,13 @@ impl CastleApp {
             ViewMode::Grid => ("grid-view", "grid-view", "Grid view"),
         };
         let selected = self.view_mode() == mode;
-        controls::glyph_button(id, name, label, selected, cx).on_click(cx.listener(move |this, _, _, cx| {
+        controls::glyph_button(id, name, label, selected, cx).on_click(cx.listener(
+            move |this, _, _, cx| {
                 this.exit_library_playlist(cx);
                 this.update_preference(castle_runtime::UpdateViewPreference::LibraryMode(mode), cx);
                 cx.notify();
-            }))
+            },
+        ))
     }
 
     fn render_note_toolbar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1088,12 +1106,7 @@ impl CastleApp {
             .page_toolbar(window, cx)
             .id("note-toolbar")
             .debug_selector(|| "note-toolbar".into());
-        let actions = div()
-            .h_full()
-            .flex()
-            .items_center()
-            .gap(px(2.))
-            .px(px(7.));
+        let actions = div().h_full().flex().items_center().gap(px(2.)).px(px(7.));
         let actions = actions
             .when(!editing, |toolbar| {
                 toolbar.child(self.render_note_navigation(cx))
@@ -1116,266 +1129,33 @@ impl CastleApp {
                 )
             })
             .when(editing, |toolbar| {
-                toolbar.child(self.on_stone(
-                    controls::choice_button(
-                        "save-note",
-                        if dirty { "Save" } else { "Saved" },
-                        dirty,
-                        cx,
-                    )
-                    .disabled(
-                        !dirty
-                            || !self
-                                .editor
-                                .as_ref()
-                                .is_some_and(editor::NoteEditor::can_save),
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| this.save_editor(cx))),
-                ))
-            })
-            .when(!editing && bundled_help, |toolbar| {
                 toolbar.child(
                     self.on_stone(
-                        controls::choice_button("customize-help", "Customize", true, cx).on_click(
-                            cx.listener(|this, _, window, cx| this.start_editing(window, cx)),
-                        ),
+                        controls::choice_button(
+                            "save-note",
+                            if dirty { "Save" } else { "Saved" },
+                            dirty,
+                            cx,
+                        )
+                        .disabled(
+                            !dirty
+                                || !self
+                                    .editor
+                                    .as_ref()
+                                    .is_some_and(editor::NoteEditor::can_save),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.save_editor(cx))),
                     ),
                 )
             })
+            .when(!editing && bundled_help, |toolbar| {
+                toolbar.child(self.on_stone(
+                    controls::choice_button("customize-help", "Customize", true, cx).on_click(
+                        cx.listener(|this, _, window, cx| this.start_editing(window, cx)),
+                    ),
+                ))
+            })
             .child(self.on_stone(actions))
-    }
-
-    fn render_library_chooser(&self, message: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
-        if let Some(panel) = &self.trash {
-            return self.render_trash(panel, cx);
-        }
-        if self.cloud.is_some() {
-            return div()
-                .id("cloud-projects")
-                .h_full()
-                .overflow_y_scroll()
-                .p_4()
-                .bg(rgb(CANVAS))
-                .text_color(rgb(TEXT))
-                .child(
-                    div()
-                        .mx_auto()
-                        .max_w(px(680.))
-                        .pb(self.scroll_clearance())
-                        .child(self.cloud_panel(cx)),
-                )
-                .into_any_element();
-        }
-        let has_open_library = self.library_state.snapshot().is_some();
-        let message = message.map(str::to_owned).unwrap_or_else(|| {
-            "Castle keeps your notes and media together in one .castle project file.".into()
-        });
-        let mut recent_list = div().mt(px(30.)).gap_1().flex().flex_col().child(
-            div()
-                .mb_1()
-                .text_xs()
-                .font_weight(FontWeight::BOLD)
-                .text_color(rgb(MUTED))
-                .child("Recent projects"),
-        );
-        for (index, library) in self.recent_libraries.iter().enumerate() {
-            let path = library.path.clone();
-            let available = library.available;
-            let mut row = div()
-                .id(SharedString::from(format!("recent-library-{index}")))
-                .min_h(px(58.0))
-                .rounded_md()
-                .flex()
-                .items_center()
-                .gap(px(11.))
-                .px(px(11.))
-                .border_1()
-                .border_color(rgb(LINE))
-                .text_color(rgb(TEXT))
-                .child(
-                    div()
-                        .size_4()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(if available {
-                            icons::app_icon(16).into_any_element()
-                        } else {
-                            icon("offline", 16, MUTED).into_any_element()
-                        }),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .flex_1()
-                        .child(
-                            div()
-                                .truncate()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(library.name.clone()),
-                        )
-                        .child(
-                            div()
-                                .mt_1()
-                                .truncate()
-                                .text_xs()
-                                .text_color(rgb(MUTED))
-                                .child(library.path.display().to_string()),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(if available { MUTED } else { DANGER }))
-                        .child(if available { "Open" } else { "Missing" }),
-                );
-            if available {
-                row = row
-                    .role(gpui::Role::Button)
-                    .aria_label(format!("Open {}", library.name))
-                    .cursor_pointer()
-                    .tab_index(0)
-                    .hover(|style| style.border_color(rgb(ACCENT)).bg(rgb(0x121820)))
-                    .focus(|style| style.border_color(rgb(ACCENT_HOVER)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.begin_library_switch(path.clone(), cx);
-                    }));
-            }
-            recent_list = recent_list.child(row);
-        }
-
-        use gpui_kit::component::Sizable;
-        let actions = div()
-            .mt_5()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(
-                        controls::primary_action("new-project", "New project…", cx)
-                            .h(px(36.))
-                            .px_4()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.save_project_as(ProjectSave::Create, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("browse-library")
-                            .small()
-                            .h(px(36.))
-                            .px_4()
-                            .label(if cfg!(target_os = "ios") {
-                                "Open a copy from Files…"
-                            } else {
-                                "Open project…"
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| this.choose_library(false, cx))),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(
-                        controls::button("open-cloud", "Sync & devices…").on_click(cx.listener(
-                            |app, _, _, cx| {
-                                app.show_cloud(cx);
-                                cx.notify();
-                            },
-                        )),
-                    )
-                    .child(
-                        controls::button("import-recovery", "Import recovery archive…")
-                            .on_click(cx.listener(|app, _, _, cx| app.choose_library(true, cx))),
-                    ),
-            )
-            .when(has_open_library, |actions| {
-                actions.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_2()
-                        .pt_2()
-                        .border_t_1()
-                        .border_color(rgb(LINE))
-                        .child(
-                            controls::button("add-project-media", "Add media…")
-                                .on_click(cx.listener(|this, _, _, cx| this.add_project_media(cx))),
-                        )
-                        .child(
-                            controls::button("save-project-copy", "Save a copy…").on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.save_project_as(ProjectSave::Copy, cx)
-                                }),
-                            ),
-                        )
-                        .child(div().flex_1())
-                        .child(
-                            controls::button("cancel-library-chooser", "Cancel").on_click(
-                                cx.listener(|this, _, _, cx| this.hide_library_chooser(cx)),
-                            ),
-                        ),
-                )
-            });
-        div()
-            .id("library-chooser-page")
-            .h_full()
-            .min_w_0()
-            .flex_1()
-            .flex()
-            .flex_col()
-            .p_6()
-            .overflow_y_scroll()
-            .bg(rgb(CANVAS))
-            .text_color(rgb(TEXT))
-            .child(
-                div()
-                    .flex_none()
-                    .w_full()
-                    .max_w(px(560.))
-                    .my_auto()
-                    .mx_auto()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(rgb(LINE))
-                    .bg(rgb(PANEL))
-                    .p_8()
-                    .when(!has_open_library, |chooser| {
-                        chooser.child(icons::app_icon(56).mb_3())
-                    })
-                    .child(
-                        div()
-                            .text_size(px(30.))
-                            .line_height(px(38.))
-                            .font_weight(FontWeight::BOLD)
-                            .child(if has_open_library {
-                                "Switch project"
-                            } else {
-                                "Welcome to Castle"
-                            }),
-                    )
-                    .child(
-                        div()
-                            .mt_3()
-                            .text_sm()
-                            .line_height(px(22.0))
-                            .text_color(rgb(MUTED))
-                            .child(message),
-                    )
-                    .child(actions)
-                    .when(!self.recent_libraries.is_empty(), |chooser| {
-                        chooser.child(recent_list)
-                    }),
-            )
-            .into_any_element()
     }
 
     fn render_content(
@@ -1385,32 +1165,17 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if self.library_chooser_visible || self.library_state.error().is_some() {
+            let width = f32::from(window.viewport_size().width) - 2. * brick::GAP;
             return self.render_library_chooser(
                 self.library_notice
                     .as_deref()
                     .or_else(|| self.library_state.error()),
+                width,
                 cx,
             );
         }
         let Some(library) = self.library_state.snapshot() else {
-            return div()
-                .h_full()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .bg(rgb(CANVAS))
-                .text_color(rgb(TEXT))
-                .child(icons::app_icon(48))
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(rgb(MUTED))
-                        .child(self.library_state.status().to_owned()),
-                )
-                .into_any_element();
+            return self.render_opening();
         };
         match &self.route {
             Route::Library { .. } => self
@@ -1427,26 +1192,11 @@ impl CastleApp {
             Route::RelationshipGraph => self.render_people(library, cx).into_any_element(),
             Route::KnowledgeInsights => self.render_knowledge_insights(cx).into_any_element(),
             Route::Calendar { .. } => self.render_calendar(library, window, cx).into_any_element(),
-            Route::NotFound => div()
-                .p_8()
-                .child(div().text_xl().child("Page not found"))
-                .child(div().mt_2().child("The requested route does not exist."))
-                .child(
-                    div()
-                        .id("return-from-missing-route")
-                        .tab_index(0)
-                        .mt_4()
-                        .cursor_pointer()
-                        .text_color(rgb(ACCENT_HOVER))
-                        .hover(|style| style.text_color(rgb(TEXT)))
-                        .focus(|style| style.text_color(rgb(TEXT)))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.navigate(Route::library_root(), cx);
-                            this.focus_shell(window, cx);
-                        }))
-                        .child("Return to library"),
-                )
-                .into_any_element(),
+            Route::NotFound => self.render_missing(
+                "There’s nothing here",
+                "This page doesn’t exist, or it has moved.",
+                cx,
+            ),
         }
     }
 }

@@ -22,7 +22,6 @@ use super::{
     CastleApp, actions,
     brick::{self, Place},
     icons::motion as glyph,
-    top_bar::TOP_BAR_HEIGHT,
 };
 use crate::{route::Route, theme::*};
 
@@ -214,7 +213,7 @@ impl CastleApp {
         let revealed = sidebar_at_pointer(
             self.view_settings.sidebar_revealed,
             pointer.x.into(),
-            pointer.y.into(),
+            f32::from(pointer.y) - self.top_bar_height(),
             window.viewport_size().width.into(),
         );
         if revealed != self.view_settings.sidebar_revealed {
@@ -514,6 +513,7 @@ pub(super) fn sidebar_overlaps(window_width: f32) -> bool {
     window_width < BESIDE_MIN_WIDTH
 }
 
+/// Whether the pointer shows the sidebar, with `y` measured from the top bar.
 fn sidebar_at_pointer(revealed: bool, x: f32, y: f32, width: f32) -> bool {
     if sidebar_overlaps(width) {
         return revealed;
@@ -521,7 +521,7 @@ fn sidebar_at_pointer(revealed: bool, x: f32, y: f32, width: f32) -> bool {
     if revealed {
         x <= SIDEBAR_WIDTH
     } else {
-        x <= 24. && y > TOP_BAR_HEIGHT
+        x <= 24. && y > 0.
     }
 }
 
@@ -540,8 +540,8 @@ mod tests {
 
     #[test]
     fn the_top_bar_does_not_reveal_the_sidebar() {
-        assert!(!sidebar_at_pointer(false, 0., TOP_BAR_HEIGHT, 1_000.));
-        assert!(sidebar_at_pointer(false, 0., TOP_BAR_HEIGHT + 1., 1_000.));
+        assert!(!sidebar_at_pointer(false, 0., 0., 1_000.));
+        assert!(sidebar_at_pointer(false, 0., 1., 1_000.));
     }
 
     #[test]

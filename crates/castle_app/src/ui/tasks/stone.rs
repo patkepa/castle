@@ -147,10 +147,10 @@ pub(in crate::ui) fn squares(
     on_white: bool,
     zoom: f32,
 ) -> Div {
-    div()
-        .flex()
-        .gap(px(STEP_GAP * zoom))
-        .children(done.into_iter().map(|done| step_square(done, on_white, zoom)))
+    div().flex().gap(px(STEP_GAP * zoom)).children(
+        done.into_iter()
+            .map(|done| step_square(done, on_white, zoom)),
+    )
 }
 
 pub(in crate::ui) fn step_square(done: bool, on_white: bool, zoom: f32) -> Div {
@@ -266,7 +266,12 @@ pub(super) fn due_column(task: &Task, today: NaiveDate, on_white: bool) -> Div {
 /// How far left of the steps the crack in a stuck task's stone is, and how
 /// far it leans. Neighbors don't crack in the same place.
 fn crack(task: &Task) -> Option<(f32, f32)> {
-    let odd = task.id.bytes().fold(0_u32, |sum, byte| sum + u32::from(byte)) % 2 == 1;
+    let odd = task
+        .id
+        .bytes()
+        .fold(0_u32, |sum, byte| sum + u32::from(byte))
+        % 2
+        == 1;
     stuck(task).then_some(if odd { (86., -LEAN) } else { (44., LEAN) })
 }
 

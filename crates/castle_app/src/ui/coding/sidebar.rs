@@ -13,9 +13,7 @@ use crate::{
     },
 };
 use gpui::{Anchor, AnyElement, Div, FontWeight, Role, SharedString, Stateful, div, rgb};
-use gpui_kit::component::{
-    menu::{ContextMenuExt, DropdownMenu, PopupMenu},
-};
+use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu};
 use std::path::Path;
 
 /// Width of each hover action at the end of a row.
@@ -227,8 +225,12 @@ impl CastleApp {
             let collapsed = category.collapsed(&self.coding.projects.saved);
             list = list.child(self.category_header(category, threads.len(), &threads, cx));
             if !collapsed {
+                let branches: HashSet<_> = threads
+                    .iter()
+                    .map(|&index| self.coding.branch(&self.coding.threads[index]))
+                    .collect();
                 for index in threads {
-                    list = list.child(self.code_thread_row(index, cx));
+                    list = list.child(self.code_thread_row(index, branches.len() > 1, cx));
                 }
             }
         }
@@ -311,7 +313,9 @@ impl CastleApp {
                 div()
                     .flex_none()
                     .when(!collapsed, |arrow| {
-                        arrow.opacity(0.).group_hover(group, |arrow| arrow.opacity(1.))
+                        arrow
+                            .opacity(0.)
+                            .group_hover(group, |arrow| arrow.opacity(1.))
                     })
                     .child(disclosure(!collapsed, 12, MUTED)),
             )
@@ -327,7 +331,8 @@ impl CastleApp {
             }))
     }
 
-    fn code_thread_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+    /// `branches` says whether the threads around this one are on different ones.
+    fn code_thread_row(&self, index: usize, branches: bool, cx: &mut Context<Self>) -> AnyElement {
         let coding = &self.coding;
         let thread = &coding.threads[index];
         let checkout = thread.checkout().map(Path::to_owned);
@@ -355,7 +360,7 @@ impl CastleApp {
         let detail = [
             going,
             mixed.then(|| thread.agent.name().to_owned()),
-            (!branch.is_empty()).then(|| branch.clone()),
+            (branches && !branch.is_empty()).then(|| branch.clone()),
         ];
         let detail = detail.into_iter().flatten().collect::<Vec<_>>().join(", ");
         let selected = index == coding.selected;
@@ -547,17 +552,19 @@ impl CastleApp {
                 Some((agent, cursor.clone()))
             })
         {
-            list = list.child(button("code-recent-more", "Load older threads").text_color(rgb(MUTED)).on_click(
-                cx.listener(move |app, _, _, cx| {
-                    app.coding.backend_mut(agent).cursors.remove(folder.path());
-                    let action = Action::More {
-                        folder: folder.clone(),
-                        cursor: cursor.clone(),
-                    };
-                    app.coding.send_to(agent, action);
-                    cx.notify();
-                }),
-            ));
+            list = list.child(
+                button("code-recent-more", "Load older threads")
+                    .text_color(rgb(MUTED))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.coding.backend_mut(agent).cursors.remove(folder.path());
+                        let action = Action::More {
+                            folder: folder.clone(),
+                            cursor: cursor.clone(),
+                        };
+                        app.coding.send_to(agent, action);
+                        cx.notify();
+                    })),
+            );
         }
         list
     }

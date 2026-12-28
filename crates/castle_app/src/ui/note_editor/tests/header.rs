@@ -179,6 +179,8 @@ fn tags_can_be_added_suggested_and_removed(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     cx.simulate_input("seaside");
     press("note-add-tag", cx);
+    assert!(cx.debug_bounds("note-remove-tag-0").is_none());
+    press("note-add-tag", cx);
     press("note-remove-tag-0", cx);
     library.app.update(cx, |app, cx| app.save_open_note(cx));
     library.settle(cx);
@@ -281,7 +283,7 @@ fn tab_visits_tag_and_property_controls_without_indenting_the_body(cx: &mut Test
     library.settle(cx);
     press("note-title", cx);
     let mut previous = cx.update(|window, cx| window.focused(cx));
-    for label in ["Remove tag morning", "Add a tag", "Expand properties"] {
+    for label in ["Notes", "Edit tags", "Expand properties"] {
         cx.simulate_keystrokes("tab");
         cx.update(|window, cx| {
             let tree = window.debug_a11y_tree_json().unwrap();
@@ -302,6 +304,16 @@ fn tab_visits_tag_and_property_controls_without_indenting_the_body(cx: &mut Test
     cx.simulate_event(gpui::KeyUpEvent { keystroke });
     library.settle(cx);
     assert!(cx.debug_bounds("note-input-color").is_some());
+    // Expanding properties also exposes the existing tag's remove button.
+    cx.simulate_keystrokes("tab");
+    cx.update(|window, _| {
+        assert!(
+            window
+                .debug_a11y_tree_json()
+                .unwrap()
+                .contains("Remove tag morning")
+        );
+    });
     cx.simulate_keystrokes("tab cmd-a");
     cx.simulate_input("green");
     cx.simulate_keystrokes("tab tab");

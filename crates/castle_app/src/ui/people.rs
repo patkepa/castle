@@ -32,11 +32,11 @@ use url::Url;
 
 use super::{
     CastleApp,
-    brick::{GAP, INK, Place, aside, pointed},
-    controls::{choice_button, focus_ring},
     actions::{
         FitPeopleGraph, OpenSelected, TogglePeopleSimulation, ZoomInPeopleGraph, ZoomOutPeopleGraph,
     },
+    brick::{GAP, INK, Place, aside, pointed},
+    controls::{choice_button, focus_ring},
     form_factor::FormFactor,
     icons::motion,
     panel::edge,
@@ -688,15 +688,12 @@ impl CastleApp {
             );
         }
         let profile = selected.map(|node| self.profile_panel(library, &index, node, cx).h_full());
-        page.child(
-            body.child(main.flex_1())
-                .child(super::motion::inspector(
-                    "people-profile",
-                    PROFILE_WIDTH,
-                    NAV,
-                    profile,
-                )),
-        )
+        page.child(body.child(main.flex_1()).child(super::motion::inspector(
+            "people-profile",
+            PROFILE_WIDTH,
+            NAV,
+            profile,
+        )))
     }
 
     fn render_people_graph(&self, view: &RelationshipView, cx: &mut Context<Self>) -> AnyElement {
@@ -725,7 +722,8 @@ impl CastleApp {
             if Some(target) == focus {
                 neighbors[source] = true;
             }
-            let Some(line) = viewport.clip_edge(positions[source] * scale, positions[target] * scale)
+            let Some(line) =
+                viewport.clip_edge(positions[source] * scale, positions[target] * scale)
             else {
                 continue;
             };
@@ -737,13 +735,10 @@ impl CastleApp {
             );
             lines.push(style, line);
         }
-        let focused = data
-            .nodes
-            .iter()
-            .position(|entry| {
-                let handle = &self.people.node_focus[entry.id.as_ref()];
-                self.people.focused_node.as_ref() == Some(handle)
-            });
+        let focused = data.nodes.iter().position(|entry| {
+            let handle = &self.people.node_focus[entry.id.as_ref()];
+            self.people.focused_node.as_ref() == Some(handle)
+        });
         let named = if scale >= data.roomy_zoom {
             vec![true; data.nodes.len()]
         } else {
@@ -883,12 +878,12 @@ impl CastleApp {
                 this.toggle_people_simulation(cx)
             }))
             .on_action(cx.listener(|this, _: &FitPeopleGraph, _, cx| this.fit_people_graph(cx)))
-            .on_action(cx.listener(|this, _: &ZoomInPeopleGraph, _, cx| {
-                this.zoom_people_graph(1.2, cx)
-            }))
-            .on_action(cx.listener(|this, _: &ZoomOutPeopleGraph, _, cx| {
-                this.zoom_people_graph(0.84, cx)
-            }))
+            .on_action(
+                cx.listener(|this, _: &ZoomInPeopleGraph, _, cx| this.zoom_people_graph(1.2, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ZoomOutPeopleGraph, _, cx| this.zoom_people_graph(0.84, cx)),
+            )
             .flex_1()
             .min_h_0()
             .min_w_0()
@@ -964,11 +959,7 @@ impl CastleApp {
                 let amount = f32::from(event.delta.pixel_delta(px(24.)).y);
                 if amount.abs() > 0.5 {
                     let anchor = event.position - this.people.graph_scroll.bounds().origin;
-                    this.zoom_people_graph_at(
-                        (amount * 0.006).exp().clamp(0.75, 1.33),
-                        anchor,
-                        cx,
-                    );
+                    this.zoom_people_graph_at((amount * 0.006).exp().clamp(0.75, 1.33), anchor, cx);
                     cx.stop_propagation();
                 }
             }))

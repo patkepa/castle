@@ -914,10 +914,8 @@ impl gpui::Render for TextInput {
             | TextInputKind::SheetCell
             | TextInputKind::FormField(_) => {
                 // These lie on a stone that already shows where the field is.
-                let on_stone = matches!(
-                    self.kind,
-                    TextInputKind::Search | TextInputKind::TaskSearch
-                );
+                let on_stone =
+                    matches!(self.kind, TextInputKind::Search | TextInputKind::TaskSearch);
                 base.flex()
                     .items_center()
                     .h(px(if self.kind == TextInputKind::Palette {
@@ -968,11 +966,7 @@ impl gpui::Render for TextInput {
                                 field
                                     .rounded(px(5.))
                                     .border_1()
-                                    .border_color(if focused {
-                                        rgb(ACCENT)
-                                    } else {
-                                        rgb(FIELD)
-                                    })
+                                    .border_color(if focused { rgb(ACCENT) } else { rgb(FIELD) })
                                     .bg(rgb(FIELD))
                             })
                             .text_size(px(UI_SIZE))

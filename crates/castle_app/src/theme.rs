@@ -30,8 +30,7 @@ pub(crate) const LOOSE_EDGE: u32 = 0x4c4c4c;
 pub(crate) const ACCENT: u32 = 0x9c9c9c;
 /// Words and icons that have to stand out.
 pub(crate) const ACCENT_HOVER: u32 = 0xececec;
-/// The selected row in a sidebar or panel, and any other under the pointer.
-pub(crate) const ROW_ON: u32 = 0x1e1e1e;
+/// A sidebar or panel row under the pointer.
 pub(crate) const ROW_POINTED: u32 = 0x151515;
 /// Behind a name in a sentence that is pointed at.
 pub(crate) const LINK_POINTED: u32 = 0x2a2a2a;
@@ -102,7 +101,7 @@ pub(crate) fn init_kit(cx: &mut App) {
         theme.radius_lg = px(8.);
         theme.background = rgb(CANVAS).into();
         theme.foreground = rgb(TEXT).into();
-        theme.input = rgb(LINE).into();
+        theme.input = rgb(ACTIVE).into();
         theme.border = rgb(LINE).into();
         theme.ring = rgb(ACCENT).into();
         theme.muted_foreground = rgb(MUTED).into();

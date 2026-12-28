@@ -197,22 +197,27 @@ impl Instance for MapInstance {
                             .flex()
                             .justify_end()
                             .child(
-                                div().rounded(px(6.)).bg(rgb(RAISED)).max_w_full().overflow_hidden().child(
-                                    action(
-                                        "edit-selected-pin",
-                                        pin["label"]
-                                            .as_str()
-                                            .unwrap()
-                                            .chars()
-                                            .take(30)
-                                            .collect::<String>(),
-                                    )
-                                    .on_click(cx.listener(
-                                        move |this, _, window, cx| {
-                                            edit_form(this, Some(&pin), window, cx)
-                                        },
-                                    )),
-                                ),
+                                div()
+                                    .rounded(px(6.))
+                                    .bg(rgb(RAISED))
+                                    .max_w_full()
+                                    .overflow_hidden()
+                                    .child(
+                                        action(
+                                            "edit-selected-pin",
+                                            pin["label"]
+                                                .as_str()
+                                                .unwrap()
+                                                .chars()
+                                                .take(30)
+                                                .collect::<String>(),
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                edit_form(this, Some(&pin), window, cx)
+                                            }),
+                                        ),
+                                    ),
                             ),
                     )
                 })
@@ -310,9 +315,14 @@ impl MapInstance {
                                 .overflow_hidden()
                                 .child(div().truncate().child(title.clone()))
                                 .child(
-                                    div().text_size(px(12.5)).text_color(rgb(MUTED)).truncate().child(
-                                        format!("{}, {}", pin["latitude"], pin["longitude"]),
-                                    ),
+                                    div()
+                                        .text_size(px(12.5))
+                                        .text_color(rgb(MUTED))
+                                        .truncate()
+                                        .child(format!(
+                                            "{}, {}",
+                                            pin["latitude"], pin["longitude"]
+                                        )),
                                 ),
                         )
                         .child(

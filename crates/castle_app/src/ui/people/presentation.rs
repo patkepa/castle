@@ -1,10 +1,7 @@
 //! How people, groups and the lines between them look in the graph. People and
 //! groups are stones with their names, as big on the screen at any zoom.
 use super::{Edge, Kind};
-use crate::{
-    theme::*,
-    ui::brick::GAP,
-};
+use crate::{theme::*, ui::brick::GAP};
 use gpui::{
     AnyElement, App, Bounds, Context, Entity, FillOptions, FillRule, FontWeight, PathBuilder,
     PathStyle, Pixels, Point, SharedString, StyleRefinement, TextStyle, Window, canvas, point,

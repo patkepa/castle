@@ -456,9 +456,11 @@ impl CastleApp {
                             })),
                     ),
             )
-            .children(self.source_comments(t, &source.path, cx).into_iter().map(|comment| {
-                div().px(px(inset)).child(comment)
-            }))
+            .children(
+                self.source_comments(t, &source.path, cx)
+                    .into_iter()
+                    .map(|comment| div().px(px(inset)).child(comment)),
+            )
             .child(
                 div()
                     .debug_selector(|| "code-source".into())
@@ -466,7 +468,7 @@ impl CastleApp {
                     .min_h_0()
                     .overflow_hidden()
                     .text_size(px(11.5))
-                    .line_height(px(19.))
+                    .line_height(patch::LINE_HEIGHT)
                     .font_family(CODE_FONT)
                     .child(
                         uniform_list("code-source", lines.len(), move |visible, _, _| {

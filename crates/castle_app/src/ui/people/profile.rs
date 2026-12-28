@@ -1,8 +1,6 @@
 //! What Castle knows about a person or group: a few sentences, and what they
 //! are connected to.
 
-use castle_runtime::{CalendarEvent, CatalogNote, Task};
-use chrono::{Local, NaiveDate};
 use super::*;
 use crate::ui::{
     controls::panel_button,
@@ -10,6 +8,8 @@ use crate::ui::{
     sentence::{ASIDE, Sentence, Target, capitalized, count, day, day_name},
     tasks::readable_status,
 };
+use castle_runtime::{CalendarEvent, CatalogNote, Task};
+use chrono::{Local, NaiveDate};
 
 /// How many events a profile lists.
 const EVENTS: usize = 4;
@@ -64,7 +64,11 @@ fn describe_person(node: &RelationshipNode) -> Sentence {
         about = about.strong_list(&names(&ties));
     }
     if !places.is_empty() {
-        let from = if ties.is_empty() { "Known from" } else { "from" };
+        let from = if ties.is_empty() {
+            "Known from"
+        } else {
+            "from"
+        };
         about = about.words(from).strong_list(&names(&places));
     }
     if !about.is_empty() {
@@ -108,7 +112,10 @@ fn describe_group(index: &RelationshipIndex<'_>, node: &RelationshipNode) -> Sen
             .strong(groups)
             .words(".");
     }
-    match index.parent_of(&node.id).filter(|parent| parent.kind != Kind::Root) {
+    match index
+        .parent_of(&node.id)
+        .filter(|parent| parent.kind != Kind::Root)
+    {
         Some(parent) => Sentence::new("Part of")
             .strong(parent.label.clone())
             .words(", with")
@@ -290,14 +297,12 @@ impl CastleApp {
         });
         let people = people.collect::<Vec<_>>();
         div()
-            .child(
-                self.sentence("person-about", &about, ASIDE, cx)
-                    .mt(px(14.)),
-            )
+            .child(self.sentence("person-about", &about, ASIDE, cx).mt(px(14.)))
             .children(self.person_tasks(library, node, cx))
-            .children((!people.is_empty()).then(|| {
-                div().child(section_heading(heading)).children(people)
-            }))
+            .children(
+                (!people.is_empty())
+                    .then(|| div().child(section_heading(heading)).children(people)),
+            )
             .children(self.person_places(node, cx))
             .children(self.person_events(library, node, today, cx))
             .children(self.person_mentions(library, node, cx))
@@ -529,7 +534,10 @@ mod tests {
     #[test]
     fn a_profile_shows_a_note_without_repeating_the_name() {
         let ada = person("", "", "");
-        assert_eq!(without_title("\n# Ada\n\nMet at work.", &ada), "\n\nMet at work.");
+        assert_eq!(
+            without_title("\n# Ada\n\nMet at work.", &ada),
+            "\n\nMet at work."
+        );
         assert_eq!(without_title("# Adam\n\nText", &ada), "# Adam\n\nText");
         assert_eq!(without_title("Text", &ada), "Text");
     }

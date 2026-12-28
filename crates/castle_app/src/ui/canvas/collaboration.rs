@@ -71,7 +71,10 @@ impl OpenCanvas {
         self.drag.is_some()
             || self.tool.is_some()
             || self.drawing.tool.is_some()
-            || self.gesture.as_ref().is_some_and(|gesture| gesture.bounds().is_some())
+            || self
+                .gesture
+                .as_ref()
+                .is_some_and(|gesture| gesture.bounds().is_some())
     }
 
     fn interacting(&self, cx: &App) -> bool {

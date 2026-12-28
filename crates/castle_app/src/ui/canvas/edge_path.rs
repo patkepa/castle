@@ -209,7 +209,11 @@ impl EdgePath {
         let ahead = f32::from(to.x - from.x) * forth;
         if to_side == from_side {
             let far = to.x + px(stub * forth);
-            let turn = if forth > 0. { out.max(far) } else { out.min(far) };
+            let turn = if forth > 0. {
+                out.max(far)
+            } else {
+                out.min(far)
+            };
             Self::through([from, point(turn, from.y), point(turn, to.y), to])
         } else if to_side.sideways() {
             if ahead >= 0. {
@@ -246,6 +250,7 @@ impl EdgePath {
         &self.points[..self.count]
     }
 
+    #[cfg(test)]
     pub(super) fn start(&self) -> Point<Pixels> {
         self.points[0]
     }
@@ -314,6 +319,7 @@ impl EdgePath {
         self.end()
     }
 
+    #[cfg(test)]
     pub(super) fn at(&self, t: f32) -> Point<Pixels> {
         self.at_distance(self.length() * t)
     }
@@ -377,7 +383,10 @@ mod tests {
             between((0., 0.), (100., 40.), facing),
             [(0., 0.), (50., 0.), (50., 40.), (100., 40.)]
         );
-        assert_eq!(between((0., 0.), (100., 0.), facing), [(0., 0.), (100., 0.)]);
+        assert_eq!(
+            between((0., 0.), (100., 0.), facing),
+            [(0., 0.), (100., 0.)]
+        );
         let stacked = (Side::Bottom, Side::Top);
         assert_eq!(
             between((0., 0.), (40., 100.), stacked),

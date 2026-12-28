@@ -289,7 +289,9 @@ impl CastleApp {
             .child(agent_icon(selected))
             .child(div().truncate().min_w_0().text_size(px(13.)).child(label))
             // In the message box there are enough other shapes.
-            .when(!composer, |button| button.child(icon("chevron-down", 12, MUTED)));
+            .when(!composer, |button| {
+                button.child(icon("chevron-down", 12, MUTED))
+            });
         let app = cx.weak_entity();
         let agents = if !defaults && t.unsent() {
             Agent::ALL.to_vec()
@@ -396,7 +398,9 @@ impl CastleApp {
                     .disabled(!enabled)
                     .text_color(rgb(QUIET))
                     .child(div().text_size(px(13.)).child(label))
-                    .when(!composer, |button| button.child(icon("chevron-down", 12, MUTED)))
+                    .when(!composer, |button| {
+                        button.child(icon("chevron-down", 12, MUTED))
+                    })
                     .dropdown_menu_with_anchor(anchor, move |menu, _, _| {
                         let mut menu = menu.min_w(px(175.)).label("Reasoning effort");
                         for effort in &efforts {

@@ -9,11 +9,7 @@ use std::collections::{HashMap, HashSet};
 use castle_runtime::{AppSnapshot, CanvasEdge, JsonCanvas, Task, TaskRelationKind, TaskStatus};
 use gpui::Context;
 
-use super::{
-    CastleApp, OpenCanvas,
-    connections::Connection,
-    task_cards::task_for_node,
-};
+use super::{CastleApp, OpenCanvas, connections::Connection, task_cards::task_for_node};
 
 pub(super) mod menu;
 
@@ -201,9 +197,8 @@ fn task_cards<'a>(library: &'a AppSnapshot, data: &'a JsonCanvas) -> Vec<(&'a st
 /// a task still holding up another stands out, and one whose task is finished
 /// steps back. `from` is the task it leaves.
 pub(super) fn relation_ink(edge: &CanvasEdge, from: Option<&Task>) -> u32 {
-    let finished = from.is_some_and(|task| {
-        matches!(task.status, TaskStatus::Done | TaskStatus::Cancelled)
-    });
+    let finished =
+        from.is_some_and(|task| matches!(task.status, TaskStatus::Done | TaskStatus::Cancelled));
     match EdgeRelation::of(edge) {
         Some(_) if finished => 0x363636,
         Some(EdgeRelation::Blocks) => 0x7c7c7c,

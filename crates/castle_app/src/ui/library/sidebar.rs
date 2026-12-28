@@ -69,8 +69,9 @@ impl CastleApp {
                 let on_white = self
                     .brick
                     .is_on(&Place::Row(gpui::Element::id(&row).expect("sidebar row")));
-                let count = aside(entry.count.to_string())
-                    .when(selected && on_white, |count| count.text_color(rgb(SOFT_INK)));
+                let count = aside(entry.count.to_string()).when(selected && on_white, |count| {
+                    count.text_color(rgb(SOFT_INK))
+                });
                 self.library_context_target(row.child(count), destination.clone(), true, cx)
                     .debug_selector(|| format!("sidebar-section-{}", entry.id))
                     .on_click(cx.listener(move |this, _, _, cx| {

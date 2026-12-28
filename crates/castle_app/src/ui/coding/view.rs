@@ -187,7 +187,7 @@ impl CastleApp {
         } else {
             TEXT_INSET
         };
-        let place = (inset, review.is_none());
+        let place = (inset, review.is_none() && !coding.terminal_open());
         let mut body = div()
             .relative()
             .size_full()

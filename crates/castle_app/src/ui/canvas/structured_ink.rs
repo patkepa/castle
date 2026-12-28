@@ -101,7 +101,13 @@ fn build(group: &BoardRows, density: f32, window: &mut Window, cx: &mut App) -> 
             let run = style.to_run(text.len());
             let lines = window
                 .text_system()
-                .shape_text(text.clone().into(), px(CARD_TEXT), &[run], Some(cell.width), None)
+                .shape_text(
+                    text.clone().into(),
+                    px(CARD_TEXT),
+                    &[run],
+                    Some(cell.width),
+                    None,
+                )
                 .ok()?;
             let mut y = px(0.);
             for line in lines {

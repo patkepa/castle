@@ -62,13 +62,15 @@ pub(super) fn ink(active: &OpenCanvas, edge: &CanvasEdge, from: Option<&Task>) -
     if active.selected_edge.as_deref() == Some(edge.id.as_str()) {
         return ACCENT_HOVER;
     }
-    let color = edge.properties.get("color").and_then(|color| color.as_str());
+    let color = edge
+        .properties
+        .get("color")
+        .and_then(|color| color.as_str());
     if color.is_some() && EdgeRelation::of(edge).is_none() {
         return canvas_color(color, NEAR);
     }
-    let at_hand = |node: &String| {
-        active.selected.contains(node) || active.hovered.as_ref() == Some(node)
-    };
+    let at_hand =
+        |node: &String| active.selected.contains(node) || active.hovered.as_ref() == Some(node);
     if at_hand(&edge.from_node) || at_hand(&edge.to_node) {
         NEAR
     } else {
@@ -86,7 +88,10 @@ impl Mark {
     ) -> Option<Self> {
         let zoom = active.viewport.zoom;
         let relation = EdgeRelation::of(edge).filter(|_| zoom >= MARK_ZOOM);
-        let label = edge.properties.get("label").and_then(|label| label.as_str());
+        let label = edge
+            .properties
+            .get("label")
+            .and_then(|label| label.as_str());
         let label = label.filter(|label| !label.is_empty());
         if relation.is_none() && label.is_none() {
             return None;
@@ -165,7 +170,10 @@ impl Arrow {
         };
         // Any thinner, it would break up on the screen.
         let width = px((WIDTH * zoom).max(1.));
-        for piece in pieces.into_iter().filter(|piece| piece.end - piece.start > 0.5) {
+        for piece in pieces
+            .into_iter()
+            .filter(|piece| piece.end - piece.start > 0.5)
+        {
             let mut stroke = PathBuilder::stroke(width);
             if let Some(dash) = self.dash {
                 let dash = px((dash * zoom).max(1.));
@@ -284,7 +292,12 @@ impl CastleApp {
                 row.child(glyph.size(px(GLYPH * scale)))
             })
             .when_some(mark.label, |row, label| {
-                row.child(div().min_w_0().truncate().child(CanvasText::new(label, zoom)))
+                row.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(CanvasText::new(label, zoom)),
+                )
             })
             .when_some(described, |mark, described| {
                 mark.tooltip(move |_, cx| cx.new(|_| CanvasTooltip(described.clone())).into())

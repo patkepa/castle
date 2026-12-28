@@ -1,5 +1,6 @@
 use gpui::{
-    Context, MouseButton, NavigationDirection, Render, Window, deferred, div, prelude::*, px, rgb,
+    BoxShadow, Context, FontWeight, MouseButton, NavigationDirection, Render, Window, deferred,
+    div, prelude::*, px, rgb,
 };
 
 use super::{
@@ -16,9 +17,10 @@ use super::{
     file_dialog::ProjectSave,
     library_creation::EntryKind,
     motion,
+    panel::edge,
     route_history::HistoryDirection,
 };
-use crate::theme::{CANVAS, LINE, NAV, TEXT, UI_FONT, UI_LINE, UI_SIZE};
+use crate::theme::{CANVAS, TEXT, UI_FONT, UI_LINE, UI_SIZE};
 
 impl Render for CastleApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -72,7 +74,7 @@ impl Render for CastleApp {
         self.animate_sidebar(window, cx);
         self.animate_library(window, cx);
         self.animate_tasks(window, cx);
-        let search = self.render_search_palette(window, cx);
+        self.animate_search(window, cx);
         let feedback = self.library_context_feedback.clone().or_else(|| {
             self.library_state.checkpoint_pending().then(|| {
                 "Changes saved. Keep the project and its journal together while Castle retries the checkpoint.".into()
@@ -95,10 +97,24 @@ impl Render for CastleApp {
             self.hide_provider_player();
         }
         let fullscreen = self.prepare_playlist_fullscreen(window, cx);
+        let has_bar = fullscreen.is_none() && self.phone.is_none();
+        if has_bar {
+            let offline = !self.library_chooser_visible && self.project_cloud.offline();
+            self.brick.update_light(offline, window, cx);
+        }
+        let search = self.search_layer(has_bar, window, cx);
+        // How high the white has to fly when something covers the page.
+        let flight = if !has_bar {
+            None
+        } else if search.is_some() {
+            Some(3)
+        } else {
+            self.view_settings.covers_page().then_some(95)
+        };
         if self.on_tablet() {
             #[cfg(target_os = "ios")]
             if fullscreen.is_none() {
-                super::tablet::native::listen(window, cx);
+                super::tablet::native::listen(self.top_bar_height(), window, cx);
             }
             self.animate_app_swipe(fullscreen.is_some(), window, cx);
         }
@@ -335,12 +351,13 @@ impl Render for CastleApp {
                             ))
                             // Over the bar and the page, but under everything
                             // that can cover them.
-                            .child(self.brick.flight())
+                            .when(flight.is_none(), |row| row.child(self.brick.flight()))
                             .when(self.view_settings.narrow, |row| {
                                 row.children(self.render_sidebar_overlay(cx))
                             })
                             .map(|body| self.tablet_body(body, cx))
-                            .map(|body| self.app_swipe_body(body)),
+                            .map(|body| self.app_swipe_body(body))
+                            .children(self.search_dimming().map(deferred)),
                     ),
             ),
         }
@@ -349,22 +366,34 @@ impl Render for CastleApp {
             // Keep the outside click that dismisses the popover off the page underneath.
             shell.child(self.settings_overlay(window, cx))
         })
+        // The white goes to the search or the settings and back over the page.
+        .when_some(flight, |shell, priority| {
+            shell.child(deferred(self.brick.flight()).with_priority(priority))
+        })
         .when_some(toast, |shell, (message, shown)| {
+            // A stone that comes up from below the window.
+            let depth = BoxShadow::new(px(0.), px(14.), rgb(brick::GROUND).into());
             shell.child(deferred(
                 div()
                     .absolute()
-                    .bottom(px(6. + 10. * shown))
+                    .bottom(px(20. - 28. * (1. - shown)))
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
                     .opacity(shown)
-                    .debug_selector(|| "feedback-toast".into())
-                    .max_w(gpui::relative(0.9))
-                    .right_4()
-                    .p_3()
-                    .text_sm()
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(rgb(LINE))
-                    .bg(rgb(NAV))
-                    .child(message),
+                    .child(
+                        div()
+                            .debug_selector(|| "feedback-toast".into())
+                            .max_w(gpui::relative(0.9))
+                            .px(px(16.))
+                            .py(px(10.))
+                            .rounded(px(7.))
+                            .bg(rgb(brick::HELD))
+                            .shadow(vec![edge(), depth.blur_radius(px(40.))])
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(message),
+                    ),
             ))
         })
         .when_some(self.library_context.as_ref(), |shell, menu| {

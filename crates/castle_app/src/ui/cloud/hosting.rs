@@ -13,52 +13,57 @@ impl CastleApp {
     }
 
     pub(super) fn hosting_controls(&self, panel: &CloudPanel, cx: &mut Context<Self>) -> Div {
-        let mut view = div().flex().flex_col().gap_3();
+        let mut view = page();
         let status = self.launcher.host.status();
         if matches!(status, HostStatus::Busy) {
-            return view.child("Starting sync…");
+            return view.child(statement("Starting sync…"));
         }
         if let HostStatus::Failed(reason) = &status {
-            view = view.child(format!("Hosting unavailable. {reason}"));
+            view = view.child(
+                div()
+                    .text_color(rgb(DANGER))
+                    .child(format!("This computer can’t host right now. {reason}")),
+            );
         }
         if panel.loaded_from.is_none() {
             let (label, detail) = if panel.resume_host {
                 (
                     "Resume sync",
-                    "Restart this host to reconnect your paired devices.".to_owned(),
+                    "Resume sync on this computer to reconnect your paired devices.".to_owned(),
                 )
             } else if let Some(name) = self.project_to_host() {
                 (
                     "Pair device",
                     format!(
-                        "Sync “{name}” over Iroh. Scan the code with your iPad or iPhone, then approve it here."
+                        "Take “{name}” with you. Scan a code with your iPad or iPhone, then approve it here."
                     ),
                 )
             } else {
                 (
                     "Pair device",
-                    "Scan the code with your iPad or iPhone, then choose which projects to sync."
+                    "Scan a code with your iPad or iPhone, then choose which projects to sync."
                         .to_owned(),
                 )
             };
-            view = view.child(detail).child(
-                Button::new("cloud-host")
-                    .debug_selector(|| "cloud-host".into())
-                    .primary()
-                    .label(label)
-                    .disabled(panel.busy)
-                    .on_click(cx.listener(|app, _, _, cx| app.start_hosting(cx))),
+            view = view.child(statement(detail)).child(
+                actions().child(
+                    compact_button("cloud-host", label, true)
+                        .debug_selector(|| "cloud-host".into())
+                        .disabled(panel.busy)
+                        .on_click(cx.listener(|app, _, _, cx| app.start_hosting(cx))),
+                ),
             );
         }
-        view = view.child(div().text_sm().text_color(rgb(MUTED)).child(
+        view = view.child(div().text_color(rgb(MUTED)).child(
             "Keep this computer awake and Castle open. Changes save locally while offline.",
         ));
         if matches!(status, HostStatus::Running(_) | HostStatus::Failed(_)) {
             view = view.child(
-                Button::new("cloud-stop-host")
-                    .label("Stop hosting")
-                    .disabled(panel.busy)
-                    .on_click(cx.listener(|app, _, _, cx| app.stop_hosting(cx))),
+                actions().child(
+                    compact_button("cloud-stop-host", "Stop hosting", false)
+                        .disabled(panel.busy)
+                        .on_click(cx.listener(|app, _, _, cx| app.stop_hosting(cx))),
+                ),
             );
         }
         view

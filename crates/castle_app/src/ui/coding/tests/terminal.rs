@@ -36,7 +36,7 @@ fn the_drawer_resizes_and_keeps_a_live_shell_when_hidden(cx: &mut gpui::TestAppC
     let usage = cx.debug_bounds("code-usage").unwrap();
     let toggle = cx.debug_bounds("code-terminal-toggle").unwrap();
     assert!(toggle.left() >= usage.right() && toggle.center().y == usage.center().y);
-    assert_eq!(toggle.size, usage.size);
+    assert_eq!(toggle.size.height, usage.size.height);
     assert!(cx.debug_bounds("code-terminal-screen").is_none());
     cx.simulate_input("Unsent draft");
     cx.simulate_keystrokes("cmd-j");

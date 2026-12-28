@@ -24,6 +24,7 @@ pub(super) fn primary_action(id: &'static str, label: &'static str, cx: &App) ->
         .debug_selector(move || id.into())
         .small()
         .h(px(28.))
+        .px(px(12.))
         .rounded(px(5.))
         .label(label)
         .font_weight(FontWeight::MEDIUM)

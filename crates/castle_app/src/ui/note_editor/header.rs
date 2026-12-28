@@ -249,7 +249,11 @@ impl NoteEditor {
                 window.focus_prev(cx);
             }))
             .child(title_input)
-            .child(header.fields.render(&self.state, &self.host, away, window, cx))
+            .child(
+                header
+                    .fields
+                    .render(&self.state, &self.host, away, window, cx),
+            )
             .when_some(header.problem.clone(), |row, problem| {
                 row.child(
                     div()

@@ -67,10 +67,7 @@ impl CastleApp {
     fn graph_tools(&self, cx: &mut Context<Self>) -> [Div; 5] {
         let running = self.people.simulation_running;
         let tool = |id, icon, label| glyph_button(id, icon, label, false, cx);
-        let (still, moves) = (
-            ("play", "Resume simulation"),
-            ("pause", "Pause simulation"),
-        );
+        let (still, moves) = (("play", "Resume simulation"), ("pause", "Pause simulation"));
         let (icon, label) = if running { moves } else { still };
         [
             tool("graph-zoom-in", "zoom-in", "Zoom in")
@@ -93,7 +90,11 @@ impl CastleApp {
 
     /// What the graph and the lists show: the grouping, its groups and the
     /// lines between people.
-    pub(super) fn people_filters(&self, view: &RelationshipView, cx: &mut Context<Self>) -> Filters {
+    pub(super) fn people_filters(
+        &self,
+        view: &RelationshipView,
+        cx: &mut Context<Self>,
+    ) -> Filters {
         let choices = [("known_from", "Known from"), ("relation", "Relation")];
         let groupings = choices.map(|(key, label)| {
             let chosen = self.people.grouping == key;
@@ -169,7 +170,11 @@ impl CastleApp {
         let lines = [
             ("Show hierarchy", "Hierarchy", PeopleFlag::Connections),
             ("Show departments", "Departments", PeopleFlag::Departments),
-            ("Person relations", "Person relations", PeopleFlag::Relations),
+            (
+                "Person relations",
+                "Person relations",
+                PeopleFlag::Relations,
+            ),
             ("Note links", "Note links", PeopleFlag::Links),
         ]
         .map(|(id, label, flag)| {

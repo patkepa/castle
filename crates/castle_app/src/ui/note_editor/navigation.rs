@@ -1,7 +1,9 @@
 //! Map a heading or mention in the compiled reader copy to the corresponding
 //! block of the editable note. Never use compiled byte offsets in the source.
 
-use castle_runtime::{ATOM, Atom, Block, Content, MarkKind, Position, ResolvedNoteLink, github_slug};
+use castle_runtime::{
+    ATOM, Atom, Block, Content, MarkKind, Position, ResolvedNoteLink, github_slug,
+};
 use gpui::{AnyElement, App, Context, ListOffset, MouseButton, div, prelude::*, px};
 use markdown::mdast::Node;
 
@@ -33,7 +35,10 @@ impl NoteEditor {
         let here = head.filter(|_| self.sharing_caret && self.pen_is_shown());
         let here = here.unwrap_or(top).min(blocks.len().saturating_sub(1));
         let above = blocks.iter().take(here + 1);
-        above.filter(|block| is_listed(block)).count().checked_sub(1)
+        above
+            .filter(|block| is_listed(block))
+            .count()
+            .checked_sub(1)
     }
 
     pub(super) fn jump_to(&mut self, anchor: &str, cx: &mut Context<Self>) {

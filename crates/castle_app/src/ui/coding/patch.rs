@@ -15,7 +15,7 @@ pub(super) const REMOVED: u32 = STILL;
 const ADDED_GROUND: u32 = 0x242424;
 const NUMBER: u32 = 0x575757;
 const CODE_SIZE: Pixels = px(11.5);
-const LINE_HEIGHT: Pixels = px(21.);
+pub(super) const LINE_HEIGHT: Pixels = px(21.);
 const SIGN_WIDTH: Pixels = px(24.);
 const FILE_INSET: Pixels = px(7.);
 /// The room above another file.
@@ -242,10 +242,7 @@ fn row(line: &Line<SharedString>, extension: &str, gutter: Option<Pixels>, first
             .pb(FILE_INSET)
             .font_family(UI_FONT)
             .text_color(rgb(QUIET)),
-        Line::Gap => div()
-            .px_3()
-            .text_color(rgb(NUMBER))
-            .child("⋯"),
+        Line::Gap => div().px_3().text_color(rgb(NUMBER)).child("⋯"),
         Line::Code(change, number, text) => {
             let (sign, ink, ground) = match change {
                 Change::Added => ("+", ADDED, Some(ADDED_GROUND)),
@@ -264,13 +261,7 @@ fn row(line: &Line<SharedString>, extension: &str, gutter: Option<Pixels>, first
                 .when_some(ground, |row, ground| row.bg(rgb(ground)))
                 .text_color(rgb(ink))
                 .children(gutter.map(|width| line_number(*number, width)))
-                .child(
-                    div()
-                        .flex_none()
-                        .w(SIGN_WIDTH)
-                        .text_center()
-                        .child(sign),
-                )
+                .child(div().flex_none().w(SIGN_WIDTH).text_center().child(sign))
                 .child(div().flex_1().min_w_0().pr_3().child(code))
         }
     }

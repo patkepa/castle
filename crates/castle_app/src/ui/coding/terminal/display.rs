@@ -2,7 +2,7 @@
 //! shaping text. Adjacent cells with matching attributes share a GPUI line.
 use alacritty_terminal::{
     term::{RenderableContent, cell::Flags, color::Colors, point_to_viewport},
-    vte::ansi::{Color, CursorShape, NamedColor, Rgb},
+    vte::ansi::{Color, CursorShape, Rgb},
 };
 use gpui::{
     App, Bounds, ElementInputHandler, Entity, FontStyle, FontWeight, Pixels, TextAlign, TextRun,
@@ -10,7 +10,10 @@ use gpui::{
 };
 
 use super::{Terminal, session::Size};
-use crate::theme::*;
+use crate::{
+    theme::*,
+    ui::brick::{INK, Place},
+};
 
 pub(super) const LINE_HEIGHT: Pixels = px(18.);
 const FONT_SIZE: Pixels = px(13.);
@@ -92,9 +95,9 @@ struct Span {
     style: Style,
 }
 
-fn spans(content: RenderableContent<'_>, focused: bool) -> Vec<Span> {
+/// `on_white` says whether the white already stands in for a block cursor.
+fn spans(content: RenderableContent<'_>, on_white: bool) -> Vec<Span> {
     let mut spans: Vec<Span> = vec![];
-    let caret = resolve(Color::Named(NamedColor::Cursor), content.colors);
     for cell in content.display_iter {
         let flags = cell.flags;
         if flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
@@ -112,12 +115,12 @@ fn spans(content: RenderableContent<'_>, focused: bool) -> Vec<Span> {
             bg = unpack(0x404040);
             fg = unpack(TEXT);
         }
-        if focused
+        if on_white
             && content.cursor.point == cell.point
             && content.cursor.shape == CursorShape::Block
         {
-            bg = caret;
-            fg = unpack(CANVAS);
+            bg = unpack(PANEL);
+            fg = unpack(INK);
         }
         let c = if flags.contains(Flags::HIDDEN) || cell.c.is_control() {
             ' '
@@ -215,7 +218,13 @@ impl Span {
 }
 
 impl Terminal {
-    fn layout(&mut self, bounds: Bounds<Pixels>, window: &Window) -> (Vec<Span>, CursorShape, u32) {
+    /// Takes what is on the screen and asks for the white where the cursor is.
+    fn layout(
+        &mut self,
+        place: Place,
+        bounds: Bounds<Pixels>,
+        window: &Window,
+    ) -> (Vec<Span>, Option<Bounds<Pixels>>) {
         let fonts = window.text_system();
         self.bounds = bounds;
         self.cell_width = fonts
@@ -230,12 +239,6 @@ impl Terminal {
         let focused = self.focus.is_focused(window) && window.is_window_active() && !self.exited;
         let grid = self.session.grid.lock();
         let content = grid.renderable_content();
-        let shape = if !focused {
-            CursorShape::Hidden
-        } else {
-            content.cursor.shape
-        };
-        let color = pack(resolve(Color::Named(NamedColor::Cursor), content.colors));
         if let Some(pos) = point_to_viewport(content.display_offset, content.cursor.point) {
             self.cursor = Bounds::new(
                 bounds.origin
@@ -246,20 +249,39 @@ impl Terminal {
                 size(self.cell_width, LINE_HEIGHT),
             );
         }
-        (spans(content, focused), shape, color)
+        let mut cursor = focused.then_some(self.cursor);
+        match (content.cursor.shape, &mut cursor) {
+            (CursorShape::Hidden, cursor) => *cursor = None,
+            (CursorShape::Beam, Some(cursor)) => cursor.size.width = px(2.),
+            (CursorShape::Underline | CursorShape::HollowBlock, Some(cursor)) => {
+                cursor.origin.y += LINE_HEIGHT - px(2.);
+                cursor.size.height = px(2.);
+            }
+            _ => {}
+        }
+        let on_white = cursor.is_some() && self.brick.is_on(&place);
+        if let Some(cursor) = cursor {
+            self.brick.offer(place, cursor, window);
+        }
+        (spans(content, on_white), cursor)
     }
 }
 
 pub(super) fn screen(view: Entity<Terminal>) -> impl IntoElement {
     let measure = view.clone();
+    let place = Place::Caret(view.entity_id().as_u64());
+    let asked = place.clone();
     canvas(
-        move |bounds, window, cx| measure.update(cx, |term, _| term.layout(bounds, window)),
-        move |bounds, (spans, shape, color), window, cx| {
+        move |bounds, window, cx| measure.update(cx, |term, _| term.layout(asked, bounds, window)),
+        move |bounds, (spans, white), window, cx| {
             let term = view.read(cx);
             let width = term.cell_width;
             let focus = term.focus.clone();
-            let mut cursor = term.cursor;
+            let cursor = term.cursor;
             let marked = term.marked.clone();
+            if let Some(white) = white.filter(|_| marked.is_empty()) {
+                term.brick.clone().paint_at(&place, white, px(1.), window);
+            }
             window.handle_input(&focus, ElementInputHandler::new(bounds, view.clone()), cx);
             for span in spans {
                 span.paint(bounds, width, window, cx);
@@ -277,17 +299,7 @@ pub(super) fn screen(view: Entity<Terminal>) -> impl IntoElement {
                     },
                 }
                 .paint(cursor, width, window, cx);
-                return;
             }
-            match shape {
-                CursorShape::Beam => cursor.size.width = px(2.),
-                CursorShape::Underline | CursorShape::HollowBlock => {
-                    cursor.origin.y += LINE_HEIGHT - px(2.);
-                    cursor.size.height = px(2.);
-                }
-                _ => return,
-            }
-            window.paint_quad(fill(cursor, rgb(color)));
         },
     )
     .size_full()

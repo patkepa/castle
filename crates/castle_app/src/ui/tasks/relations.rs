@@ -72,16 +72,6 @@ pub(in crate::ui) fn relation_menu_label(kind: TaskRelationKind) -> &'static str
     }
 }
 
-pub(in crate::ui) fn relation_icon(kind: TaskRelationKind) -> &'static str {
-    match kind {
-        TaskRelationKind::Parent => "arrow-top-right",
-        TaskRelationKind::Child => "diagram-tree",
-        TaskRelationKind::BlockedBy => "time",
-        TaskRelationKind::Blocking => "arrow-right",
-        TaskRelationKind::Related => "link",
-    }
-}
-
 /// The ids of the tasks `task` has as `kind`.
 pub(in crate::ui) fn related_ids(task: &Task, kind: TaskRelationKind) -> Vec<&str> {
     match kind {
@@ -495,7 +485,9 @@ impl CastleApp {
             let finished = |other: &&&Task| other.status == TaskStatus::Done;
             let progress = (kind == TaskRelationKind::Child).then(|| {
                 let done = related.iter().filter(finished).count();
-                div().figures().child(format!("{done} of {}", related.len()))
+                div()
+                    .figures()
+                    .child(format!("{done} of {}", related.len()))
             });
             section = section.child(section_heading(relation_heading(kind)).children(progress));
             for other in related {
@@ -521,22 +513,16 @@ impl CastleApp {
             section = match layout {
                 RelationLayout::Inline => section.child(picker),
                 RelationLayout::Inspector => {
-                    let popup = afloat(picker.w(px(328.)))
-                        .occlude()
-                        .on_mouse_down_out(
-                            cx.listener(|this, _, _, cx| this.close_relation_picker(cx)),
-                        );
+                    let popup = afloat(picker.w(px(328.))).occlude().on_mouse_down_out(
+                        cx.listener(|this, _, _, cx| this.close_relation_picker(cx)),
+                    );
                     section.relative().child(
-                        div()
-                            .absolute()
-                            .bottom_0()
-                            .right_0()
-                            .child(gpui::deferred(
-                                gpui::anchored()
-                                    .anchor(gpui::Anchor::TopRight)
-                                    .snap_to_window()
-                                    .child(popup),
-                            )),
+                        div().absolute().bottom_0().right_0().child(gpui::deferred(
+                            gpui::anchored()
+                                .anchor(gpui::Anchor::TopRight)
+                                .snap_to_window()
+                                .child(popup),
+                        )),
                     )
                 }
             };
@@ -582,14 +568,20 @@ impl CastleApp {
                     .min_w_0()
                     .truncate()
                     .cursor_pointer()
-                    .text_color(rgb(if other.status.is_closed() { MUTED } else { TEXT }))
+                    .text_color(rgb(if other.status.is_closed() {
+                        MUTED
+                    } else {
+                        TEXT
+                    }))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.close_relation_picker(cx);
                         this.select_task(&open, window, cx);
                     }))
                     .child(other.title.clone()),
             )
-            .when(editable, |line| line.child(self.revealed(row).child(remove)))
+            .when(editable, |line| {
+                line.child(self.revealed(row).child(remove))
+            })
             .into_any_element()
     }
 

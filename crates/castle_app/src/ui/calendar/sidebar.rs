@@ -210,7 +210,10 @@ impl CastleApp {
                             this.open_upcoming(note_id.clone(), true, date, window, cx);
                         })),
                 )
-                .child(self.sentence("next-event-about", &about, ASIDE, cx).mt(px(8.))),
+                .child(
+                    self.sentence("next-event-about", &about, ASIDE, cx)
+                        .mt(px(8.)),
+                ),
         )
     }
 
@@ -279,10 +282,18 @@ impl CastleApp {
             _ => time_label(item.start),
         };
         let id = SharedString::from(format!("upcoming-{date}-{note_id}"));
-        let mark = item.task.map(|task| task_mark(task, false).into_any_element());
+        let mark = item
+            .task
+            .map(|task| task_mark(task, false).into_any_element());
         self.sidebar_row(id, mark, item.title.to_owned(), false)
             .aria_label(item.label(date))
-            .child(div().flex_none().figures().text_color(rgb(MUTED)).child(time))
+            .child(
+                div()
+                    .flex_none()
+                    .figures()
+                    .text_color(rgb(MUTED))
+                    .child(time),
+            )
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open_upcoming(note_id.clone(), is_event, date, window, cx);
             }))
@@ -290,9 +301,7 @@ impl CastleApp {
 }
 
 /// The first event among what comes, and its day.
-fn next_event<'a, 'b>(
-    days: &'b [(NaiveDate, Vec<Item<'a>>)],
-) -> Option<(NaiveDate, &'b Item<'a>)> {
+fn next_event<'a, 'b>(days: &'b [(NaiveDate, Vec<Item<'a>>)]) -> Option<(NaiveDate, &'b Item<'a>)> {
     days.iter().find_map(|(date, items)| {
         let event = items.iter().find(|item| item.kind == ItemKind::Event)?;
         Some((*date, event))

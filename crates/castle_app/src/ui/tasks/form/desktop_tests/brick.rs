@@ -1,4 +1,4 @@
-//! The white block marks the selected task, or the current tab without one.
+//! The white block marks the selected task, or the active group without one.
 
 use super::{drag::show_board, *};
 use crate::ui::{brick::POINTED, form_factor::FormFactor};
@@ -78,11 +78,11 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
 }
 
 #[gpui::test]
-fn the_white_flies_from_the_tab_to_the_selected_task(cx: &mut gpui::TestAppContext) {
+fn the_white_flies_from_today_to_the_selected_task(cx: &mut gpui::TestAppContext) {
     exercise_tasks(cx, |_, cx, _| {
         click(cx, "app-calendar");
         settle(cx);
-        let calendar = stone(cx, "app-calendar");
+        let calendar = stone(cx, "calendar-today-heading");
         assert_eq!(white(cx), [calendar]);
 
         click(cx, "app-tasks");
@@ -92,9 +92,10 @@ fn the_white_flies_from_the_tab_to_the_selected_task(cx: &mut gpui::TestAppConte
             let strips = white(cx);
             assert!(strips.len() > 1, "{strips:?}");
             let row = stone(cx, FIRST);
-            passed_between |= strips
-                .iter()
-                .any(|strip| strip.top() > calendar.bottom() && strip.bottom() < row.top());
+            passed_between |= strips.iter().any(|strip| {
+                let width = strip.size.width;
+                width > calendar.size.width && width < row.size.width
+            });
         }
         assert!(passed_between);
         settle(cx);
@@ -103,22 +104,23 @@ fn the_white_flies_from_the_tab_to_the_selected_task(cx: &mut gpui::TestAppConte
 }
 
 #[gpui::test]
-fn the_white_stays_on_the_tab_without_a_selected_task(cx: &mut gpui::TestAppContext) {
+fn the_white_follows_the_group_and_then_the_selected_card(cx: &mut gpui::TestAppContext) {
     exercise_tasks(cx, |app, cx, session| {
         settle(cx);
         assert_eq!(white(cx), [stone(cx, FIRST)]);
         cx.update(|window, cx| window.click("close-task-inspector", cx));
         settle(cx);
         assert!(app.read_with(cx, |app, _| app.tasks.selected.is_none()));
-        let tasks = stone(cx, "app-tasks");
+        let tasks = stone(cx, "task-selected-group");
         assert_eq!(white(cx), [tasks]);
 
-        // Cards on the board don't take it either.
+        // A selected card takes the white from the active group.
         show_board(&app, cx, session);
         cx.simulate_keystrokes("shift-down");
         settle(cx);
-        assert!(app.read_with(cx, |app, _| app.tasks.selected.is_some()));
-        assert_eq!(white(cx), [tasks]);
+        assert!(app.read_with(cx, |app, _| app.task_selected("task_explore_castle")));
+        assert_eq!(white(cx), [stone(cx, "task-card-task_explore_castle")]);
+        assert_eq!(settle(cx), 0);
     });
 }
 
@@ -159,6 +161,72 @@ fn stones_get_darker_away_from_the_white(cx: &mut gpui::TestAppContext) {
         assert_eq!(gray(cx, NEXT), 37);
         assert!(gray(cx, "task-list-task_2") < 34);
         assert!(gray(cx, "task-list-task_9") < 20);
+    });
+}
+
+#[gpui::test]
+fn losing_activation_outlines_the_selection_and_returning_restores_it(
+    cx: &mut gpui::TestAppContext,
+) {
+    exercise_tasks(cx, |_, cx, _| {
+        settle(cx);
+        let row = stone(cx, FIRST);
+        let next = stone(cx, NEXT);
+        let bright = gray(cx, next);
+        assert_eq!(white(cx), [row]);
+        cx.deactivate_window();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let area = row.scale(window.scale_factor());
+            assert!(window.painted_quads().iter().any(|q| {
+                q.bounds == area && q.border_color == rgb(crate::ui::brick::WHITE).into()
+            }));
+        });
+        assert!(white(cx).is_empty());
+        assert!(gray(cx, next) < bright);
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        settle(cx);
+        assert_eq!(white(cx), [row]);
+        assert_eq!(gray(cx, next), bright);
+    });
+}
+
+#[gpui::test]
+fn offline_sync_dims_the_light_and_reduce_motion_keeps_it_steady(cx: &mut gpui::TestAppContext) {
+    exercise_tasks(cx, |app, cx, _| {
+        settle(cx);
+        let next = stone(cx, NEXT);
+        let normal = gray(cx, next);
+        // Keep the session's two-second poll from replacing our simulated status.
+        let client = app.update(cx, |app, _| app.client.take());
+        let sync = |cx: &mut VisualTestContext, offline| {
+            app.update(cx, |app, cx| {
+                app.project_cloud.simulate_offline(offline);
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        sync(cx, true);
+        let dim = gray(cx, next);
+        assert!(dim < normal);
+        let mut dipped = false;
+        for _ in 0..32 {
+            advance_frame(cx, 100);
+            dipped |= gray(cx, next) < dim;
+        }
+        assert!(dipped);
+        cx.update(|window, cx| {
+            cx.set_reduce_motion(true);
+            window.render_frame(cx);
+        });
+        for _ in 0..32 {
+            advance_frame(cx, 100);
+            assert_eq!(gray(cx, next), dim);
+        }
+        sync(cx, false);
+        assert_eq!(gray(cx, next), normal);
+        app.update(cx, |app, _| app.client = client);
     });
 }
 
@@ -229,7 +297,7 @@ fn the_white_moves_on_when_its_task_disappears(cx: &mut gpui::TestAppContext) {
         cx.run_until_parked();
         assert!(app.read_with(cx, |app, _| app.tasks.selected.is_none()));
         settle(cx);
-        let tasks = stone(cx, "app-tasks");
+        let tasks = stone(cx, "task-selected-group");
         assert_eq!(white(cx), [tasks]);
     });
 }
@@ -263,9 +331,43 @@ fn repeated_arrows_turn_the_white_without_a_jump(cx: &mut gpui::TestAppContext) 
 }
 
 #[gpui::test]
-fn a_dragged_task_keeps_light_words(cx: &mut gpui::TestAppContext) {
+fn long_lists_follow_keyboard_jumps_scroll_and_filtering(cx: &mut gpui::TestAppContext) {
+    exercise_list(cx, 150, |app, cx, _, _| {
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        settle(cx);
+        let list = app.read_with(cx, |app, _| app.tasks.list_scroll.clone());
+        let last = "task-list-task_149";
+        assert!(cx.debug_bounds(last).is_none());
+        cx.simulate_keystrokes("end");
+        settle(cx);
+        let at_end = stone(cx, last);
+        assert!(list.bounds().contains(&at_end.center()));
+        assert_eq!(white(cx), [at_end]);
+        assert!(cx.debug_bounds(FIRST).is_none());
+
+        // Scroll away from the focused row, then jump back to the top.
+        list.set_offset(point(px(0.), -list.max_offset().y / 2.));
+        cx.update(|window, cx| window.render_frame(cx));
+        assert!(
+            list.bounds()
+                .contains(&stone(cx, "task-list-task_74").center())
+        );
+        cx.simulate_keystrokes("home");
+        settle(cx);
+        assert_eq!(white(cx), [stone(cx, FIRST)]);
+        assert!(list.bounds().contains(&stone(cx, FIRST).center()));
+        cx.simulate_keystrokes("end cmd-f");
+        cx.simulate_input("Explore");
+        settle(cx);
+        assert!(list.bounds().contains(&stone(cx, FIRST).center()));
+        assert_eq!(white(cx), [stone(cx, FIRST)]);
+    });
+}
+
+#[gpui::test]
+fn a_dragged_task_keeps_its_mark_visible_on_dark_ground(cx: &mut gpui::TestAppContext) {
     exercise_with_events(cx, |app, cx, session, events| {
-        // The line through a finished task has the color of its words.
+        // A finished task has a solid mark on both its row and the drag preview.
         let done = session
             .client()
             .create_task(CreateTaskInput {
@@ -287,34 +389,40 @@ fn a_dragged_task_keeps_light_words(cx: &mut gpui::TestAppContext) {
         }
         let row = &*format!("task-list-{done}").leak();
         cx.update(|window, cx| window.render_frame(cx));
-        let words = |cx: &mut VisualTestContext| {
+        let mark = |cx: &mut VisualTestContext, bounds: Bounds<Pixels>| {
+            let at = point(bounds.left() + px(24.), bounds.center().y);
             cx.update(|window, _| {
-                let mut colors = Vec::new();
-                for line in window.painted_underlines() {
-                    if !colors.contains(&line.color) {
-                        colors.push(line.color);
-                    }
-                }
-                colors
+                let scale = window.scale_factor();
+                window
+                    .painted_quads()
+                    .iter()
+                    .rev()
+                    .find_map(|quad| {
+                        (quad.bounds.contains(&at.scale(scale))
+                            && quad.bounds.size.width == px(14.).scale(scale))
+                        .then(|| quad.background.as_solid())
+                        .flatten()
+                        .filter(|color| color.a > 0.)
+                    })
+                    .expect("completed task mark")
             })
         };
-        let light: Hsla = rgb(MUTED).into();
-        let dark: Hsla = rgb(0x565656).into();
-        assert_eq!(words(cx), [light]);
+        let light: Hsla = rgb(STILL).into();
+        let dark: Hsla = rgb(crate::ui::brick::SOFT_INK).into();
+        let original = stone(cx, row);
+        assert_eq!(mark(cx, original), light);
 
         click(cx, row);
         settle(cx);
         let stone = stone(cx, row);
         assert_eq!(white(cx), [stone]);
-        assert_eq!(words(cx), [dark]);
+        assert_eq!(mark(cx, stone), dark);
 
-        cx.simulate_mouse_down(stone.center(), Left, Default::default());
         let away = stone.center() - point(px(0.), px(90.));
-        cx.simulate_mouse_move(away, Left, Default::default());
-        cx.update(|window, cx| window.render_frame(cx));
-        assert!(cx.debug_bounds("task-drag-preview").is_some());
-        // The row itself stays in the list, on white and half transparent.
-        assert_eq!(words(cx), [dark.opacity(0.4), light]);
+        let preview = drag::drag(cx, stone, away);
+        assert!(!preview.intersects(&stone));
+        assert_eq!(mark(cx, stone), dark.opacity(0.4));
+        assert_eq!(mark(cx, preview), light);
         cx.simulate_mouse_up(stone.center(), Left, Default::default());
     });
 }
@@ -361,7 +469,7 @@ fn the_drop_line_stays_in_the_gap_between_two_rows(cx: &mut gpui::TestAppContext
         settle(cx);
         let above = white(cx)[0];
         let below = stone(cx, NEXT);
-        assert_eq!(below.top() - above.bottom(), px(3.));
+        assert_eq!(below.top() - above.bottom(), px(2.));
         let start = stone(cx, "task-list-task_2").center();
         cx.simulate_mouse_down(start, Left, Default::default());
         cx.simulate_mouse_move(start - point(px(0.), px(20.)), Left, Default::default());
@@ -400,24 +508,25 @@ fn a_dragged_task_is_brighter_than_the_rows_it_passes(cx: &mut gpui::TestAppCont
 }
 
 #[gpui::test]
-fn pressing_a_row_draws_no_focus_line(cx: &mut gpui::TestAppContext) {
+fn a_pressed_row_keeps_focus_when_switching_to_the_keyboard(cx: &mut gpui::TestAppContext) {
     exercise_tasks(cx, |_, cx, _| {
         settle(cx);
         let row = stone(cx, NEXT);
-        let line = |cx: &mut VisualTestContext| {
-            cx.update(|window, cx| {
-                window.render_frame(cx);
-                let row = row.scale(window.scale_factor());
-                window.painted_quads().iter().any(|quad| {
-                    quad.border_color == rgb(ACCENT).into() && quad.bounds.intersects(&row)
-                })
-            })
-        };
         cx.simulate_mouse_down(row.center(), Left, Default::default());
-        assert!(!line(cx));
-        // The row has the focus, which the keyboard needs to see.
+        let focused = cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(!window.last_input_was_keyboard());
+            let row = row.scale(window.scale_factor());
+            assert!(!window.painted_quads().iter().any(|quad| {
+                quad.border_color == rgb(ACCENT).into() && quad.bounds.intersects(&row)
+            }));
+            window.focused(cx).unwrap()
+        });
         cx.simulate_keystrokes("f13");
-        assert!(line(cx));
+        cx.update(|window, _| {
+            assert!(window.last_input_was_keyboard());
+            assert!(focused.is_focused(window));
+        });
         cx.simulate_mouse_up(row.center(), Left, Default::default());
     });
 }

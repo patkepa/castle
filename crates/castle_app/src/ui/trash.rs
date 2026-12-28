@@ -3,16 +3,35 @@ use chrono::{DateTime, Local};
 use gpui::{
     AnyElement, Context, FontWeight, PromptButton, PromptLevel, Window, div, prelude::*, px, rgb,
 };
-use gpui_kit::component::{Disableable, button::Button};
+use gpui_kit::component::Disableable;
 
 use super::{
     CastleApp,
+    controls::{choice_button, compact_button},
     icons::icon,
     library::note_directory,
     note_editor::session::Leave,
     route_history::{Destination, Navigation},
+    sentence::day,
 };
 use crate::{route::Route, theme::*};
+
+/// What something in the trash is called.
+fn name(item: &TrashItem) -> String {
+    let file = || item.original_path.rsplit('/').next().unwrap_or_default();
+    item.title.clone().unwrap_or_else(|| file().to_owned())
+}
+
+/// Where something was and when it went into the trash.
+fn whereabouts(item: &TrashItem, now: DateTime<Local>) -> String {
+    let path = &item.original_path;
+    let Some(time) = DateTime::from_timestamp_millis(item.deleted_ms) else {
+        return format!("Was at {path}");
+    };
+    let time = time.with_timezone(&Local);
+    let day = day(time.date_naive(), now.date_naive());
+    format!("Was at {path}, deleted {day} at {}", time.format("%-H:%M"))
+}
 
 #[derive(Default)]
 pub(super) struct TrashPanel {
@@ -84,135 +103,66 @@ impl CastleApp {
 
     pub(super) fn render_trash(&self, panel: &TrashPanel, cx: &mut Context<Self>) -> AnyElement {
         let busy = panel.loading;
-        let mut list = div()
-            .id("trash-items")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll();
-        for (index, item) in panel.items.iter().enumerate() {
-            let item = item.clone();
-            let date = DateTime::from_timestamp_millis(item.deleted_ms)
-                .map(|date| {
-                    date.with_timezone(&Local)
-                        .format("%b %-d, %Y · %H:%M")
-                        .to_string()
-                })
-                .unwrap_or_default();
-            let name = item.title.clone().unwrap_or_else(|| {
-                item.original_path
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or_default()
-                    .to_owned()
-            });
+        let empty = panel.items.is_empty();
+        let about = match (&panel.error, &panel.notice) {
+            (Some(error), _) => div().text_color(rgb(DANGER)).child(error.clone()),
+            (_, Some(notice)) => div().text_color(rgb(TEXT)).child(notice.clone()),
+            _ if busy => div().child("Looking through the Trash…"),
+            _ if empty => div().child("Nothing is in the Trash."),
+            _ => div().child("Things you restore go back to where they were."),
+        };
+        let tools = [
+            choice_button("trash-refresh", "Refresh", false, cx)
+                .disabled(busy)
+                .on_click(cx.listener(|app, _, _, cx| app.update_trash(None, cx))),
+            choice_button("trash-close", "Done", true, cx).on_click(cx.listener(
+                |app, _, window, cx| {
+                    app.hide_library_chooser(cx);
+                    app.focus_shell(window, cx);
+                },
+            )),
+        ];
+        let now = Local::now();
+        let rows = panel.items.iter().enumerate().map(|(index, item)| {
             let glyph = if item.folder {
                 "folder-open"
             } else {
                 "document"
             };
-            list = list.child(
-                div()
-                    .flex()
-                    .gap_3()
-                    .items_center()
-                    .py_3()
-                    .border_b_1()
-                    .border_color(rgb(LINE_SOFT))
-                    .child(icon(glyph, 18, TEXT_SECONDARY))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .text_sm()
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .truncate()
-                                    .child(name),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(TEXT_SECONDARY))
-                                    .child(item.original_path.clone()),
-                            )
-                            .child(div().text_xs().text_color(rgb(MUTED)).child(date)),
-                    )
-                    .child(
-                        Button::new(("restore-trash", index))
-                            .label("Restore")
-                            .disabled(busy)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.update_trash(Some(item.clone()), cx)
-                            })),
-                    ),
-            );
-        }
-        div()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .bg(rgb(CANVAS))
-            .text_color(rgb(TEXT))
-            .flex()
-            .justify_center()
-            .px_4()
-            .pt(px(48.))
-            .pb_4()
-            .child(
-                div()
-                    .max_w(px(720.))
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .items_center()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .text_2xl()
-                                    .font_weight(FontWeight::BOLD)
-                                    .child("Trash"),
-                            )
-                            .child(
-                                Button::new("trash-refresh")
-                                    .label("Refresh")
-                                    .disabled(busy)
-                                    .on_click(
-                                        cx.listener(|app, _, _, cx| app.update_trash(None, cx)),
-                                    ),
-                            )
-                            .child(
-                                Button::new("trash-close")
-                                    .label("Done")
-                                    .on_click(cx.listener(|app, _, window, cx| {
-                                        app.hide_library_chooser(cx);
-                                        app.focus_shell(window, cx);
-                                    })),
-                            ),
-                    )
-                    .child(div().text_sm().text_color(rgb(MUTED)).child(
-                        "Restored items return to their original locations in this project.",
-                    ))
-                    .when_some(panel.error.clone(), |view, error| {
-                        view.child(div().text_sm().text_color(rgb(DANGER)).child(error))
-                    })
-                    .when_some(panel.notice.clone(), |view, notice| {
-                        view.child(div().text_sm().text_color(rgb(ACCENT_HOVER)).child(notice))
-                    })
-                    .when(busy, |view| view.child("Updating Trash…"))
-                    .when(
-                        !busy && panel.items.is_empty() && panel.error.is_none(),
-                        |view| view.child(div().py_10().child("Trash is empty.")),
-                    )
-                    .child(list),
-            )
-            .into_any_element()
+            let item = item.clone();
+            self.detail_row(format!("trash-item-{index}"))
+                .min_h(px(54.))
+                .child(icon(glyph, 16, MUTED))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .child(
+                            div()
+                                .truncate()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(TEXT))
+                                .child(name(&item)),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(12.5))
+                                .line_height(px(18.))
+                                .text_color(rgb(MUTED))
+                                .child(whereabouts(&item, now)),
+                        ),
+                )
+                .child(
+                    compact_button(("restore-trash", index), "Restore", false)
+                        .h(px(28.))
+                        .disabled(busy)
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.update_trash(Some(item.clone()), cx)
+                        })),
+                )
+        });
+        self.room("trash-items", "Trash", about, tools, div().children(rows))
     }
 
     pub(super) fn confirm_note_removal(
@@ -339,5 +289,31 @@ impl CastleApp {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeDelta;
+
+    #[test]
+    fn things_in_the_trash_say_where_they_were_and_when_they_went() {
+        let now = Local::now();
+        let mut item = TrashItem {
+            id: "1".into(),
+            title: None,
+            original_path: "projects/old idea.md".into(),
+            deleted_ms: (now - TimeDelta::days(1)).timestamp_millis(),
+            folder: false,
+        };
+        let time = (now - TimeDelta::days(1)).format("%-H:%M");
+        assert_eq!(name(&item), "old idea.md");
+        assert_eq!(
+            whereabouts(&item, now),
+            format!("Was at projects/old idea.md, deleted yesterday at {time}")
+        );
+        item.title = Some("Old idea".into());
+        assert_eq!(name(&item), "Old idea");
     }
 }

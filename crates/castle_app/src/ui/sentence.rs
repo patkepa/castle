@@ -3,9 +3,7 @@
 use std::{iter::Peekable, rc::Rc};
 
 use chrono::{Datelike, NaiveDate};
-use gpui::{
-    AnyElement, Context, Div, Role, SharedString, Window, div, prelude::*, px, rgb,
-};
+use gpui::{AnyElement, Context, Div, Role, SharedString, Window, div, prelude::*, px, rgb};
 
 use super::CastleApp;
 use crate::{route::Route, theme::*};
@@ -85,14 +83,17 @@ impl Sentence {
     /// "One", "one and two" or "one, two and three".
     pub(super) fn strong_list(self, names: &[&str]) -> Self {
         let last = names.len().saturating_sub(1);
-        names.iter().enumerate().fold(self, |sentence, (index, name)| {
-            let sentence = match index {
-                0 => sentence,
-                _ if index == last => sentence.words("and"),
-                _ => sentence.words(","),
-            };
-            sentence.strong(*name)
-        })
+        names
+            .iter()
+            .enumerate()
+            .fold(self, |sentence, (index, name)| {
+                let sentence = match index {
+                    0 => sentence,
+                    _ if index == last => sentence.words("and"),
+                    _ => sentence.words(","),
+                };
+                sentence.strong(*name)
+            })
     }
 
     pub(super) fn name(mut self, name: impl Into<String>, target: Target) -> Self {
@@ -101,11 +102,14 @@ impl Sentence {
     }
 
     pub(super) fn and(self, other: Self) -> Self {
-        other.0.into_iter().fold(self, |sentence, phrase| match phrase {
-            Phrase::Words(words) => sentence.words(words),
-            Phrase::Strong(words) => sentence.strong(words),
-            Phrase::Name(name, target) => sentence.name(name, target),
-        })
+        other
+            .0
+            .into_iter()
+            .fold(self, |sentence, phrase| match phrase {
+                Phrase::Words(words) => sentence.words(words),
+                Phrase::Strong(words) => sentence.strong(words),
+                Phrase::Name(name, target) => sentence.name(name, target),
+            })
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -135,8 +139,8 @@ fn closes(words: &str) -> bool {
 fn next_mark<'a>(
     phrases: &mut Peekable<impl Iterator<Item = (usize, &'a Phrase)>>,
 ) -> (&'a str, &'a str) {
-    let next = phrases
-        .next_if(|(_, phrase)| matches!(phrase, Phrase::Words(words) if closes(words)));
+    let next =
+        phrases.next_if(|(_, phrase)| matches!(phrase, Phrase::Words(words) if closes(words)));
     match next {
         Some((_, Phrase::Words(words))) => words.split_at(1),
         _ => ("", ""),
@@ -189,9 +193,7 @@ impl CastleApp {
                     let (first, last) = text.rsplit_once(' ').unwrap_or(("", text));
                     let bright = |word: String| div().text_color(rgb(TEXT)).child(word);
                     let first = first.split_whitespace();
-                    words.extend(
-                        first.map(|word| bright(format!("{word} ")).into_any_element()),
-                    );
+                    words.extend(first.map(|word| bright(format!("{word} ")).into_any_element()));
                     let (mark, rest) = next_mark(&mut phrases);
                     words.push(match mark {
                         // A space of its own would be a little wider.

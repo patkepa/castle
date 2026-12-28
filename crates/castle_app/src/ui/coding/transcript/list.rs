@@ -13,13 +13,18 @@ use gpui::{
 use super::{Activity, CastleApp, TEXT_END, Thread, patch, pending, progress, toolbar_button};
 use crate::ui::coding::Action;
 
+struct StepStats {
+    patch_len: usize,
+    counts: (usize, usize),
+}
+
 pub(in crate::ui::coding) struct Transcript {
     pub list: ListState,
     /// The optional "Load earlier messages" row precedes turn zero.
     older: bool,
     summaries: Vec<OnceCell<patch::Stats>>,
     /// How much a step added and removed, for as long as its patch is.
-    steps: RefCell<HashMap<(usize, usize), (usize, (usize, usize))>>,
+    steps: RefCell<HashMap<(usize, usize), StepStats>>,
 }
 
 impl Default for Transcript {
@@ -41,6 +46,16 @@ impl Transcript {
         self.summaries.resize_with(count, OnceCell::new);
         self.list.reset(count + usize::from(self.older));
         self.follow();
+    }
+
+    /// Keeps everything in view where it is while something there opens. At
+    /// its end, the list would show the end of what opened instead.
+    pub fn hold(&self) {
+        let list = &self.list;
+        if list.logical_scroll_top().item_ix >= list.item_count() {
+            list.scroll_by(-list.viewport_bounds().size.height);
+        }
+        list.pause_following_tail();
     }
 
     /// Splicing above the viewport keeps the same turn and pixel offset
@@ -82,13 +97,18 @@ impl Transcript {
 
     pub(super) fn step_stats(&self, at: (usize, usize), patch: &str) -> (usize, usize) {
         let mut steps = self.steps.borrow_mut();
-        let known = steps.get(&at).filter(|(length, _)| *length == patch.len());
-        if let Some((_, counts)) = known {
-            return *counts;
+        if let Some(known) = steps.get(&at).filter(|step| step.patch_len == patch.len()) {
+            return known.counts;
         }
         let stats = patch::stats(patch);
         let counts = (stats.added, stats.removed);
-        steps.insert(at, (patch.len(), counts));
+        steps.insert(
+            at,
+            StepStats {
+                patch_len: patch.len(),
+                counts,
+            },
+        );
         counts
     }
 

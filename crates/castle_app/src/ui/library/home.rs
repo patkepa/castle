@@ -14,11 +14,12 @@ use std::{
 use castle_runtime::{AppSnapshot, CatalogNote};
 use chrono::Local;
 use gpui::{
-    AnyElement, Context, Div, FontWeight, ObjectFit, SharedString, Stateful, Window,
-    div, img, prelude::*, px, relative, rgb,
+    AnyElement, Context, Div, FontWeight, ObjectFit, SharedString, Stateful, Window, div, img,
+    prelude::*, px, relative, rgb,
 };
 use regex::Regex;
 
+use super::view::ENTRY;
 use crate::{
     route::Route,
     theme::*,
@@ -29,10 +30,8 @@ use crate::{
         notes::inline_image_path,
         preview::opening,
         sentence::OPENING,
-        top_bar::TOP_BAR_HEIGHT,
     },
 };
-use super::view::ENTRY;
 pub(in crate::ui) use greeting::edited;
 use greeting::greeting;
 
@@ -107,11 +106,36 @@ pub(super) enum Kind {
 }
 
 const COURSES: [Course; 5] = [
-    Course { height: 172., stones: 3, narrowest: 210., kind: Kind::Large },
-    Course { height: 104., stones: 4, narrowest: 180., kind: Kind::Medium },
-    Course { height: 62., stones: 5, narrowest: 150., kind: Kind::Small },
-    Course { height: 44., stones: 6, narrowest: 130., kind: Kind::Title },
-    Course { height: 38., stones: 6, narrowest: 130., kind: Kind::Quiet },
+    Course {
+        height: 172.,
+        stones: 3,
+        narrowest: 210.,
+        kind: Kind::Large,
+    },
+    Course {
+        height: 104.,
+        stones: 4,
+        narrowest: 180.,
+        kind: Kind::Medium,
+    },
+    Course {
+        height: 62.,
+        stones: 5,
+        narrowest: 150.,
+        kind: Kind::Small,
+    },
+    Course {
+        height: 44.,
+        stones: 6,
+        narrowest: 130.,
+        kind: Kind::Title,
+    },
+    Course {
+        height: 38.,
+        stones: 6,
+        narrowest: 130.,
+        kind: Kind::Quiet,
+    },
 ];
 /// The share of the page that always stays open above the wall.
 const SKY: f32 = 0.41;
@@ -180,7 +204,7 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let now = Local::now();
-        let height = f32::from(window.viewport_size().height) - TOP_BAR_HEIGHT - GAP;
+        let height = f32::from(window.viewport_size().height) - self.top_bar_height() - GAP;
         let width = self.page_width(window) - 2. * GAP;
         let notes = library.recent_notes(24);
         let wall = courses(width, height, notes.len());
@@ -297,8 +321,8 @@ impl CastleApp {
             Kind::Medium => (HEAD_FONT, 15., 20.),
             _ => (UI_FONT, UI_SIZE, UI_LINE),
         };
-        let face = matches!(kind, Kind::Large | Kind::Medium)
-            .then(|| self.note_face(library, note));
+        let face =
+            matches!(kind, Kind::Large | Kind::Medium).then(|| self.note_face(library, note));
         let picture = face.as_ref().and_then(|face| face.picture.clone());
         // Beside a picture there is only room for the title.
         let tall = kind == Kind::Large || picture.is_some();
@@ -313,7 +337,9 @@ impl CastleApp {
             .when(matches!(kind, Kind::Small | Kind::Title), |title| {
                 title.font_weight(FontWeight::SEMIBOLD)
             })
-            .when(kind == Kind::Quiet, |title| title.font_weight(FontWeight::MEDIUM))
+            .when(kind == Kind::Quiet, |title| {
+                title.font_weight(FontWeight::MEDIUM)
+            })
             .map(|title| match tall {
                 true => title.line_clamp(2).text_ellipsis(),
                 false => title.truncate(),
@@ -434,7 +460,7 @@ mod tests {
             assert!(height - used >= SMALLEST_SKY, "{height}: {used}");
         }
         let stones = |height| courses(1_194., height, 100).len();
-        assert_eq!([stones(669.), stones(740.), stones(807.)], [3, 4, 5]);
+        assert_eq!([stones(600.), stones(669.), stones(740.)], [3, 4, 5]);
     }
 
     #[test]

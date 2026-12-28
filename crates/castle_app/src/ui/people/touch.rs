@@ -198,8 +198,10 @@ impl CastleApp {
                                                 start,
                                                 target: DragTarget::Node {
                                                     id: node.id.to_string(),
-                                                    x: f32::from(node.bounds.center().x) / people.zoom,
-                                                    y: f32::from(node.bounds.center().y) / people.zoom,
+                                                    x: f32::from(node.bounds.center().x)
+                                                        / people.zoom,
+                                                    y: f32::from(node.bounds.center().y)
+                                                        / people.zoom,
                                                 },
                                             });
                                     }

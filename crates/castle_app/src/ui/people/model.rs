@@ -90,14 +90,15 @@ impl<'a> RelationshipIndex<'a> {
 
     /// The people the selected one is connected to, by name.
     pub fn contacts(&self) -> Vec<&'a RelationshipNode> {
-        let peers = self.peers.iter().filter_map(|id| self.nodes.get(id).copied());
+        let peers = self
+            .peers
+            .iter()
+            .filter_map(|id| self.nodes.get(id).copied());
         by_name(peers.filter(|node| node.kind == Kind::Person))
     }
 }
 
-fn by_name<'a>(
-    people: impl Iterator<Item = &'a RelationshipNode>,
-) -> Vec<&'a RelationshipNode> {
+fn by_name<'a>(people: impl Iterator<Item = &'a RelationshipNode>) -> Vec<&'a RelationshipNode> {
     let mut people = people.collect::<Vec<_>>();
     people.sort_by(|left, right| castle_runtime::locale_compare(&left.label, &right.label));
     people
@@ -126,9 +127,7 @@ pub(super) fn people<'a>(
     query: &str,
 ) -> Vec<&'a RelationshipNode> {
     by_name(view.nodes.iter().filter(|node| {
-        node.kind == Kind::Person
-            && visible_category(node, excluded)
-            && matches_query(node, query)
+        node.kind == Kind::Person && visible_category(node, excluded) && matches_query(node, query)
     }))
 }
 

@@ -185,7 +185,9 @@ impl CastleApp {
                 .h((height / 4.).clamp(px(3.), px(8.)))
                 .flex()
                 .justify_center()
-                .when(edge == Part::Start, |area| area.top_0().items_start().pt(px(2.)))
+                .when(edge == Part::Start, |area| {
+                    area.top_0().items_start().pt(px(2.))
+                })
                 // The stone ends before the gap to the next one.
                 .when(edge == Part::End, |area| {
                     area.bottom_0().items_end().pb(px(GAP + 2.))

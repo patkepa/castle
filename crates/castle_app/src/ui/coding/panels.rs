@@ -1,6 +1,6 @@
 use super::*;
 use super::{
-    composer::tool,
+    composer::{FIELD_INSET, tool},
     settings::section,
     view::{caption, column, row},
 };
@@ -12,7 +12,7 @@ use crate::{
         panel::PANEL_INSET,
     },
 };
-use gpui::{Div, ElementId, SharedString, div, rgb};
+use gpui::{Div, ElementId, SharedString, div, relative, rgb};
 use gpui_kit::component::{Disableable, button::Button, input::Textarea};
 
 /// A row of a panel that opens something. Its words line up with the others.
@@ -33,6 +33,16 @@ fn filling(text: impl Into<SharedString>) -> Div {
         .text_size(px(UI_SIZE))
         .text_color(rgb(QUIET))
         .child(text.into())
+}
+
+/// A thread and, at the end of its row, something about it.
+fn thread_line(title: impl Into<SharedString>, about: impl Into<SharedString>) -> Div {
+    row().w_full().child(filling(title).flex_1()).child(
+        caption(about.into())
+            .flex_none()
+            .max_w(relative(0.4))
+            .truncate(),
+    )
 }
 
 impl CastleApp {
@@ -115,12 +125,12 @@ impl CastleApp {
                 .p_0()
                 .text_size(px(14.))
                 .line_height(px(22.));
-            let cursor = self.code_cursor(&t.field, window, cx);
+            let cursor = self.brick.cursor(&t.field, 19., window, cx);
             view = view.child(
                 div()
                     .flex_none()
-                    .px(px(14.))
-                    .py(px(10.))
+                    .px(px(14. - FIELD_INSET))
+                    .py(px(4.))
                     .rounded(px(5.))
                     .bg(rgb(FIELD))
                     .child(div().relative().w_full().child(field).children(cursor)),
@@ -186,13 +196,14 @@ impl CastleApp {
         for (i, t) in threads {
             let (status, color) = t.status(cx);
             let folder = t.folder_name().unwrap_or_default();
-            let title = format!("{folder} · {}", t.list_title(cx));
+            let title = t.list_title(cx);
             view = view.child(
                 line(("code-active", i))
                     .debug_selector(move || format!("code-active-{i}"))
-                    .accessibility_label(format!("{title} {status}"))
-                    .child(filling(title))
-                    .child(caption(status).text_color(rgb(color)))
+                    .accessibility_label(format!("{title}, {folder} {status}"))
+                    .child(thread_line(title, folder).when(!status.is_empty(), |line| {
+                        line.child(caption(status).flex_none().text_color(rgb(color)))
+                    }))
                     .on_click(cx.listener(move |app, _, window, cx| {
                         app.select_thread(i, window, cx);
                     })),
@@ -352,16 +363,16 @@ impl CastleApp {
 
     fn code_find(&self, t: &Thread, cx: &mut Context<Self>) -> Div {
         let query = t.field.read(cx).value().trim().to_lowercase();
-        let mut list = column().gap(px(2.)).child(section("Threads in this project"));
+        let mut list = column().gap(px(2.)).child(section("Threads"));
         let mut matches = 0;
         for (i, thread) in self.coding.threads.iter().enumerate() {
             let folder = thread.folder_name().unwrap_or_default();
-            let title = format!("{folder} · {}", thread.list_title(cx));
-            if title.to_lowercase().contains(&query) {
+            let title = thread.list_title(cx);
+            if format!("{folder} {title}").to_lowercase().contains(&query) {
                 matches += 1;
                 list = list.child(
                     line(("code-match", i))
-                        .child(filling(title))
+                        .child(thread_line(title, folder))
                         .on_click(cx.listener(move |app, _, window, cx| {
                             app.coding.current_mut().panel = Panel::None;
                             app.select_thread(i, window, cx);

@@ -25,7 +25,7 @@ use super::{
 };
 use crate::theme::*;
 use crate::ui::{
-    brick,
+    brick::{self, Brick},
     controls::{button, icon_button, toolbar_button, words},
     icons::glyph,
     motion,
@@ -101,9 +101,16 @@ impl Coding {
         let path = self.threads.get(self.selected)?.checkout()?;
         self.terminals.by_checkout.get(path)
     }
+
+    /// Whether the selected thread's terminal is showing.
+    pub(super) fn terminal_open(&self) -> bool {
+        self.terminal().is_some_and(|slot| slot.open)
+    }
 }
 
 struct Terminal {
+    /// The white is the cursor while the terminal has the keyboard.
+    brick: Brick,
     session: Session,
     focus: FocusHandle,
     folder: Workspace,
@@ -212,6 +219,7 @@ impl CastleApp {
                 return;
             }
         };
+        let brick = self.brick.clone();
         let view = cx.new(|cx: &mut Context<Terminal>| {
             let updates = cx.spawn(async move |view, cx| {
                 while wake.recv().await.is_ok() {
@@ -228,6 +236,7 @@ impl CastleApp {
                 });
             });
             Terminal {
+                brick,
                 session,
                 focus: cx.focus_handle(),
                 folder,
@@ -344,14 +353,12 @@ impl CastleApp {
                         cx.notify();
                     }),
                 )
-                .child(
-                    div().absolute().inset_0().top(px(brick::GAP)).child(
-                        self.brick.stone(None).back().corners(Corners {
-                            bottom_right: brick::OUTER_CORNER,
-                            ..Corners::all(brick::CORNER)
-                        }),
-                    ),
-                )
+                .child(div().absolute().inset_0().top(px(brick::GAP)).child(
+                    self.brick.stone(None).back().corners(Corners {
+                        bottom_right: brick::OUTER_CORNER,
+                        ..Corners::all(brick::CORNER)
+                    }),
+                ))
                 .child(
                     div()
                         .id("code-terminal-resize")
@@ -381,17 +388,13 @@ impl CastleApp {
             .gap_0()
             .child(conversation.flex_1().min_h_0().overflow_hidden())
             .child(
-                div()
-                    .relative()
-                    .flex_none()
-                    .overflow_hidden()
-                    .with_spring(
-                        "code-terminal-slide",
-                        SpringAnimation::new(motion::PANEL_SLIDE)
-                            .to(target)
-                            .with_epsilon(0.004),
-                        move |slot, shown| slot.h(height * shown).children(panel),
-                    ),
+                div().relative().flex_none().overflow_hidden().with_spring(
+                    "code-terminal-slide",
+                    SpringAnimation::new(motion::PANEL_SLIDE)
+                        .to(target)
+                        .with_epsilon(0.004),
+                    move |slot, shown| slot.h(height * shown).children(panel),
+                ),
             )
     }
 }

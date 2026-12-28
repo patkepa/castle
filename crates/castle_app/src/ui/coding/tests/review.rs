@@ -510,7 +510,7 @@ fn a_file_opens_at_the_line_a_link_names(cx: &mut gpui::TestAppContext) {
         let source = app.coding.current().repo.source.as_ref().unwrap();
         assert_eq!(source.lines.len(), 900);
         let top = -source.scroll.0.borrow().base_handle.offset().y;
-        let line = px(19. * 699.);
+        let line = patch::LINE_HEIGHT * 699.;
         assert!(top < line && line < top + shown, "{top} {shown}");
     });
     session.shutdown();

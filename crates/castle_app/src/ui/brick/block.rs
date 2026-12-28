@@ -6,7 +6,7 @@ use std::{rc::Rc, time::Instant};
 use gpui::{Bounds, Corners, Pixels, Point, SpringConfig, SpringState, point, px};
 
 use super::{
-    CORNER, Place,
+    CORNER, Glitch, Place,
     castle::{self, Part},
 };
 
@@ -37,6 +37,7 @@ pub(super) struct Block {
     flight: Option<Flight>,
     /// What the castle comes apart into.
     pub(super) castle: Rc<[Part]>,
+    pub(super) glitch: Glitch,
 }
 
 impl Block {
@@ -66,7 +67,9 @@ impl Block {
 
     /// The pieces of a block on its way, or nothing while it rests.
     pub(super) fn strips(&self) -> Vec<Strip> {
-        self.flight.as_ref().map_or_else(Vec::new, Flight::strips)
+        self.flight.as_ref().map_or_else(Vec::new, |flight| {
+            flight.strips(self.glitch.amount().min(1.35))
+        })
     }
 
     /// Where the light comes from.
@@ -111,7 +114,10 @@ impl Block {
         let flight = self.flight.get_or_insert_with(|| {
             let leaves_castle = old == Place::Castle && !castle.is_empty();
             let pieces = if leaves_castle {
-                castle.iter().map(|part| Piece::of_castle(part, from)).collect()
+                castle
+                    .iter()
+                    .map(|part| Piece::of_castle(part, from))
+                    .collect()
             } else {
                 let height = f32::from(from.size.height.max(to.size.height));
                 let count = (height / STRIP_HEIGHT).round().clamp(3., 24.) as usize;
@@ -144,7 +150,7 @@ impl Block {
         if flight.to_castle && flight.pieces.iter().any(|piece| piece.castle.is_none()) {
             flight.recut(castle);
         }
-        flight.aim(first);
+        flight.aim(first, self.glitch);
     }
 }
 
@@ -199,7 +205,7 @@ impl Flight {
     /// Gives every strip its own pace. The ones in front arrive first, and
     /// the last one after a fifth of a second for a neighbor or twice that
     /// for the longest way.
-    fn aim(&mut self, first: bool) {
+    fn aim(&mut self, first: bool, glitch: Glitch) {
         let count = self.pieces.len() as f32;
         let (to, to_castle, castle) = (self.to, self.to_castle, self.is_castle());
         let (mut x, mut y) = (0., 0.);
@@ -210,15 +216,21 @@ impl Flight {
         }
         let distance = x.hypot(y);
         let (extra, longest_wait) = if castle { (0.05, 0.09) } else { (0., 0.022) };
-        let time = 0.18 + 0.2 * (distance / 850.).min(1.) + extra;
+        let (duration, spread) = match glitch {
+            Glitch::Off => (0.85, 0.),
+            Glitch::Low => (0.95, 0.28),
+            Glitch::Medium => (1., 0.48),
+            Glitch::High => (1.15, 0.6),
+        };
+        let time = (0.18 + 0.2 * (distance / 850.).min(1.)) * duration + extra;
         for piece in &mut self.pieces {
             let middle = (piece.share[2] + piece.share[3]) / 2.;
             let front = if y > 0. { middle } else { 1. - middle };
             let lead = (y.abs() * front + x.abs() * noise(piece.seed))
                 / (x.abs() + y.abs()).max(f32::MIN_POSITIVE);
             let lag = (1. - lead).clamp(0., 1.);
-            let arrival = time * (1. - 0.48 * lead.clamp(0., 1.));
-            piece.wait = if first {
+            let arrival = time * (1. - spread * lead.clamp(0., 1.));
+            piece.wait = if first && glitch != Glitch::Off {
                 (arrival * 0.3).min(lag * longest_wait)
             } else {
                 0.
@@ -282,7 +294,7 @@ impl Flight {
         )
     }
 
-    fn strips(&self) -> Vec<Strip> {
+    fn strips(&self, intensity: f32) -> Vec<Strip> {
         let last = self.pieces.len() - 1;
         let strip = |(i, piece): (usize, &Piece)| {
             let position = piece.position();
@@ -295,12 +307,12 @@ impl Flight {
                     self.left_castle
                 } else {
                     let there = off(0) + off(2) < CLOSE_ENOUGH && off(1) + off(3) < CLOSE_ENOUGH;
-                    Some(self.to).filter(|_| self.to_castle && there)
+                    (self.to_castle && there).then_some(self.to)
                 };
                 return Strip {
                     bounds,
                     corners: Corners::default(),
-                    edge: castle.map_or_else(|| piece.edge(), |_| Point::default()),
+                    edge: castle.map_or_else(|| piece.edge(intensity), |_| Point::default()),
                     castle,
                 };
             }
@@ -315,7 +327,7 @@ impl Flight {
                     bottom_right: below,
                     bottom_left: below,
                 },
-                edge: piece.edge(),
+                edge: piece.edge(intensity),
                 castle: None,
             }
         };
@@ -381,10 +393,10 @@ impl Piece {
     }
 
     /// Color shows at its edges while it is fast.
-    fn edge(&self) -> Point<Pixels> {
+    fn edge(&self, intensity: f32) -> Point<Pixels> {
         let [left, right, top, bottom] = self.sides.map(|side| side.velocity);
-        let x = ((left + right) * 0.0017).clamp(-5., 5.);
-        let y = ((top + bottom) * 0.001).clamp(-2., 2.);
+        let x = ((left + right) * 0.0017).clamp(-5., 5.) * intensity;
+        let y = ((top + bottom) * 0.001).clamp(-2., 2.) * intensity;
         if x.abs() + y.abs() > 0.6 {
             point(px(x), px(y))
         } else {
@@ -560,6 +572,21 @@ mod tests {
         assert_eq!(block.strips(), before);
         fly(&mut block, tab(), now, 30);
         assert_eq!(block.outline(), Some(tab().1));
+    }
+
+    #[test]
+    fn glitch_off_keeps_the_block_together_without_colored_edges() {
+        let start = Instant::now();
+        let mut block = resting(row(0), start);
+        block.glitch = Glitch::Off;
+        fly(&mut block, row(8), start, 4);
+        let strips = block.strips();
+        assert!(!strips.is_empty());
+        assert!(strips.iter().all(|strip| strip.edge == Point::default()));
+        for pair in strips.windows(2) {
+            assert!((pair[0].bounds.bottom() - pair[1].bounds.top()).abs() < px(0.01));
+        }
+        assert!(!block.rests_on(&task(8)));
     }
 
     #[test]

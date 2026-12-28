@@ -5,6 +5,7 @@ use super::{
     elements::{self, Resolved},
     frame::CARD_BORDER,
     geometry::display,
+    markdown::CardLayout,
     structured::{CARD_LINE, CARD_SIDES, CARD_TEXT, CARD_TOP},
     web_preview::PreviewKey,
 };
@@ -238,11 +239,11 @@ impl CastleApp {
                             blocks,
                             source_id,
                             library,
-                            (
-                                rect.width as f64 - 2. * CARD_BORDER,
-                                active.drawing.note_layout(node),
-                            ),
-                            inks,
+                            CardLayout {
+                                inner_width: rect.width as f64 - 2. * CARD_BORDER,
+                                ink: active.drawing.note_layout(node),
+                                inks,
+                            },
                             window,
                             cx,
                         )

@@ -177,7 +177,7 @@ impl CastleApp {
             "Save draft as context"
         };
         let target = path.clone();
-        let mut actions = row().flex_wrap().child(
+        let mut actions = row().flex_wrap().ml(px(-8.)).child(
             button("code-memorize", label)
                 .disabled(t.draft.read(cx).value().trim().is_empty())
                 .on_click(cx.listener(move |app, _, _, cx| {

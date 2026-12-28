@@ -17,11 +17,9 @@ use super::{
 pub(super) mod face;
 pub(super) mod menu;
 
-use crate::{
-    ui::{
-        tasks::{TASK_STATUSES, readable_status, relations::NewRelatedTask},
-        text_input::{TextInput, TextInputKind},
-    },
+use crate::ui::{
+    tasks::{TASK_STATUSES, readable_status, relations::NewRelatedTask},
+    text_input::{TextInput, TextInputKind},
 };
 
 /// The size a task card takes when placed with a click.
@@ -446,8 +444,7 @@ impl CastleApp {
                                 window,
                                 cx,
                             )
-                        }),
-                    ),
+                        })),
                 )
                 .child(
                     canvas_button("canvas-add-next-step", "Add next step", false).on_click(

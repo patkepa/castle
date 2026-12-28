@@ -129,11 +129,7 @@ mod tests {
 
     #[test]
     fn the_map_is_drawn_in_grays_with_darker_water_and_light_names() {
-        let (land, water, names) = (
-            ink(0xf2, 0xef, 0xe9),
-            ink(0xaa, 0xd3, 0xdf),
-            ink(0, 0, 0),
-        );
+        let (land, water, names) = (ink(0xf2, 0xef, 0xe9), ink(0xaa, 0xd3, 0xdf), ink(0, 0, 0));
         assert!(land < 30);
         assert!(water < land);
         assert!(names > 220);

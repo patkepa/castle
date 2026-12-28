@@ -174,38 +174,30 @@ impl CastleApp {
         selected: Option<&str>,
         cx: &mut Context<Self>,
     ) -> Div {
-        div()
-            .flex()
-            .gap(px(1.))
-            .px(px(4.))
-            .items_center()
-            .children(
-                [
-                    (None, "Default"),
-                    (Some("1"), "Red"),
-                    (Some("2"), "Orange"),
-                    (Some("3"), "Yellow"),
-                    (Some("4"), "Green"),
-                    (Some("5"), "Blue"),
-                    (Some("6"), "Purple"),
-                ]
-                .map(|(color, label)| {
-                    let chosen = color == selected;
-                    super::view::control(label, label, false, SWATCH)
-                        .child(swatch(canvas_color(color, RAISED)).when(chosen, |block| {
-                            // A second block around the one in use.
-                            block.shadow(vec![
-                                BoxShadow::new(px(0.), px(0.), rgb(TEXT).into())
-                                    .spread_radius(px(3.5)),
-                                BoxShadow::new(px(0.), px(0.), rgb(RAISED).into())
-                                    .spread_radius(px(2.)),
-                            ])
-                        }))
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.set_canvas_color(color, cx)),
-                        )
-                }),
-            )
+        div().flex().gap(px(1.)).px(px(4.)).items_center().children(
+            [
+                (None, "Default"),
+                (Some("1"), "Red"),
+                (Some("2"), "Orange"),
+                (Some("3"), "Yellow"),
+                (Some("4"), "Green"),
+                (Some("5"), "Blue"),
+                (Some("6"), "Purple"),
+            ]
+            .map(|(color, label)| {
+                let chosen = color == selected;
+                super::view::control(label, label, false, SWATCH)
+                    .child(swatch(canvas_color(color, RAISED)).when(chosen, |block| {
+                        // A second block around the one in use.
+                        block.shadow(vec![
+                            BoxShadow::new(px(0.), px(0.), rgb(TEXT).into()).spread_radius(px(3.5)),
+                            BoxShadow::new(px(0.), px(0.), rgb(RAISED).into())
+                                .spread_radius(px(2.)),
+                        ])
+                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_canvas_color(color, cx)))
+            }),
+        )
     }
 
     /// The titles of the tasks an arrow joins, when it joins two.
@@ -250,7 +242,11 @@ impl CastleApp {
                 "Connection"
             },
         )
-        .children(described.clone().map(|text| div().text_color(rgb(QUIET)).child(text)))
+        .children(
+            described
+                .clone()
+                .map(|text| div().text_color(rgb(QUIET)).child(text)),
+        )
         .when_some(active.value.as_ref(), |pane, input| {
             pane.child(input.clone())
         })
@@ -272,13 +268,7 @@ impl CastleApp {
                     )
                 }),
         )
-        .child(self.render_edge_choices(
-            "From side",
-            "fromSide",
-            property("fromSide"),
-            &sides,
-            cx,
-        ))
+        .child(self.render_edge_choices("From side", "fromSide", property("fromSide"), &sides, cx))
         .child(self.render_edge_choices("To side", "toSide", property("toSide"), &sides, cx))
         .child(self.render_edge_choices(
             "Start",
@@ -356,24 +346,19 @@ impl CastleApp {
             .flex()
             .flex_col()
             .child(section_heading(label).mt(px(6.)))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .ml(px(-10.))
-                    .gap(px(2.))
-                    .children(choices.iter().copied().map(|(value, label)| {
-                        canvas_button(
-                            SharedString::from(format!("canvas-edge-{property}-{label}")),
-                            label,
-                            current == value,
-                        )
-                        .px(px(10.))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.set_edge_property(property, value, cx)
-                        }))
-                    })),
-            )
+            .child(div().flex().flex_wrap().ml(px(-10.)).gap(px(2.)).children(
+                choices.iter().copied().map(|(value, label)| {
+                    canvas_button(
+                        SharedString::from(format!("canvas-edge-{property}-{label}")),
+                        label,
+                        current == value,
+                    )
+                    .px(px(10.))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_edge_property(property, value, cx)
+                    }))
+                }),
+            ))
     }
 }
 

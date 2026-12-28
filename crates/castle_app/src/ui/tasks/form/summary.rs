@@ -89,8 +89,10 @@ fn hold_up(summary: Sentence, tasks: &[Task], task: &Task) -> Sentence {
             named(summary.words(", but waiting for"), first).words("and"),
             last,
         ),
-        [first, rest @ ..] => named(summary.words(", but waiting for"), first)
-            .words(format!("and {}", count(rest.len() as i64, "another task", "other tasks"))),
+        [first, rest @ ..] => named(summary.words(", but waiting for"), first).words(format!(
+            "and {}",
+            count(rest.len() as i64, "another task", "other tasks")
+        )),
     }
 }
 
@@ -101,9 +103,17 @@ fn people(summary: Sentence, task: &Task) -> Sentence {
     };
     let named = |summary: Sentence, index: usize| {
         let person = &task.people[index];
-        let short = |name: &str| name.split_whitespace().next().unwrap_or_default().to_owned();
+        let short = |name: &str| {
+            name.split_whitespace()
+                .next()
+                .unwrap_or_default()
+                .to_owned()
+        };
         let name = short(&person.name);
-        let shared = task.people.iter().filter(|other| short(&other.name) == name);
+        let shared = task
+            .people
+            .iter()
+            .filter(|other| short(&other.name) == name);
         let name = match shared.count() {
             1 => name,
             _ => person.name.clone(),
@@ -181,7 +191,11 @@ mod tests {
             estimate_minutes: 90,
             waiting: true,
             blocked_by_task_ids: vec!["review".into()],
-            people: vec![person("Alex Morgan"), person("Jamie Chen"), person("Maya Singh")],
+            people: vec![
+                person("Alex Morgan"),
+                person("Jamie Chen"),
+                person("Maya Singh"),
+            ],
             tags: vec!["group:Atlas".into(), "research".into(), "field".into()],
             ..Default::default()
         };
@@ -225,6 +239,9 @@ mod tests {
             ..Default::default()
         };
         let text = summary(&[], &task, today()).text();
-        assert!(text.ends_with("Alex Morgan is on it with Alex Reed."), "{text}");
+        assert!(
+            text.ends_with("Alex Morgan is on it with Alex Reed."),
+            "{text}"
+        );
     }
 }

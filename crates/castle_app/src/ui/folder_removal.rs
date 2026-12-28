@@ -41,9 +41,11 @@ impl CastleApp {
             return None;
         }
         Some(
-            choice_button("remove-library-folder", "Remove folder", false, cx).on_click(cx.listener(
-                |this, _, window, cx| this.confirm_folder_removal(&this.route.clone(), window, cx),
-            )),
+            choice_button("remove-library-folder", "Remove folder", false, cx).on_click(
+                cx.listener(|this, _, window, cx| {
+                    this.confirm_folder_removal(&this.route.clone(), window, cx)
+                }),
+            ),
         )
     }
 

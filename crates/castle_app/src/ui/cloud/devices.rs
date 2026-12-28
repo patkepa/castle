@@ -5,7 +5,21 @@ use castle_runtime::LivePeer;
 use gpui::Div;
 use std::time::Duration;
 
-const ONLINE: u32 = 0x69d5a5;
+/// How a synced project stands, in a sentence.
+fn standing(project: &str, status: Option<&str>) -> String {
+    match status {
+        Some("Synced") => format!("“{project}” is in sync."),
+        Some("Saved on this device") => {
+            format!("“{project}” is saved on this device and still syncing.")
+        }
+        Some("Offline · saved on device") => {
+            format!("“{project}” is saved on this device. It syncs once you’re back online.")
+        }
+        Some("Review sync conflicts") => format!("“{project}” has conflicting edits to review."),
+        Some("Pair again") => format!("Pair this device again to sync “{project}”."),
+        _ => format!("Syncing “{project}”…"),
+    }
+}
 
 impl CloudPanel {
     /// Two freshly paired iPads can have identical names. Use the same
@@ -176,54 +190,52 @@ impl CastleApp {
         devices.sort_by_key(|(d, _, online)| (!d.current, !online, d.label.to_lowercase()));
         let connected = devices.iter().filter(|(_, _, online)| *online).count();
         let description = match panel.connection {
-            Connection::Loading => "Connecting over Iroh…".into(),
-            Connection::Unpaired => "This device is no longer paired. Scan a new code to reconnect.".into(),
-            Connection::Offline => "Host unavailable. Changes stay on this device. Castle will reconnect automatically.".into(),
+            Connection::Loading => "Connecting…".into(),
+            Connection::Unpaired => {
+                "This device is no longer paired. Scan a new code to reconnect.".into()
+            }
+            Connection::Offline => {
+                "The host can’t be reached. Changes stay on this device, and Castle keeps trying to reconnect.".into()
+            }
             Connection::Online => {
-                let name = panel.projects.iter().find(|p| Some(p.id.as_str()) == project);
-                match name {
-                    Some(p) => format!("{} · {} · Iroh", panel.project_title(p), self.project_cloud.label().unwrap_or("Syncing")),
-                    None if self.client.is_some() && self.project_cloud.label().is_none() => "Connected over Iroh. This project is local to this device.".into(),
-                    None => "Connected over Iroh".into(),
+                let current = panel.projects.iter().find(|p| Some(p.id.as_str()) == project);
+                let status = self.project_cloud.label();
+                match current {
+                    Some(p) => standing(&panel.project_title(p), status),
+                    None if self.client.is_some() && status.is_none() => {
+                        "Connected. This project is only on this device so far.".into()
+                    }
+                    None => "Connected.".into(),
                 }
             }
         };
-        let mut view = div().flex().flex_col().gap_3().child(
-            div()
-                .text_sm()
-                .text_color(rgb(TEXT_SECONDARY))
-                .child(description),
-        );
+        let mut view = page().child(statement(description));
         if panel.connection == Connection::Online {
             view = view.child(
                 div()
+                    .mt(px(10.))
+                    .mb(px(-8.))
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap_2()
+                    .gap(px(8.))
+                    .child(heading("Devices"))
                     .child(
                         div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("Devices · {connected} online")),
+                            .flex_1()
+                            .figures()
+                            .text_color(rgb(MUTED))
+                            .child(format!("{connected} online")),
                     )
                     .child(
-                        Button::new("cloud-pair-device")
+                        compact_button("cloud-pair-device", "Pair device", true)
                             .debug_selector(|| "cloud-pair-device".into())
-                            .primary()
-                            .label("Pair device")
                             .disabled(panel.busy)
                             .on_click(cx.listener(|app, _, _, cx| app.begin_pairing(cx))),
                     ),
             );
         }
-        let mut rows = div()
-            .flex()
-            .flex_col()
-            .rounded(px(12.))
-            .bg(rgb(PANEL))
-            .border_1()
-            .border_color(rgb(LINE))
-            .overflow_hidden();
+        let mut rows = div().flex().flex_col().mx(px(-ROW_INSET));
         for (index, &(device, peer, online)) in devices.iter().enumerate() {
             let id = device.id.clone();
             let label = device.label.clone();
@@ -232,13 +244,13 @@ impl CastleApp {
             let details = if device.current && kind == label {
                 "This device".into()
             } else if device.current {
-                format!("This device · {kind}")
+                format!("This {kind}")
             } else if let Some(peer) = peer
                 && kind == label
             {
-                live::place(peer)
+                format!("In {}", live::place(peer))
             } else if let Some(peer) = peer {
-                format!("{kind} · {}", live::place(peer))
+                format!("{kind}, in {}", live::place(peer))
             } else if kind != label {
                 kind.to_owned()
             } else {
@@ -247,20 +259,19 @@ impl CastleApp {
             let (status, color) = if panel.connection != Connection::Online {
                 ("Unknown", MUTED)
             } else if online {
-                ("Online", ONLINE)
+                ("Online", TEXT)
             } else if device.online.is_none() {
                 ("Paired", MUTED)
             } else {
                 ("Offline", MUTED)
             };
-            let accent = if peer.is_some() { TEXT } else { color };
             rows = rows.child(
-                Button::new(gpui::SharedString::from(format!("sync-device-{index}")))
+                stone_button(gpui::SharedString::from(format!("sync-device-{index}")), cx)
                     .debug_selector(move || format!("sync-device-{index}"))
-                    .ghost()
                     .w_full()
-                    .h(px(66.))
-                    .rounded_none()
+                    .h(px(60.))
+                    .px(px(ROW_INSET))
+                    .rounded(px(7.))
                     .accessibility_label(format!("{title}, {details}, {status}"))
                     .disabled(panel.busy || panel.connection != Connection::Online)
                     .child(
@@ -268,25 +279,26 @@ impl CastleApp {
                             .flex()
                             .items_center()
                             .w_full()
-                            .gap_3()
-                            .child(device_icon(kind, accent))
+                            .gap(px(12.))
+                            .text_size(px(UI_SIZE))
+                            .line_height(px(UI_LINE))
+                            .child(device_icon(kind, if online { TEXT } else { STILL }))
                             .child(
                                 div()
-                                    .flex()
-                                    .flex_col()
                                     .flex_1()
                                     .min_w_0()
-                                    .gap_1()
                                     .child(
                                         div()
                                             .truncate()
-                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(TEXT))
                                             .child(title),
                                     )
                                     .child(
                                         div()
                                             .truncate()
-                                            .text_xs()
+                                            .text_size(px(12.5))
+                                            .line_height(px(18.))
                                             .text_color(rgb(MUTED))
                                             .child(details),
                                     ),
@@ -295,13 +307,16 @@ impl CastleApp {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap_1()
-                                    .text_xs()
-                                    .text_color(rgb(color))
-                                    .child(div().size(px(7.)).rounded(px(2.)).bg(rgb(color)))
-                                    .child(status),
-                            )
-                            .child(icon("chevron-right", 16, MUTED)),
+                                    .gap(px(7.))
+                                    .text_color(rgb(if online { QUIET } else { MUTED }))
+                                    .child(status)
+                                    .child(div().size(px(7.)).rounded(px(1.5)).bg(rgb(
+                                        match online {
+                                            true => color,
+                                            false => FAINT,
+                                        },
+                                    ))),
+                            ),
                     )
                     .on_click(cx.listener(move |app, _, _, cx| {
                         if let Some(panel) = &mut app.cloud {
@@ -321,11 +336,7 @@ impl CastleApp {
         // Never offer account revocation controls for another member.
         if !others.is_empty() {
             view = view
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Also in this project"),
-                )
+                .child(heading("Also in this project"))
                 .children(others.into_iter().map(|peer| {
                     div()
                         .flex()
@@ -358,11 +369,11 @@ fn device_icon(kind: &str, color: u32) -> Div {
                 .w(px(width))
                 .h(px(height))
                 .rounded(px(3.))
-                .border_2()
+                .border(px(1.5))
                 .border_color(rgb(color)),
         )
         .when(width > height, |icon| {
-            icon.child(div().w(px(14.)).h(px(2.)).rounded_full().bg(rgb(color)))
+            icon.child(div().w(px(27.)).h(px(1.5)).rounded_full().bg(rgb(color)))
         })
 }
 
@@ -370,6 +381,24 @@ fn device_icon(kind: &str, color: u32) -> Div {
 mod tests {
     use super::*;
     use crate::ui::form_factor::FormFactor;
+
+    #[test]
+    fn every_sync_status_has_a_sentence_of_its_own() {
+        let sentences = [
+            "Synced",
+            "Saved on this device",
+            "Offline · saved on device",
+            "Review sync conflicts",
+            "Pair again",
+        ]
+        .map(|status| standing("Fieldwork", Some(status)));
+        for (index, sentence) in sentences.iter().enumerate() {
+            assert!(sentence.contains("“Fieldwork”"), "{sentence}");
+            assert!(!sentence.starts_with("Syncing"), "{sentence}");
+            assert!(!sentences[..index].contains(sentence), "{sentence}");
+        }
+        assert_eq!(standing("Fieldwork", None), "Syncing “Fieldwork”…");
+    }
     use gpui_kit::test::TestWindowExt;
 
     #[gpui::test]

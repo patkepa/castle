@@ -13,7 +13,8 @@ pub(super) use registry::tools;
 pub(super) use resolve::{Resolved, resolve};
 
 use super::{
-    CanvasNode, CanvasNodeKind, CastleApp, OpenCanvas, PlacementTool, connections::Source,
+    CanvasNode, CanvasNodeKind, CastleApp, OpenCanvas, PlacementTool,
+    connections::Source,
     geometry::Rect,
     structured::{CARD_LINE, CARD_SIDES, CARD_TEXT},
 };
@@ -426,7 +427,11 @@ impl CastleApp {
                     .text_size(rems(CARD_TEXT / 16.))
                     .line_height(rems(CARD_LINE / 16.))
                     .child(div().truncate().child(caption))
-                    .child(div().text_color(rgb(self.card_inks(node).faint)).child(reason));
+                    .child(
+                        div()
+                            .text_color(rgb(self.card_inks(node).faint))
+                            .child(reason),
+                    );
             }
             _ => return body,
         };

@@ -83,12 +83,8 @@ impl Tail {
 
     /// Where each strip is, seen from where the block belongs.
     pub(in crate::ui) fn strips(&self, zoom: f64) -> [Point<Pixels>; STRIPS] {
-        self.behind.map(|[x, y]| {
-            point(
-                px(x.position * zoom as f32),
-                px(y.position * zoom as f32),
-            )
-        })
+        self.behind
+            .map(|[x, y]| point(px(x.position * zoom as f32), px(y.position * zoom as f32)))
     }
 }
 
@@ -169,7 +165,11 @@ mod tests {
         let frame = |n: u64| start + Duration::from_millis(16 * n);
         assert!(tail.follow((200., 100.), 1., frame(1), false));
         let behind = tail.strips(1.);
-        assert!(behind.iter().all(|strip| strip.x < px(0.) && strip.y < px(0.)));
+        assert!(
+            behind
+                .iter()
+                .all(|strip| strip.x < px(0.) && strip.y < px(0.))
+        );
         assert!(
             behind[1].x > behind[4].x,
             "the lowest strip comes last: {behind:?}"

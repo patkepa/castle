@@ -1,6 +1,60 @@
 //! How the white block lights the stones around it.
 
-use gpui::{Bounds, Edges, Pixels, Point, point, px};
+use std::time::Duration;
+
+use gpui::{App, Bounds, Edges, Pixels, Point, Task, Window, point, px};
+
+use super::{Brick, Glitch, block::noise};
+
+/// Only mounted while a linked project is offline in the active window.
+/// Between brief dips the light is steady and requests no frames.
+struct Flicker {
+    low: bool,
+    _timer: Task<()>,
+}
+
+impl Brick {
+    pub(in crate::ui) fn update_light(&self, offline: bool, window: &mut Window, cx: &mut App) {
+        let away = !window.is_window_active();
+        let amount = Glitch::current(cx).amount();
+        let dip = offline && !away && amount > 0. && {
+            let flicker = window.use_state(cx, |_, cx| Flicker {
+                low: false,
+                _timer: cx.spawn(async move |light, cx| {
+                    let mut beat = 0.;
+                    loop {
+                        let pause = 1_200 + (noise(beat) * 1_600.) as u64;
+                        for (delay, low) in [(pause, true), (110, false)] {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(delay))
+                                .await;
+                            if light
+                                .update(cx, |light: &mut Flicker, cx| {
+                                    light.low = low;
+                                    cx.notify();
+                                })
+                                .is_err()
+                            {
+                                return;
+                            }
+                        }
+                        beat += 1.;
+                    }
+                }),
+            });
+            flicker.read(cx).low
+        };
+        let mut state = self.0.borrow_mut();
+        state.away = away;
+        state.dimmed = if dip {
+            (0.58 + 0.32 * amount).min(0.95)
+        } else if offline {
+            0.58
+        } else {
+            0.
+        };
+    }
+}
 
 /// How far a stone is from the white. Positive to the right and below,
 /// negative to the left and above, and 0 where they overlap.

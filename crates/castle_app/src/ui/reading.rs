@@ -1,8 +1,6 @@
 //! The sizes notes are set in, shared by the editor and the reader.
 
-use gpui::{Div, FontWeight, Pixels, div, prelude::*, px, rgb};
-
-use crate::theme::HEAD_FONT;
+use gpui::{Div, Pixels, div, prelude::*, px, rgb};
 
 /// Text and line height of paragraphs and lists.
 pub(super) const BODY: (f32, f32) = (16., 27.);
@@ -61,13 +59,6 @@ pub(super) fn heading(level: usize) -> Heading {
     }
 }
 
-/// Words set as a heading. Its size is up to the caller.
-pub(super) fn heading_font<E: Styled>(element: E) -> E {
-    element
-        .font_family(HEAD_FONT)
-        .font_weight(FontWeight::SEMIBOLD)
-}
-
 /// The column beside an item of a list, with the small stone that marks it.
 pub(super) fn bullet_column(indent: Pixels, line: Pixels, shown: bool) -> Div {
     let side = (indent * 0.26).max(px(3.));
@@ -79,11 +70,6 @@ pub(super) fn bullet_column(indent: Pixels, line: Pixels, shown: bool) -> Div {
         .flex()
         .items_center()
         .when(shown, |column| {
-            column.child(
-                div()
-                    .size(side)
-                    .rounded(side / 4.)
-                    .bg(rgb(BULLET)),
-            )
+            column.child(div().size(side).rounded(side / 4.).bg(rgb(BULLET)))
         })
 }

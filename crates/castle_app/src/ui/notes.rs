@@ -102,9 +102,13 @@ impl CastleApp {
             return editor;
         }
         let Some(note) = reader_note(library, note_id) else {
-            return self
-                .render_deleted_note(note_id, cx)
-                .unwrap_or_else(|| div().p_8().child("Note not found").into_any_element());
+            return self.render_deleted_note(note_id, cx).unwrap_or_else(|| {
+                self.render_missing(
+                    "This note isn’t here",
+                    "It may have been moved, renamed or put in the Trash.",
+                    cx,
+                )
+            });
         };
         let content = if note.content_path == markdown_help::CONTENT_PATH {
             Some(&markdown_help::DOCUMENT.1)
@@ -345,7 +349,7 @@ impl CastleApp {
             Block::Heading {
                 level, id, parts, ..
             } => {
-                let heading = reading::heading(usize::from(level));
+                let heading = reading::heading(level);
                 div()
                     .id(SharedString::from(format!("heading-{id}-{index}")))
                     .anchor_scroll(layout.heading)

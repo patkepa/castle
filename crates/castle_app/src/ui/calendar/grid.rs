@@ -158,6 +158,9 @@ impl CastleApp {
                 };
                 // The name of a single day is no wider than in a week.
                 let words = div()
+                    .when(date == today, |day| {
+                        day.debug_selector(|| "calendar-today-heading".into())
+                    })
                     .relative()
                     .h_full()
                     .px(px(12.))

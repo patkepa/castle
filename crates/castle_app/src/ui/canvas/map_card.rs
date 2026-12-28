@@ -665,26 +665,26 @@ impl CastleApp {
                             .flex()
                             .gap_1()
                             .items_center()
-                            .child(
-                                dialog_note(location.coordinate_text())
-                                    .flex_1()
-                                    .figures(),
-                            )
+                            .child(dialog_note(location.coordinate_text()).flex_1().figures())
                             .children(Self::map_zoom_buttons(None, location.zoom, cx)),
                     )
             })
             .child(
                 dialog_buttons()
-                    .child(canvas_button("cancel-map", "Cancel", false).on_click(
-                        cx.listener(|this, _, window, cx| {
-                            this.cancel_canvas_action(window, cx);
-                        }),
-                    ))
+                    .child(
+                        canvas_button("cancel-map", "Cancel", false).on_click(cx.listener(
+                            |this, _, window, cx| {
+                                this.cancel_canvas_action(window, cx);
+                            },
+                        )),
+                    )
                     .when(picker.selected.is_some(), |row| {
                         let label = if editing { "Save map" } else { "Add map" };
-                        row.child(canvas_button("save-map", label, true).on_click(
-                            cx.listener(|this, _, window, cx| this.save_map(window, cx)),
-                        ))
+                        row.child(
+                            canvas_button("save-map", label, true).on_click(
+                                cx.listener(|this, _, window, cx| this.save_map(window, cx)),
+                            ),
+                        )
                     }),
             )
     }

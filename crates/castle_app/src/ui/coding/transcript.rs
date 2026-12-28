@@ -192,7 +192,7 @@ impl Thread {
     }
 
     fn toggle_work(&mut self, turn: usize, range: Range<usize>) {
-        self.transcript.list.pause_following_tail();
+        self.transcript.hold();
         let open = self.work_open(turn, &range);
         self.folds.retain(
             |(t, fold)| !matches!(fold, Fold::Work(item) if *t == turn && range.contains(item)),
@@ -400,7 +400,7 @@ impl CastleApp {
         cx.listener(move |app, _, _, cx| {
             let thread = app.coding.current_mut();
             // Opening a long patch should reveal its first lines.
-            thread.transcript.list.pause_following_tail();
+            thread.transcript.hold();
             let folds = &mut thread.folds;
             if !folds.remove(&(turn, fold)) {
                 folds.insert((turn, fold));
@@ -462,7 +462,8 @@ impl CastleApp {
                     .text_size(px(12.))
                     .line_height(px(20.))
                     .text_color(rgb(QUIET))
-                    .bg(rgb(PANEL))
+                    .bg(rgb(FIELD))
+                    .border_0()
                     .rounded(px(4.)),
             );
         div().w_full().map(chat_text).child(

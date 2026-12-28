@@ -1,13 +1,12 @@
 //! The message box: a stone below the conversation. The white block is its text
 //! cursor while someone writes.
 use gpui::{
-    App, Bounds, Context, Corners, Div, ElementId, Entity, Focusable, MouseButton, Window, canvas,
-    div, point, prelude::*, px, rgb, size,
+    Context, Corners, Div, ElementId, Focusable, MouseButton, Window, div, prelude::*, px, rgb,
 };
 use gpui_kit::component::{
     Disableable, Icon,
     button::Button,
-    input::{self, Enter, Textarea, TextareaState},
+    input::{self, Enter, Textarea},
     menu::DropdownMenu,
 };
 
@@ -18,15 +17,11 @@ use super::{
 use crate::{
     theme::*,
     ui::{
-        brick::{CORNER, OUTER_CORNER, Place},
+        brick::{CORNER, OUTER_CORNER},
         controls::toolbar_button,
         icons::{glyph, icon},
     },
 };
-
-/// The cursor at the end of a line, and how narrow it is in front of a letter.
-const CURSOR: (f32, f32) = (9., 19.);
-const THIN: f32 = 2.;
 
 /// A quiet button in the row below the text.
 pub(super) fn tool(id: impl Into<ElementId>) -> Button {
@@ -43,6 +38,9 @@ fn main_tool(id: &'static str, shape: &'static str, label: &'static str, color: 
         .accessibility_label(label)
         .child(glyph(shape, 14., color))
 }
+
+/// The kit keeps the words of a text field this far from its sides.
+pub(super) const FIELD_INSET: f32 = 10.;
 
 impl CastleApp {
     /// The stone below a conversation. What is on it lines up with the words
@@ -67,45 +65,6 @@ impl CastleApp {
             .child(contents)
     }
 
-    /// Lets the white stand in for the text cursor of a field. This has to come
-    /// after the field.
-    pub(super) fn code_cursor(
-        &self,
-        input: &Entity<TextareaState>,
-        window: &Window,
-        cx: &App,
-    ) -> Option<impl IntoElement + use<>> {
-        if !input.focus_handle(cx).is_focused(window) {
-            return None;
-        }
-        let place = Place::Caret(input.entity_id().as_u64());
-        let (asked, offers, paints) = (place.clone(), self.brick.clone(), self.brick.clone());
-        let input = input.clone();
-        let cursor = canvas(
-            move |_, window, cx| {
-                let input = input.read(cx);
-                let selection = input.selected_range();
-                if !selection.is_empty() {
-                    return None;
-                }
-                let caret = input.prepaint_caret_geometry()?.cursor_bounds();
-                let rest = &input.value()[selection.end..];
-                let ends = rest.is_empty() || rest.starts_with('\n');
-                let cursor = size(px(if ends { CURSOR.0 } else { THIN }), px(CURSOR.1));
-                let top = caret.center().y - cursor.height / 2.;
-                let cursor = Bounds::new(point(caret.left(), top), cursor);
-                offers.offer(asked, cursor, window);
-                Some(cursor)
-            },
-            move |_, cursor, window, _| {
-                if let Some(cursor) = cursor {
-                    paints.paint_at(&place, cursor, px(2.), window);
-                }
-            },
-        );
-        Some(cursor.absolute().size_0())
-    }
-
     pub(super) fn code_composer(
         &self,
         thread: &Thread,
@@ -119,16 +78,20 @@ impl CastleApp {
         let action = if thread.busy() {
             self.code_stop(thread, cx)
         } else {
-            let still =
-                empty || thread.folder.is_none() || self.chooser_open || thread.repo.action;
-            main_tool("code-send", "send", "Send", if still { STILL } else { TEXT })
-                .disabled(still)
-                .tooltip(if self.coding.newline_on_enter() {
-                    "Send (⌘Return)"
-                } else {
-                    "Send (Return)"
-                })
-                .on_click(cx.listener(|this, _, window, cx| this.send_code(window, cx)))
+            let still = empty || thread.folder.is_none() || self.chooser_open || thread.repo.action;
+            main_tool(
+                "code-send",
+                "send",
+                "Send",
+                if still { STILL } else { TEXT },
+            )
+            .disabled(still)
+            .tooltip(if self.coding.newline_on_enter() {
+                "Send (⌘Return)"
+            } else {
+                "Send (Return)"
+            })
+            .on_click(cx.listener(|this, _, window, cx| this.send_code(window, cx)))
         };
         let status = thread.usage.clone();
         let compact = width < 630.;
@@ -185,7 +148,7 @@ impl CastleApp {
         let footer = row().gap_1().flex_wrap().child(tools).child(controls);
         // Before the first letter the white is with the castle or the agent.
         let cursor = (!blank || !(thread.turns.is_empty() || thread.busy()))
-            .then(|| self.code_cursor(&thread.draft, window, cx))
+            .then(|| self.brick.cursor(&thread.draft, 19., window, cx))
             .flatten();
         let field = Textarea::new(&thread.draft)
             .aria_label(format!("Message {}", thread.agent.name()))
@@ -203,7 +166,13 @@ impl CastleApp {
             .pt(px(16.))
             .pb(px(8.))
             .children(self.code_extras(thread, cx))
-            .child(div().relative().w_full().child(field).children(cursor))
+            .child(
+                div()
+                    .relative()
+                    .mx(px(-FIELD_INSET))
+                    .child(field)
+                    .children(cursor),
+            )
             .child(footer);
         self.code_foot(inset, in_corner, contents)
             .debug_selector(|| "code-composer".into())

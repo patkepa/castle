@@ -72,6 +72,10 @@ actions!(castle_note, [Indent, Outdent, LineBreak, PasteLiteral]);
 // The header is a row of the same list. Its controls must be able to receive
 // Enter and Tab without inserting a paragraph or indenting the body.
 const CONTEXT: &str = "CastleNoteEditor && !CastleNoteHeader";
+/// For keys that Castle uses too. In a note that has only just opened, they
+/// still do what they do on any other page, such as going back. Return would
+/// change the text there when it is held a little longer to open the note.
+const WORKING: &str = "CastleNoteEditor && CastleTextInput && !CastleNoteHeader";
 
 pub(super) fn bind_keys(cx: &mut App) {
     let steps = [
@@ -104,10 +108,30 @@ pub(super) fn bind_keys(cx: &mut App) {
         ("pageup", "shift-pageup", Step::Page { forward: false }),
         ("pagedown", "shift-pagedown", Step::Page { forward: true }),
     ];
+    let shared = [
+        "alt-left",
+        "alt-right",
+        "shift-left",
+        "shift-right",
+        "shift-cmd-left",
+        "shift-cmd-right",
+        "cmd-b",
+        "cmd-e",
+        "enter",
+        "tab",
+        "shift-tab",
+    ];
+    let context = |keys| {
+        Some(if shared.contains(&keys) {
+            WORKING
+        } else {
+            CONTEXT
+        })
+    };
     for (keys, select_keys, step) in steps {
         cx.bind_keys(
             [(keys, false), (select_keys, true)]
-                .map(|(keys, select)| KeyBinding::new(keys, Move { step, select }, Some(CONTEXT))),
+                .map(|(keys, select)| KeyBinding::new(keys, Move { step, select }, context(keys))),
         );
     }
     let erases = [
@@ -125,15 +149,15 @@ pub(super) fn bind_keys(cx: &mut App) {
         ("shift-cmd-x", MarkKind::Strike),
         ("cmd-e", MarkKind::Code),
     ];
-    cx.bind_keys(formats.map(|(keys, kind)| KeyBinding::new(keys, Format(kind), Some(CONTEXT))));
+    cx.bind_keys(formats.map(|(keys, kind)| KeyBinding::new(keys, Format(kind), context(keys))));
     cx.bind_keys([
         // Let Kit activate a focused button on key-up. Text inputs install
         // their own Enter binding below this context.
         KeyBinding::new("enter", gpui::NoAction {}, Some("CastleNoteHeader")),
-        KeyBinding::new("enter", Newline, Some(CONTEXT)),
+        KeyBinding::new("enter", Newline, context("enter")),
         KeyBinding::new("shift-enter", LineBreak, Some(CONTEXT)),
-        KeyBinding::new("tab", Indent, Some(CONTEXT)),
-        KeyBinding::new("shift-tab", Outdent, Some(CONTEXT)),
+        KeyBinding::new("tab", Indent, context("tab")),
+        KeyBinding::new("shift-tab", Outdent, context("shift-tab")),
         KeyBinding::new("cmd-a", SelectAll, Some(CONTEXT)),
         KeyBinding::new("cmd-c", Copy, Some(CONTEXT)),
         KeyBinding::new("cmd-x", Cut, Some(CONTEXT)),
@@ -182,6 +206,9 @@ pub(super) struct NoteEditor {
     field: Option<field::Field>,
     header: Option<header::Header>,
     opening: Opening,
+    /// The selection and the number of edits when the keyboard came here with
+    /// the note. It is gone once anything has been done in the text.
+    untouched: Option<(Selection, u64)>,
     jump: Option<castle_runtime::Position>,
     destination: Option<(BlockId, Instant)>,
     connections_below: bool,
@@ -236,6 +263,7 @@ impl NoteEditor {
             field: None,
             header: None,
             opening: Opening::default(),
+            untouched: None,
             jump: None,
             destination: None,
             connections_below: false,
@@ -683,9 +711,14 @@ impl Render for NoteEditor {
         match std::mem::take(&mut self.opening) {
             Opening::Write => self.enter_body(window, cx),
             // Something else may have been opened to type in meanwhile.
-            Opening::Continue if !types_elsewhere(window) => window.focus(&self.focus, cx),
+            Opening::Continue if !types_elsewhere(window) => {
+                window.focus(&self.focus, cx);
+                self.untouched = Some((self.state.selection(), self.edit_generation));
+            }
             _ => {}
         }
+        let now = (self.state.selection(), self.edit_generation);
+        self.untouched = self.untouched.filter(|before| *before == now);
         self.update_input(window);
         self.follow_pen(window);
         self.sharing_caret = self.focus.is_focused(window) && !self.ink.on();
@@ -727,11 +760,15 @@ impl Render for NoteEditor {
             .debug_selector(|| "note-editor".into())
             .role(Role::Document)
             .when_some(self.field.as_ref(), |el, field| el.aria_label(field.label))
-            .key_context("CastleTextInput CastleNoteEditor")
+            .key_context(match self.untouched {
+                Some(_) => "CastleNoteEditor",
+                None => "CastleTextInput CastleNoteEditor",
+            })
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
             .capture_any_mouse_down(cx.listener(|this, _, window, _| {
                 this.had_focus = this.focus.is_focused(window);
+                this.untouched = None;
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_action(cx.listener(|this, action: &Move, window, cx| {

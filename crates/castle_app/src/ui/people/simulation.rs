@@ -83,27 +83,26 @@ impl Simulation {
             let slot = self.bodies.len();
             self.index.insert(node.id.clone(), slot);
             let mut body = previous.remove(&node.id).unwrap_or_else(|| {
-                    let root = node.kind == RelationshipNodeKind::Root;
-                    let hash = node
-                        .id
-                        .encode_utf16()
-                        .fold(0i32, |hash, ch| {
-                            hash.wrapping_mul(31).wrapping_add(i32::from(ch))
-                        })
-                        .unsigned_abs();
-                    let x = center.x + (node.x - center.x) * 0.78 + ((hash % 17) as f32 - 8.) * 1.6;
-                    let y = center.y
-                        + (node.y - center.y) * 0.86
-                        + (((hash >> 4) % 17) as f32 - 8.) * 1.6;
-                    Body {
-                        id: node.id.clone(),
-                        position: if root { center } else { Vector::new(x, y) },
-                        velocity: Vector::default(),
-                        radius: node_radius(node.kind),
-                        room: Vector::default(),
-                        center_weight: if root { 4.8 } else { 1. },
-                    }
-                });
+                let root = node.kind == RelationshipNodeKind::Root;
+                let hash = node
+                    .id
+                    .encode_utf16()
+                    .fold(0i32, |hash, ch| {
+                        hash.wrapping_mul(31).wrapping_add(i32::from(ch))
+                    })
+                    .unsigned_abs();
+                let x = center.x + (node.x - center.x) * 0.78 + ((hash % 17) as f32 - 8.) * 1.6;
+                let y =
+                    center.y + (node.y - center.y) * 0.86 + (((hash >> 4) % 17) as f32 - 8.) * 1.6;
+                Body {
+                    id: node.id.clone(),
+                    position: if root { center } else { Vector::new(x, y) },
+                    velocity: Vector::default(),
+                    radius: node_radius(node.kind),
+                    room: Vector::default(),
+                    center_weight: if root { 4.8 } else { 1. },
+                }
+            });
             body.room = Vector::new(room.0, room.1);
             self.bodies.push(body);
         }

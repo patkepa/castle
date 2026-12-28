@@ -3,8 +3,8 @@ use super::super::{
     view::{choice_list, dialog_body, dialog_buttons, dialog_note},
 };
 use super::*;
-use crate::ui::icons::glyph;
 use crate::ui::actions::{OpenSearchResult, SearchNext, SearchPrevious};
+use crate::ui::icons::glyph;
 use gpui::{Entity, Focusable, ScrollHandle};
 
 type WireDrop = (Source, (f64, f64));
@@ -168,12 +168,12 @@ impl CastleApp {
                         }))
                     })),
             )
-            .child(
-                dialog_buttons().child(canvas_button("close-elements", "Cancel", false).on_click(
-                    cx.listener(|this, _, w, cx| {
+            .child(dialog_buttons().child(
+                canvas_button("close-elements", "Cancel", false).on_click(cx.listener(
+                    |this, _, w, cx| {
                         this.cancel_widget_action(w, cx);
-                    }),
+                    },
                 )),
-            )
+            ))
     }
 }

@@ -1,20 +1,14 @@
 use anyhow::Result;
 use castle_runtime::{AppSnapshot, CastleCreation, LibraryClient, locale_compare};
-use gpui::{Context, Div, Entity, Focusable, Window, div, prelude::*, rgb};
+use gpui::{Context, Entity, Focusable, Window, prelude::*};
 use gpui_kit::component::input::InputState;
 
 use super::results::{PaletteTarget, ResultRow};
 use crate::{
     route::Route,
-    theme::*,
     ui::{
-        CastleApp,
-        actions::{OpenSearchResult, ToggleSearchPalette},
-        controls::{button, form_input},
-        file_dialog::ProjectSave,
-        library::title_case,
-        library_creation::EntryKind,
-        phone::PhoneTab,
+        CastleApp, actions::ToggleSearchPalette, file_dialog::ProjectSave, library::title_case,
+        library_creation::EntryKind, phone::PhoneTab,
     },
 };
 
@@ -33,22 +27,7 @@ pub(super) enum PaletteAction {
 }
 
 impl PaletteAction {
-    fn icon(&self) -> &'static str {
-        match self {
-            Self::CreateTask => "tick-circle",
-            Self::CreateEvent => "calendar",
-            Self::CreatePerson => "person",
-            Self::NewFolderNote { .. } => "edit",
-            Self::TodayJournal => "book",
-            Self::SwitchProject => "exchange",
-            Self::OpenProject => "folder-open",
-            Self::NewProject => "plus",
-            Self::ProjectOptions => "cog",
-            Self::ToggleSidebar => "panel-stats",
-        }
-    }
-
-    fn label(&self, app: &CastleApp) -> &'static str {
+    pub(super) fn label(&self, app: &CastleApp) -> &'static str {
         match self {
             Self::CreateTask => "New task",
             Self::CreateEvent => "New event",
@@ -64,38 +43,42 @@ impl PaletteAction {
         }
     }
 
-    fn description(&self) -> String {
+    /// What its name leaves open.
+    fn detail(&self) -> String {
         match self {
-            Self::CreateTask => "Create a personal task and open Tasks.",
-            Self::CreateEvent => "Today · 1 hour",
-            Self::CreatePerson => "Create a minimal person record in People.",
-            Self::NewFolderNote { label, .. } => return format!("In {label}"),
-            Self::TodayJournal => "Open or create the journal entry for today.",
-            Self::SwitchProject => "Go to a recent project, or open or create one.",
-            Self::OpenProject => "Choose a .castle file.",
-            Self::NewProject => "Create an empty .castle file.",
-            Self::ProjectOptions => "Sync, devices, recovery and copies.",
-            Self::ToggleSidebar => "Toggle the sidebar in this app.",
+            Self::CreateEvent => "Today, for an hour".into(),
+            Self::NewFolderNote { label, .. } => format!("In {label}"),
+            Self::ProjectOptions => "Sync, devices, recovery and copies".into(),
+            _ => String::new(),
         }
-        .into()
+    }
+
+    fn about(&self) -> &'static str {
+        match self {
+            Self::ToggleSidebar => "⌘B",
+            _ => "Command",
+        }
     }
 
     fn keywords(&self) -> &'static str {
         match self {
-            Self::CreateTask => "create task todo work",
-            Self::CreateEvent => "create event calendar meeting appointment",
-            Self::CreatePerson => "create person people contact relationship",
+            Self::CreateTask => "create personal task todo work",
+            Self::CreateEvent => "create event calendar meeting appointment today hour",
+            Self::CreatePerson => "create person people contact relationship record",
             Self::NewFolderNote { .. } => "create note markdown current folder library",
-            Self::TodayJournal => "today journal diary daily note",
-            Self::SwitchProject => "switch project workspace library folder new file",
-            Self::OpenProject => "browse find folder file finder workspace library",
-            Self::NewProject => "add workspace library",
+            Self::TodayJournal => "open create today journal diary daily note entry",
+            Self::SwitchProject => {
+                "switch go recent open create project workspace library folder new file"
+            }
+            Self::OpenProject => "choose browse find folder .castle file finder workspace library",
+            Self::NewProject => "create add empty .castle file workspace library",
             Self::ProjectOptions => "settings import archive media sync workspace library",
             Self::ToggleSidebar => "toggle panel sidebar interface",
         }
     }
 
-    fn input(&self) -> Option<(&'static str, &'static str)> {
+    /// What it asks for, and what happens with the answer.
+    pub(super) fn input(&self) -> Option<(&'static str, &'static str)> {
         match self {
             Self::CreateTask => Some(("Task title", "Create task")),
             Self::CreateEvent => Some(("Event title", "Create event")),
@@ -162,10 +145,10 @@ enum Outcome {
 }
 
 pub(super) struct ActiveAction {
-    action: PaletteAction,
+    pub(super) action: PaletteAction,
     input: Option<Entity<InputState>>,
     busy: bool,
-    error: Option<String>,
+    pub(super) error: Option<String>,
 }
 
 impl ActiveAction {
@@ -208,7 +191,7 @@ impl CastleApp {
             .into_iter()
             .filter_map(|action| {
                 let label = action.label(self);
-                let detail = action.description();
+                let detail = action.detail();
                 let lower = label.to_lowercase();
                 let searchable = format!("{lower} {} {}", detail.to_lowercase(), action.keywords());
                 let score = action_score(&lower, &searchable, &normalized)?;
@@ -217,7 +200,7 @@ impl CastleApp {
                     ResultRow {
                         label: label.to_owned(),
                         detail,
-                        icon: action.icon().into(),
+                        about: action.about().into(),
                         target: PaletteTarget::Action(action),
                     },
                 ))
@@ -386,59 +369,6 @@ impl CastleApp {
         })
         .detach();
         cx.notify();
-    }
-
-    pub(super) fn render_active_palette_action(
-        &self,
-        active: &ActiveAction,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let label = active.action.label(self);
-        let submit_label = active.action.input().map_or(label, |(_, submit)| submit);
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .p_4()
-            .child(div().text_sm().child(label))
-            .when(active.busy, |form| {
-                form.child(div().text_sm().text_color(rgb(MUTED)).child("Working…"))
-            })
-            .when(!active.busy, |form| {
-                form.when_some(active.input.as_ref(), |form, input| {
-                    let prompt = active.action.input().map_or(label, |(prompt, _)| prompt);
-                    form.child(form_input(
-                        input,
-                        "palette-action-input",
-                        prompt,
-                        OpenSearchResult,
-                    ))
-                })
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(button("back-to-palette", "Back").on_click(cx.listener(
-                            |this, _, window, cx| {
-                                if let Some(palette) = &mut this.search_palette {
-                                    palette.active_action = None;
-                                    window.focus(&palette.input.focus_handle(cx), cx);
-                                    this.refresh_palette_search(cx);
-                                }
-                            },
-                        )))
-                        .child(
-                            button("run-castle-action", submit_label).on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.execute_palette_action(window, cx);
-                                },
-                            )),
-                        ),
-                )
-            })
-            .when_some(active.error.as_ref(), |form, error| {
-                form.child(div().text_sm().text_color(rgb(MUTED)).child(error.clone()))
-            })
     }
 }
 

@@ -35,8 +35,8 @@ use crate::{
 };
 
 mod inspector;
-mod summary;
 mod recovery;
+mod summary;
 pub(super) use recovery::FormRecovery;
 mod schedule;
 pub(super) use schedule::{REMINDERS, REPEATS, reminder_label, repeat_label};
@@ -1006,7 +1006,9 @@ impl CastleApp {
             .id(id)
             .w_full()
             .min_h_0()
-            .when(layout == super::PanelLayout::FullScreen, |panel| panel.flex_1())
+            .when(layout == super::PanelLayout::FullScreen, |panel| {
+                panel.flex_1()
+            })
     }
 }
 

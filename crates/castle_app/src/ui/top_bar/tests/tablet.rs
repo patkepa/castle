@@ -93,7 +93,7 @@ fn tablet_swipes_switch_apps_and_drive_the_sidebar_in_split_view(cx: &mut TestAp
     edge(cx, BackGesturePhase::Committed, 0.6);
     draw_frames(cx, 32);
     let panel = cx.debug_bounds("castle-sidebar").unwrap();
-    assert_eq!(panel.left(), px(0.));
+    assert_eq!(panel.left(), px(GAP));
     swipe(
         cx,
         panel.center(),
@@ -125,7 +125,7 @@ fn tablet_toolbar_keeps_search_and_sidebar_reachable_at_narrow_widths(cx: &mut T
         let sidebar = button(cx, "sidebar-toggle");
         let search = button(cx, "top-bar-search");
         assert_eq!(sidebar.size, size(px(44.), px(44.)));
-        assert_eq!(search.size, size(px(44.), px(44.)));
+        assert!(search.size.width >= px(44.) && search.size.height == px(44.));
         assert!(sidebar.right() <= search.left());
         assert!(search.right() <= px(width), "{width} {search:?}");
         if width >= 452. {

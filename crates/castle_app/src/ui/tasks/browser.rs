@@ -13,9 +13,7 @@ use super::{
     CastleApp,
     form::SelectedTask,
     ordering::TaskFace,
-    presentation::{
-        DateGroup, PERSONAL, TaskGroup, default_task, due_label, task_matches,
-    },
+    presentation::{DateGroup, PERSONAL, TaskGroup, default_task, due_label, task_matches},
     readable_status,
     relations::{parent_title, waiting_label},
     stone,
@@ -31,6 +29,23 @@ enum ListRow<'a> {
     /// A heading with the number of tasks below it, and how much of it is left.
     Header(DateGroup, usize, f32),
     Task(&'a Task, Ends),
+    /// Height reserved for a run of rows outside the viewport.
+    Space(f32),
+}
+
+const HEADER_HEIGHT: f32 = 44.;
+
+impl ListRow<'_> {
+    fn height(&self, state: &super::TasksState) -> f32 {
+        match self {
+            Self::Header(_, _, remaining) => HEADER_HEIGHT * remaining,
+            Self::Task(task, _) => {
+                let remaining = state.completing.get(&task.id).map_or(1., |c| c.remaining);
+                (ROW_HEIGHT + ROW_GAP) * remaining
+            }
+            Self::Space(height) => *height,
+        }
+    }
 }
 
 /// Whether a row is the first or last one below its heading.
@@ -274,21 +289,73 @@ impl CastleApp {
             .child(div().text_color(rgb(MUTED)).child(hint))
     }
 
+    /// Keep the native scroll handle and its exact scroll extent, including
+    /// shrinking rows. The selected row owns keyboard focus and the light even
+    /// when scrolled out of view. For a keyboard jump, lay out the destination
+    /// before GPUI scrolls to it in prepaint.
+    fn rows_in_view<'a>(
+        &self,
+        rows: Vec<ListRow<'a>>,
+        selected: Option<usize>,
+        reveal: bool,
+        window: &Window,
+    ) -> Vec<ListRow<'a>> {
+        let scroll = &self.tasks.list_scroll;
+        let reveal = selected.filter(|_| reveal);
+        // Use the window as an upper bound even on the first frame or a resize.
+        let height = f32::from(window.viewport_size().height);
+        if window.is_a11y_active() || rows.len() as f32 * (ROW_HEIGHT + ROW_GAP) <= height {
+            if let Some(index) = reveal {
+                scroll.scroll_to_item(index);
+            }
+            return rows;
+        }
+        let total: f32 = rows.iter().map(|row| row.height(&self.tasks)).sum();
+        let top = f32::from(-scroll.offset().y).max(0.);
+        // Filtering near the end can clamp the scroll offset during layout.
+        let start = top.min((total - height).max(0.)) - ROW_HEIGHT;
+        let end = top + height + ROW_HEIGHT;
+        let destination = reveal.map(|index| {
+            rows[..index]
+                .iter()
+                .map(|row| row.height(&self.tasks))
+                .sum::<f32>()
+        });
+        let mut visible = Vec::new();
+        let mut y = 0.;
+        for (index, row) in rows.into_iter().enumerate() {
+            let h = row.height(&self.tasks);
+            let near_destination =
+                destination.is_some_and(|target| y + h >= target - height && y <= target + height);
+            if selected == Some(index) || (y + h >= start && y <= end) || near_destination {
+                if reveal == Some(index) {
+                    scroll.scroll_to_item(visible.len());
+                }
+                visible.push(row);
+            } else if let Some(ListRow::Space(space)) = visible.last_mut() {
+                *space += h;
+            } else {
+                visible.push(ListRow::Space(h));
+            }
+            y += h;
+        }
+        visible
+    }
+
     pub(super) fn render_task_list(
         &self,
         tasks: Vec<&Task>,
         today: NaiveDate,
         reveal: bool,
         covered: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let rows = list_rows(tasks, today, &self.tasks);
         let selected = rows
             .iter()
             .position(|row| matches!(row, ListRow::Task(task, _) if self.task_selected(&task.id)));
-        if reveal && let Some(index) = selected {
-            self.tasks.list_scroll.scroll_to_item(index);
-        }
+        let rows = self.rows_in_view(rows, selected, reveal, window);
         let list = div()
             .id("task-date-list")
             .key_context("CastleTaskList CastleTaskBrowser")
@@ -321,9 +388,10 @@ impl CastleApp {
             .when(rows.is_empty(), |list| list.child(self.empty_tasks(cx)))
             .children(rows.into_iter().map(|row| {
                 match row {
+                    ListRow::Space(height) => div().flex_none().h(px(height)).into_any_element(),
                     ListRow::Header(group, count, remaining) => div()
                         .flex_none()
-                        .h(px(44. * remaining))
+                        .h(px(HEADER_HEIGHT * remaining))
                         .overflow_hidden()
                         .opacity(remaining)
                         .px(px(17.))
@@ -522,7 +590,7 @@ impl CastleApp {
                 .into_iter()
                 .filter_map(|row| match row {
                     ListRow::Task(task, _) => Some(task),
-                    ListRow::Header(..) => None,
+                    ListRow::Header(..) | ListRow::Space(_) => None,
                 })
                 .collect(),
             TaskViewMode::Kanban => self

@@ -10,9 +10,7 @@ use gpui::{
 
 use gpui_kit::component::input::{Enter, Input, InputState};
 
-use super::{
-    CastleApp, GAP, View, calendar_button, popover::EventAnchor, selection::Selection,
-};
+use super::{CastleApp, GAP, View, calendar_button, popover::EventAnchor, selection::Selection};
 use crate::{
     theme::*,
     ui::{
@@ -499,10 +497,20 @@ impl CastleApp {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(line("From").child(form.field(1)).child(form.field(3).max_w(px(TIME))))
-            .child(line("To").child(form.field(2)).child(form.field(4).max_w(px(TIME))))
+            .child(
+                line("From")
+                    .child(form.field(1))
+                    .child(form.field(3).max_w(px(TIME))),
+            )
+            .child(
+                line("To")
+                    .child(form.field(2))
+                    .child(form.field(4).max_w(px(TIME))),
+            )
             .child(line("Repeat").children(repeats))
-            .when(weekly, |fields| fields.child(line("Until").child(form.field(5))))
+            .when(weekly, |fields| {
+                fields.child(line("Until").child(form.field(5)))
+            })
             .child(line("Kind").children(kinds))
             .child(self.render_event_people(library, form, cx))
             .child(
@@ -530,7 +538,12 @@ impl CastleApp {
                     .px(px(FORM_INSET))
                     .pb(px(FORM_INSET))
                     .when_some(self.calendar.error.as_ref(), |body, error| {
-                        body.child(div().mb(px(8.)).text_color(rgb(DANGER)).child(error.clone()))
+                        body.child(
+                            div()
+                                .mb(px(8.))
+                                .text_color(rgb(DANGER))
+                                .child(error.clone()),
+                        )
                     })
                     // Remove every interactive field while the submitted values
                     // are in flight. The entities retain their text on failure.
@@ -554,14 +567,14 @@ impl CastleApp {
             )
         });
         let delete = source.filter(|_| form.confirmation.is_none()).map(|_| {
-            panel_button("calendar-trash-event", "trash", "Delete event", cx).on_click(
-                cx.listener(|this, _, _, cx| {
+            panel_button("calendar-trash-event", "trash", "Delete event", cx).on_click(cx.listener(
+                |this, _, _, cx| {
                     if let Some(form) = &mut this.calendar.form {
                         form.confirmation = Some(Confirmation::Delete);
                         cx.notify();
                     }
-                }),
-            )
+                },
+            ))
         });
         let close = panel_button("calendar-close-form", "cross", "Close", cx).on_click(
             cx.listener(|this, _, window, cx| {
@@ -578,7 +591,10 @@ impl CastleApp {
             .items_center()
             .gap(px(8.))
             .child(if busy {
-                div().flex_1().text_color(rgb(MUTED)).child("Updating event…")
+                div()
+                    .flex_1()
+                    .text_color(rgb(MUTED))
+                    .child("Updating event…")
             } else {
                 form.title()
             })
@@ -632,7 +648,11 @@ impl CastleApp {
             None => footer.child(
                 calendar_button(
                     "calendar-save-event",
-                    if form.source.is_some() { "Save event" } else { "Create event" },
+                    if form.source.is_some() {
+                        "Save event"
+                    } else {
+                        "Create event"
+                    },
                     true,
                 )
                 .on_click(cx.listener(|this, _, window, cx| this.save_calendar_form(window, cx))),
@@ -669,54 +689,50 @@ impl CastleApp {
         };
         let open = form.people_open;
         let button = calendar_button(label, summary, open)
-        .min_w_0()
-        .aria_expanded(open)
-        .on_click(cx.listener(move |this, _, _, cx| {
-            if let Some(form) = &mut this.calendar.form {
-                form.people_open = !form.people_open;
-                cx.notify();
-            }
-        }));
-        div()
-            .child(line(label).child(button))
-            .when(open, |row| {
-                row.child(
-                    div()
-                        .id(SharedString::from(format!("calendar-options-{label}")))
-                        .pl(px(LABEL + 8.))
-                        .pt(px(8.))
-                        .max_h(px(152.))
-                        .overflow_y_scroll()
-                        .flex()
-                        .flex_wrap()
-                        .gap(px(4.))
-                        .when(options.is_empty(), |list| {
-                            list.child(div().text_color(rgb(MUTED)).child("No people available"))
-                        })
-                        .children(options.into_iter().map(|(id, title)| {
-                            calendar_button(
-                                SharedString::from(format!("calendar-option-{label}-{id}")),
-                                title,
-                                selected.contains(&id),
-                            )
-                            .toggled(selected.contains(&id))
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    let Some(form) = &mut this.calendar.form else {
-                                        return;
-                                    };
+            .min_w_0()
+            .aria_expanded(open)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(form) = &mut this.calendar.form {
+                    form.people_open = !form.people_open;
+                    cx.notify();
+                }
+            }));
+        div().child(line(label).child(button)).when(open, |row| {
+            row.child(
+                div()
+                    .id(SharedString::from(format!("calendar-options-{label}")))
+                    .pl(px(LABEL + 8.))
+                    .pt(px(8.))
+                    .max_h(px(152.))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(4.))
+                    .when(options.is_empty(), |list| {
+                        list.child(div().text_color(rgb(MUTED)).child("No people available"))
+                    })
+                    .children(options.into_iter().map(|(id, title)| {
+                        calendar_button(
+                            SharedString::from(format!("calendar-option-{label}-{id}")),
+                            title,
+                            selected.contains(&id),
+                        )
+                        .toggled(selected.contains(&id))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let Some(form) = &mut this.calendar.form else {
+                                return;
+                            };
 
-                                    if form.fields.people_ids.contains(&id) {
-                                        form.fields.people_ids.retain(|person| person != &id);
-                                    } else {
-                                        form.fields.people_ids.push(id.clone());
-                                    }
-                                    cx.notify();
-                                },
-                            ))
-                        })),
-                )
-            })
+                            if form.fields.people_ids.contains(&id) {
+                                form.fields.people_ids.retain(|person| person != &id);
+                            } else {
+                                form.fields.people_ids.push(id.clone());
+                            }
+                            cx.notify();
+                        }))
+                    })),
+            )
+        })
     }
 
     /// What went wrong, and what can be undone.

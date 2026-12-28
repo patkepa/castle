@@ -5,7 +5,7 @@ use gpui_kit::component::{Disableable, button::Button, input::Textarea};
 
 use super::{
     Action, Activity, Approval, CastleApp, Thread,
-    composer::tool,
+    composer::{FIELD_INSET, tool},
     patch,
     transcript::code,
     view::{caption, chat_text, column, row},
@@ -70,19 +70,21 @@ impl CastleApp {
             .child(self.code_pick("code-stop", "Stop", false, cx, |button| {
                 button.disabled(stopping).on_click(stop)
             }))
-            .child(self.code_pick("code-decline", "Decline", false, cx, |button| {
-                button.on_click(decide(false))
-            }))
-            .child(self.code_pick("code-allow", "Allow once", true, cx, |button| {
-                button.on_click(decide(true))
-            }));
+            .child(
+                self.code_pick("code-decline", "Decline", false, cx, |button| {
+                    button.on_click(decide(false))
+                }),
+            )
+            .child(
+                self.code_pick("code-allow", "Allow once", true, cx, |button| {
+                    button.on_click(decide(true))
+                }),
+            );
         let contents = column()
             .pt(px(20.))
             .pb(px(20.))
             .child(div().flex_none().map(chat_text).child(approval.title))
-            .child(
-                caption("This may allow access outside the workspace sandbox.").flex_none(),
-            )
+            .child(caption("This may allow access outside the workspace sandbox.").flex_none())
             .child(
                 div()
                     .id(("code-approval", request))
@@ -123,9 +125,9 @@ impl CastleApp {
             .flex_1()
             .overflow_y_scroll()
             .gap(px(crate::ui::brick::GAP))
-            .children(several.then(|| {
-                caption(format!("Question {} of {}", i + 1, q.questions.len()))
-            }))
+            .children(
+                several.then(|| caption(format!("Question {} of {}", i + 1, q.questions.len()))),
+            )
             .child(
                 div()
                     .pb(px(14.))
@@ -155,7 +157,7 @@ impl CastleApp {
                     ),
             );
         }
-        let cursor = self.code_cursor(&t.answer, window, cx);
+        let cursor = self.brick.cursor(&t.answer, 19., window, cx);
         let field = Textarea::new(&t.answer)
             .aria_label("Your answer")
             .appearance(false)
@@ -166,8 +168,8 @@ impl CastleApp {
             .line_height(px(22.));
         let field = div()
             .flex_none()
-            .px(px(14.))
-            .py(px(12.))
+            .px(px(18. - FIELD_INSET))
+            .py(px(6.))
             .rounded(px(5.))
             .bg(rgba(TINT))
             .child(div().relative().w_full().child(field).children(cursor));
@@ -179,7 +181,16 @@ impl CastleApp {
             .child(
                 row()
                     .flex_none()
-                    .child(self.code_stop(t, cx).ml(px(-9.)))
+                    .child(
+                        tool("code-stop")
+                            .debug_selector(|| "code-stop".into())
+                            .ml(px(-8.))
+                            .label("Stop")
+                            .tooltip("Stop (⌘.)")
+                            .on_click(cx.listener(move |app, _, window, cx| {
+                                app.stop_code(key, window, cx)
+                            })),
+                    )
                     .child(div().flex_1())
                     .child(
                         tool("code-skip")

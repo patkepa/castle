@@ -7,8 +7,8 @@ use castle_runtime::{ATOM, Position, Selection, Unit};
 use gpui::{
     AnyElement, App, Bounds, Context, DispatchPhase, Element, ElementId, ElementInputHandler,
     Entity, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Window, fill,
-    point, px, rgb, rgba, size,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Window, fill, point,
+    px, rgb, rgba, size,
 };
 use gpui_kit::base::text::editor_host::{Caret, collect_leaf_geometry};
 
@@ -386,10 +386,15 @@ impl NoteEditor {
             return ranges;
         }
         let blocks = self.document().blocks();
-        for index in visible.start..visible.end.min(blocks.len()) {
+        for (index, block) in blocks
+            .iter()
+            .enumerate()
+            .take(visible.end)
+            .skip(visible.start)
+        {
             for (cell, range) in self.selected_in(index) {
-                let key = leaf_key(blocks[index].id(), cell);
-                let text = blocks[index].leaves().find(|(at, _)| *at == cell);
+                let key = leaf_key(block.id(), cell);
+                let text = block.leaves().find(|(at, _)| *at == cell);
                 let text = text.map_or("", |(_, text)| text);
                 ranges.insert(key, self.selected(text, range));
             }

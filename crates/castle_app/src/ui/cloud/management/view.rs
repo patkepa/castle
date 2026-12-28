@@ -8,34 +8,17 @@ impl CastleApp {
         panel: &CloudPanel,
         cx: &mut Context<Self>,
     ) -> Div {
-        let mut view = div().flex().flex_col().gap_3();
         let current = panel
             .loaded_from
             .as_deref()
             .and_then(|endpoint| self.project_cloud.status.project_at(endpoint));
-        if panel
-            .projects
-            .iter()
-            .any(|p| Some(p.id.as_str()) != current)
-        {
-            view = view.child(div().font_weight(FontWeight::SEMIBOLD).child(
-                if current.is_some() {
-                    "Other synced projects"
-                } else {
-                    "Open a synced project"
-                },
-            ));
-        }
-        for (index, item) in panel.projects.iter().enumerate() {
-            if Some(item.id.as_str()) == current {
-                continue;
-            }
-            let id = item.id.clone();
-            view = view.child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .items_center()
+        let others = panel.projects.iter().enumerate();
+        let others = others.filter(|(_, project)| Some(project.id.as_str()) != current);
+        let rows: Vec<_> = others
+            .map(|(index, item)| {
+                let id = item.id.clone();
+                self.detail_row(format!("cloud-project-{index}"))
+                    .text_color(rgb(TEXT))
                     .child(
                         div()
                             .min_w_0()
@@ -44,16 +27,24 @@ impl CastleApp {
                             .child(panel.project_title(item)),
                     )
                     .child(
-                        Button::new(("cloud-open", index))
-                            .label("Open")
+                        compact_button(("cloud-open", index), "Open", false)
+                            .h(px(28.))
                             .disabled(panel.busy)
                             .on_click(
                                 cx.listener(move |app, _, _, cx| app.cloud_open(id.clone(), cx)),
                             ),
-                    ),
-            );
-        }
-        view
+                    )
+            })
+            .collect();
+        div().when(!rows.is_empty(), |view| {
+            view.mt(px(10.))
+                .child(heading(if current.is_some() {
+                    "Other synced projects"
+                } else {
+                    "Open a synced project"
+                }))
+                .child(div().mt(px(6.)).children(rows))
+        })
     }
 
     pub(in crate::ui::cloud) fn sharing_controls(
@@ -61,28 +52,24 @@ impl CastleApp {
         panel: &CloudPanel,
         cx: &mut Context<Self>,
     ) -> Div {
-        let mut view = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Project sharing"),
-            )
-            .child(panel.code.clone())
-            .child(
-                Button::new("cloud-join")
-                    .label("Join project")
-                    .disabled(panel.busy)
-                    .on_click(cx.listener(|app, _, _, cx| app.join_cloud_project(cx))),
-            );
+        let mut view = page().child(heading("Sharing")).child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(field(panel.code.clone()))
+                .child(
+                    compact_button("cloud-join", "Join project", true)
+                        .disabled(panel.busy)
+                        .on_click(cx.listener(|app, _, _, cx| app.join_cloud_project(cx))),
+                ),
+        );
         for (index, item) in panel.projects.iter().enumerate() {
             let id = item.id.clone();
             let history_id = id.clone();
             let mut buttons = actions().child(
-                Button::new(("cloud-history", index))
-                    .label("Change history")
+                compact_button(("cloud-history", index), "Change history", false)
+                    .h(px(28.))
                     .disabled(panel.busy)
                     .on_click(cx.listener(move |app, _, _, cx| {
                         app.manage_cloud(
@@ -97,8 +84,8 @@ impl CastleApp {
             if item.role == "owner" {
                 let project = item.id.clone();
                 buttons = buttons.child(
-                    Button::new(("cloud-members", index))
-                        .label("Members")
+                    compact_button(("cloud-members", index), "Members", false)
+                        .h(px(28.))
                         .disabled(panel.busy)
                         .on_click(cx.listener(move |app, _, _, cx| {
                             app.manage_cloud(
@@ -110,11 +97,7 @@ impl CastleApp {
                         })),
                 );
             }
-            view = view.child(
-                section()
-                    .child(format!("{} · {}", panel.project_title(item), item.role))
-                    .child(buttons),
-            );
+            view = view.child(line(panel.project_title(item), item.role.clone()).child(buttons));
         }
         view
     }
@@ -124,19 +107,7 @@ impl CastleApp {
         panel: &CloudPanel,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mut view = div().flex().flex_col().gap_3().child(
-            Button::new("cloud-overview")
-                .label("Back to sync")
-                .disabled(panel.busy)
-                .on_click(cx.listener(|app, _, _, cx| {
-                    if let Some(panel) = &mut app.cloud {
-                        panel.screen = Screen::Projects;
-                        panel.confirm = None;
-                        panel.message.clear();
-                        cx.notify();
-                    }
-                })),
-        );
+        let mut view = page();
         let name = |id: &str| {
             panel
                 .projects
@@ -147,20 +118,18 @@ impl CastleApp {
         if let Some((prompt, request)) = &panel.confirm {
             let request = request.clone();
             return view
-                .child(prompt.clone())
-                .child("Previously downloaded data will remain on the device.")
+                .child(statement(prompt.clone()))
+                .child("What it has already downloaded stays there.")
                 .child(
                     actions()
-                        .child(
-                            Button::new("cloud-cancel")
-                                .label("Cancel")
-                                .on_click(cx.listener(|app, _, _, cx| {
-                                    if let Some(panel) = &mut app.cloud {
-                                        panel.confirm = None;
-                                        cx.notify();
-                                    }
-                                })),
-                        )
+                        .child(compact_button("cloud-cancel", "Cancel", false).on_click(
+                            cx.listener(|app, _, _, cx| {
+                                if let Some(panel) = &mut app.cloud {
+                                    panel.confirm = None;
+                                    cx.notify();
+                                }
+                            }),
+                        ))
                         .child(
                             Button::new("cloud-confirm")
                                 .danger()
@@ -172,7 +141,9 @@ impl CastleApp {
                 )
                 .into_any_element();
         }
-        view = view.child(panel.message.clone());
+        if !panel.message.is_empty() {
+            view = view.child(div().text_color(rgb(TEXT)).child(panel.message.clone()));
+        }
         match &panel.screen {
             Screen::Projects => unreachable!(),
             Screen::Members {
@@ -180,44 +151,54 @@ impl CastleApp {
                 members,
                 invitation,
             } => {
-                view = view.child(format!("{} · Project members", name(project)));
+                view = view.child(statement(format!("Who can open “{}”", name(project))));
                 let mut buttons = actions();
                 for role in ["editor", "viewer"] {
                     let project = project.clone();
                     buttons = buttons.child(
-                        Button::new(SharedString::from(format!("invite-{role}")))
-                            .label(format!("Invite {role}"))
-                            .disabled(panel.busy)
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                app.manage_cloud(
-                                    Request::Invite {
-                                        project: project.clone(),
-                                        role: role.to_owned(),
-                                    },
-                                    cx,
-                                )
-                            })),
+                        compact_button(
+                            SharedString::from(format!("invite-{role}")),
+                            format!("Invite {role}"),
+                            true,
+                        )
+                        .disabled(panel.busy)
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.manage_cloud(
+                                Request::Invite {
+                                    project: project.clone(),
+                                    role: role.to_owned(),
+                                },
+                                cx,
+                            )
+                        })),
                     );
                 }
                 view = view.child(buttons);
                 if let Some((role, code)) = invitation {
                     let code = code.clone();
                     view = view.child(
-                        Button::new("cloud-copy")
-                            .label(format!("Copy {role} invitation code"))
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
-                                if let Some(panel) = &mut app.cloud {
-                                    panel.message =
-                                        "Copied the single-use invitation. Share it privately."
-                                            .into();
-                                    cx.notify();
-                                }
-                            })),
+                        actions().child(
+                            compact_button(
+                                "cloud-copy",
+                                format!("Copy {role} invitation code"),
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                move |app, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
+                                    if let Some(panel) = &mut app.cloud {
+                                        panel.message =
+                                            "Copied the single-use invitation. Share it privately."
+                                                .into();
+                                        cx.notify();
+                                    }
+                                },
+                            )),
+                        ),
                     );
                 }
                 for (index, member) in members.iter().enumerate() {
-                    let mut row = section().child(format!("{} · {}", member.account, member.role));
+                    let mut row = line(member.account.clone(), member.role.clone());
                     if member.role != "owner" {
                         let role = if member.role == "viewer" {
                             "editor"
@@ -237,16 +218,20 @@ impl CastleApp {
                         row = row.child(
                             actions()
                                 .child(
-                                    Button::new(("cloud-role", index))
-                                        .label(format!("Make {role}"))
-                                        .disabled(panel.busy)
-                                        .on_click(cx.listener(move |app, _, _, cx| {
-                                            app.manage_cloud(change.clone(), cx)
-                                        })),
+                                    compact_button(
+                                        ("cloud-role", index),
+                                        format!("Make {role}"),
+                                        false,
+                                    )
+                                    .h(px(28.))
+                                    .disabled(panel.busy)
+                                    .on_click(cx.listener(
+                                        move |app, _, _, cx| app.manage_cloud(change.clone(), cx),
+                                    )),
                                 )
                                 .child(
-                                    Button::new(("cloud-remove", index))
-                                        .label("Remove access")
+                                    compact_button(("cloud-remove", index), "Remove access", false)
+                                        .h(px(28.))
                                         .disabled(panel.busy)
                                         .on_click(cx.listener(move |app, _, _, cx| {
                                             app.confirm_cloud_change(
@@ -272,41 +257,46 @@ impl CastleApp {
                 view = view
                     .child(
                         div()
-                            .text_xl()
-                            .font_weight(FontWeight::BOLD)
+                            .font_family(TITLE_FONT)
+                            .text_size(px(28.))
+                            .line_height(px(34.))
+                            .text_color(rgb(TEXT))
                             .child(device.label.clone()),
                     )
                     .child(
                         div()
-                            .text_sm()
+                            .mt(px(-10.))
                             .text_color(rgb(MUTED))
-                            .child(format!("{kind} · {suffix}")),
+                            .child(format!("{kind}, ending in {suffix}")),
                     );
                 if device.current && device.kind.is_some() {
                     view = view
+                        .child("Its name appears next to your cursor and in the device list.")
                         .child(
-                            "Your device name appears next to your cursor and in the device list.",
-                        )
-                        .child(panel.name.clone())
-                        .child(
-                            Button::new("sync-device-name")
-                                .primary()
-                                .label("Save name")
-                                .disabled(panel.busy)
-                                .on_click(cx.listener(|app, _, _, cx| {
-                                    let Some(panel) = &mut app.cloud else { return };
-                                    let name = panel.name.read(cx).text().trim().to_owned();
-                                    if name.is_empty()
-                                        || name.chars().count() > 40
-                                        || name.contains(char::is_control)
-                                    {
-                                        panel.message =
-                                            "Use a name between 1 and 40 characters.".into();
-                                        cx.notify();
-                                        return;
-                                    }
-                                    app.manage_cloud(Request::RenameDevice { name }, cx);
-                                })),
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(field(panel.name.clone()))
+                                .child(
+                                    compact_button("sync-device-name", "Save name", true)
+                                        .disabled(panel.busy)
+                                        .on_click(cx.listener(|app, _, _, cx| {
+                                            let Some(panel) = &mut app.cloud else { return };
+                                            let name = panel.name.read(cx).text().trim().to_owned();
+                                            if name.is_empty()
+                                                || name.chars().count() > 40
+                                                || name.contains(char::is_control)
+                                            {
+                                                panel.message =
+                                                    "Use a name between 1 and 40 characters."
+                                                        .into();
+                                                cx.notify();
+                                                return;
+                                            }
+                                            app.manage_cloud(Request::RenameDevice { name }, cx);
+                                        })),
+                                ),
                         );
                 } else if device.current {
                     view = view.child("Update Castle on the host to name this device.");
@@ -331,7 +321,7 @@ impl CastleApp {
                 };
                 let device = id.clone();
                 view = view.child(
-                    section().child(
+                    actions().child(
                         Button::new("sync-remove-device")
                             .danger()
                             .label(action)
@@ -349,25 +339,25 @@ impl CastleApp {
                 );
             }
             Screen::History { project, page } => {
-                view = view.child(format!("{} · Change history", name(project)));
+                view = view.child(statement(format!("What changed in “{}”", name(project))));
                 if page.items.is_empty() {
-                    view = view.child("No changes yet.");
+                    view = view.child("Nothing yet.");
                 }
                 for item in &page.items {
-                    let date = chrono::DateTime::from_timestamp_nanos(item.accepted_ns)
-                        .with_timezone(&chrono::Local)
-                        .format("%b %-d, %Y · %H:%M");
-                    let flag = if item.conflict { " · Conflict" } else { "" };
-                    view = view.child(
-                        section()
-                            .child(item.path.clone().unwrap_or_else(|| "Deleted item".into()))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(rgb(TEXT_SECONDARY))
-                                    .child(format!("{} · {date}{flag}", item.author)),
-                            ),
+                    let time = chrono::DateTime::from_timestamp_nanos(item.accepted_ns)
+                        .with_timezone(&chrono::Local);
+                    let today = chrono::Local::now().date_naive();
+                    let mut about = format!(
+                        "{}, {} at {}",
+                        item.author,
+                        crate::ui::sentence::day(time.date_naive(), today),
+                        time.format("%-H:%M"),
                     );
+                    if item.conflict {
+                        about.push_str(", in conflict");
+                    }
+                    let path = item.path.clone().unwrap_or_else(|| "Deleted item".into());
+                    view = view.child(line(path, about));
                 }
                 if page.more
                     && let Some(last) = page.items.last()
@@ -377,12 +367,13 @@ impl CastleApp {
                         before: Some(last.cursor),
                     };
                     view = view.child(
-                        Button::new("cloud-older")
-                            .label("Older changes")
-                            .disabled(panel.busy)
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                app.manage_cloud(older.clone(), cx)
-                            })),
+                        actions().child(
+                            compact_button("cloud-older", "Older changes", false)
+                                .disabled(panel.busy)
+                                .on_click(cx.listener(move |app, _, _, cx| {
+                                    app.manage_cloud(older.clone(), cx)
+                                })),
+                        ),
                     );
                 }
             }
@@ -391,16 +382,39 @@ impl CastleApp {
     }
 }
 
-fn section() -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .pt_3()
-        .border_t_1()
-        .border_color(rgb(LINE_SOFT))
+/// A name with a quiet word about it below, and room for more at the right.
+fn line(name: impl Into<SharedString>, about: impl Into<SharedString>) -> Div {
+    div().flex().flex_wrap().items_center().gap(px(8.)).child(
+        div()
+            .flex_1()
+            .min_w(px(160.))
+            .child(
+                div()
+                    .truncate()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(TEXT))
+                    .child(name.into()),
+            )
+            .child(
+                div()
+                    .truncate()
+                    .text_size(px(12.5))
+                    .line_height(px(18.))
+                    .text_color(rgb(MUTED))
+                    .child(about.into()),
+            ),
+    )
 }
 
-fn actions() -> Div {
-    div().flex().flex_wrap().gap_2()
+/// A text field that takes the room there is.
+fn field(input: Entity<TextInput>) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .h(px(32.))
+        .flex()
+        .items_center()
+        .rounded(px(5.))
+        .bg(rgb(FIELD))
+        .child(input)
 }

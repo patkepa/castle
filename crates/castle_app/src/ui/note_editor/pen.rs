@@ -64,7 +64,9 @@ enum Next {
 }
 
 fn next(text: &str, offset: usize) -> Next {
-    let letter = text.get(offset..).and_then(|rest| rest.graphemes(true).next());
+    let letter = text
+        .get(offset..)
+        .and_then(|rest| rest.graphemes(true).next());
     match letter {
         None | Some("\n" | "\r\n") => Next::Nothing,
         Some(letter) if letter.starts_with(ATOM) => Next::Object,

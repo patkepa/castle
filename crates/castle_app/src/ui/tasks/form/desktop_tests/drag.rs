@@ -27,7 +27,11 @@ pub(super) fn show_board(
     });
 }
 
-fn drag(cx: &mut VisualTestContext, source: Bounds<Pixels>, end: Point<Pixels>) -> Bounds<Pixels> {
+pub(super) fn drag(
+    cx: &mut VisualTestContext,
+    source: Bounds<Pixels>,
+    end: Point<Pixels>,
+) -> Bounds<Pixels> {
     let start = source.center();
     cx.simulate_mouse_down(start, Left, Default::default());
     cx.simulate_mouse_move(start + point(px(0.), px(6.)), Left, Default::default());

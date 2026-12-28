@@ -1,7 +1,8 @@
 //! Panels beside a page, such as the details of what is selected there.
 
 use gpui::{
-    BoxShadow, Corners, Div, Pixels, SharedString, Stateful, Styled, div, prelude::*, px, rgb,
+    BoxShadow, Corners, Div, MouseButton, Pixels, SharedString, Stateful, Styled, div, prelude::*,
+    px, rgb,
 };
 
 use super::{CastleApp, brick};
@@ -77,9 +78,13 @@ impl CastleApp {
     }
 
     /// Holds what a row only shows while it is pointed at. Fingers can't
-    /// point, so touch screens always show it.
+    /// point, so touch screens always show it. Clicking it isn't a click on
+    /// the row.
     pub(super) fn revealed(&self, row: impl Into<SharedString>) -> Div {
-        div().flex_none().when(!self.on_tablet() && !self.on_phone(), |controls| {
+        let controls = div()
+            .flex_none()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        controls.when(!self.on_tablet() && !self.on_phone(), |controls| {
             controls
                 .opacity(0.)
                 .group_hover(row, |controls| controls.opacity(1.))
@@ -97,6 +102,24 @@ pub(super) fn afloat<E: Styled>(surface: E) -> E {
         .bg(rgb(RAISED))
         .rounded(FLOAT_CORNER)
         .shadow(vec![edge()])
+}
+
+/// How far the rows of a menu are from its edges.
+const MENU_INSET: Pixels = px(5.);
+
+/// Holds the rows of a menu.
+pub(super) fn menu_rows() -> Div {
+    div().p(MENU_INSET).flex().flex_col()
+}
+
+/// Splits a menu into groups, as if each lay on a stone of its own.
+pub(super) fn joint() -> Div {
+    div()
+        .flex_none()
+        .mx(-MENU_INSET)
+        .my(MENU_INSET)
+        .h(px(brick::GAP))
+        .bg(rgb(brick::GROUND))
 }
 
 /// The black around something that lies on top of the page.

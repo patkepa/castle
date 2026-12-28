@@ -135,7 +135,10 @@ impl CastleApp {
                         .child(people.to_string()),
                 )
         });
-        rows.push(self.people_row_action(row, node, &path, cx).into_any_element());
+        rows.push(
+            self.people_row_action(row, node, &path, cx)
+                .into_any_element(),
+        );
         if expanded {
             rows.append(&mut inside);
         }
@@ -193,10 +196,7 @@ impl CastleApp {
         let place = Place::Person(path.to_owned().into());
         let on_white = rests_here && self.brick.is_on(&place);
         let base = if selected { SELECTED } else { 0. };
-        let stone = self
-            .brick
-            .stone(rests_here.then_some(place))
-            .base(base);
+        let stone = self.brick.stone(rests_here.then_some(place)).base(base);
         let person = node.kind == Kind::Person;
         let row = div()
             .id(SharedString::from(format!("people-row-{path}")))

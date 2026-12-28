@@ -104,11 +104,13 @@ impl CastleApp {
             })
             .child(
                 dialog_buttons()
-                    .child(canvas_button("cancel-widget-form", "Cancel", false).on_click(
-                        cx.listener(|this, _, w, cx| {
-                            this.cancel_widget_action(w, cx);
-                        }),
-                    ))
+                    .child(
+                        canvas_button("cancel-widget-form", "Cancel", false).on_click(cx.listener(
+                            |this, _, w, cx| {
+                                this.cancel_widget_action(w, cx);
+                            },
+                        )),
+                    )
                     .child(
                         canvas_button("apply-widget-form", "Apply", true)
                             .on_click(cx.listener(|this, _, w, cx| this.finish_widget_form(w, cx))),

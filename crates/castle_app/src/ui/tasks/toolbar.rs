@@ -71,8 +71,8 @@ impl CastleApp {
 
     fn task_view_options(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let app = cx.weak_entity();
-        glyph_button("task-view-options", "more", "Task view options", false, cx)
-            .dropdown_menu(move |menu, _, cx| {
+        glyph_button("task-view-options", "more", "Task view options", false, cx).dropdown_menu(
+            move |menu, _, cx| {
                 let Some(app) = app.upgrade() else {
                     return menu;
                 };
@@ -100,7 +100,8 @@ impl CastleApp {
                 } else {
                     menu
                 }
-            })
+            },
+        )
     }
 
     pub(super) fn start_task_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -248,37 +249,40 @@ impl CastleApp {
         let groups = !self.sidebar_visible();
         let width = self.task_content_width(window);
         let compact = groups || width < 1152.;
-        let tools = div()
-            .flex()
-            .gap(px(GAP))
-            .flex_none()
-            .child(view_switcher(
-                self,
-                "tasks-view-selection",
-                usize::from(mode == TaskViewMode::Kanban),
-                [
-                    (TaskViewMode::List, "List"),
-                    (TaskViewMode::Kanban, "Board"),
-                ]
-                .map(|(value, label)| {
-                    choice_button(label, label, value == mode, cx).on_click(
-                        cx.listener(move |this, _, _, cx| this.switch_task_view(value, cx)),
-                    )
-                }),
-            ))
-            .child(
-                self.on_stone(
-                    choice_button("new-task", "New task", true, cx)
-                        .debug_selector(|| "new-task".into())
-                        .disabled(self.client.is_none() || self.tasks.form.is_some())
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.open_task_form(None, window, cx)),
-                        ),
-                ),
-            )
-            .child(self.on_stone(self.task_view_options(cx)));
+        let tools =
+            div()
+                .flex()
+                .gap(px(GAP))
+                .flex_none()
+                .child(view_switcher(
+                    self,
+                    "tasks-view-selection",
+                    usize::from(mode == TaskViewMode::Kanban),
+                    [
+                        (TaskViewMode::List, "List"),
+                        (TaskViewMode::Kanban, "Board"),
+                    ]
+                    .map(|(value, label)| {
+                        choice_button(label, label, value == mode, cx).on_click(
+                            cx.listener(move |this, _, _, cx| this.switch_task_view(value, cx)),
+                        )
+                    }),
+                ))
+                .child(
+                    self.on_stone(
+                        choice_button("new-task", "New task", true, cx)
+                            .debug_selector(|| "new-task".into())
+                            .disabled(self.client.is_none() || self.tasks.form.is_some())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_task_form(None, window, cx)
+                            })),
+                    ),
+                )
+                .child(self.on_stone(self.task_view_options(cx)));
         self.course()
-            .when(groups, |bar| bar.child(self.on_stone(self.task_group_menu(cx))))
+            .when(groups, |bar| {
+                bar.child(self.on_stone(self.task_group_menu(cx)))
+            })
             .child(self.task_filters(compact, cx))
             .child(
                 self.filter_stone(&self.task_search_input, window, cx)

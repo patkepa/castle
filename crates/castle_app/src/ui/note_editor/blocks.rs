@@ -549,50 +549,50 @@ pub(super) fn row(
         context,
     );
     let block_id = block.id();
-    let control = match block.content() {
-        Content::Table(_) => Some(
-            super::menus::tool("Edit table")
-                .tab_stop(true)
-                .label("Table")
-                .dropdown_caret(true)
-                .on_click(
-                    cx.listener(move |view, _, window, cx| view.table_menu(block_id, window, cx)),
-                ),
-        ),
-        Content::Code { language, .. } => Some(
-            super::menus::tool("Change code language")
-                .tab_stop(true)
-                .label(if language.is_empty() {
-                    "Plain text".to_owned()
-                } else {
-                    language.clone()
+    let control =
+        match block.content() {
+            Content::Table(_) => Some(
+                super::menus::tool("Edit table")
+                    .tab_stop(true)
+                    .label("Table")
+                    .dropdown_caret(true)
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.table_menu(block_id, window, cx)
+                    })),
+            ),
+            Content::Code { language, .. } => Some(
+                super::menus::tool("Change code language")
+                    .tab_stop(true)
+                    .label(if language.is_empty() {
+                        "Plain text".to_owned()
+                    } else {
+                        language.clone()
+                    })
+                    .dropdown_caret(true)
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.code_language(block_id, window, cx)
+                    })),
+            ),
+            _ => None,
+        }
+        .map(|button| {
+            // It lies over the corner of the block while the cursor or the
+            // pointer is there. Fingers can't point.
+            let shown = layout.pen.is_some() || FormFactor::current() != FormFactor::Desktop;
+            div()
+                .absolute()
+                .top(px(2.))
+                .right(px(2.))
+                .rounded(reading::INSET_CORNER)
+                .bg(rgb(reading::INSET))
+                .debug_selector(|| "note-block-menu".into())
+                .key_context("CastleNoteHeader")
+                .when(!shown, |menu| {
+                    menu.opacity(0.).group_hover(BLOCK, |menu| menu.opacity(1.))
                 })
-                .dropdown_caret(true)
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    view.code_language(block_id, window, cx)
-                })),
-        ),
-        _ => None,
-    }
-    .map(|button| {
-        // It lies over the corner of the block while the cursor or the
-        // pointer is there. Fingers can't point.
-        let shown = layout.pen.is_some() || FormFactor::current() != FormFactor::Desktop;
-        div()
-            .absolute()
-            .top(px(2.))
-            .right(px(2.))
-            .rounded(reading::INSET_CORNER)
-            .bg(rgb(reading::INSET))
-            .debug_selector(|| "note-block-menu".into())
-            .key_context("CastleNoteHeader")
-            .when(!shown, |menu| {
-                menu.opacity(0.)
-                    .group_hover(BLOCK, |menu| menu.opacity(1.))
-            })
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(button)
-    });
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(button)
+        });
     let accessible = layout.accessible;
     let pen = layout.pen;
     let mut texts = leaves.iter().enumerate().map(|(index, leaf)| {

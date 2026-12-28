@@ -1,8 +1,9 @@
 //! A card owns its ink. Locations inside a card are relative to its content,
 //! so moving a card, scrolling a note or panning a map needs no ink edits.
 use super::super::{
+    CanvasViewport,
     frame::CARD_BORDER,
-    CanvasViewport, pdf,
+    pdf,
     web_preview::{HEADER_HEIGHT, PreviewKey},
 };
 use super::{Drawing, Mark, OpenCanvas, Rect, Stored};

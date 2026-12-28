@@ -58,7 +58,10 @@ fn opening(
     match latest.filter(|_| notes > 1) {
         Some(note) => opening
             .words("You last edited")
-            .name(note.title.clone(), Target::Route(Route::Note(note.id.clone())))
+            .name(
+                note.title.clone(),
+                Target::Route(Route::Note(note.id.clone())),
+            )
             .words("."),
         None => opening,
     }
@@ -130,12 +133,10 @@ impl CastleApp {
                 let latest = latest.max_by(|a, b| a.modified_at.cmp(&b.modified_at));
                 let opening = opening(&current_label, folder_count, note_count, shown, latest);
                 page = page.child(
-                    div()
-                        .flex_none()
-                        .pt(px(30.))
-                        .px(px(22.))
-                        .pb(px(20.))
-                        .child(self.sentence("collection", &opening, OPENING, cx).max_w(px(640.))),
+                    div().flex_none().pt(px(30.)).px(px(22.)).pb(px(20.)).child(
+                        self.sentence("collection", &opening, OPENING, cx)
+                            .max_w(px(640.)),
+                    ),
                 );
             }
             if let Some((controls, body)) =
@@ -238,9 +239,7 @@ impl CastleApp {
             cx.processor(move |this, rows: Range<usize>, _, cx| {
                 rows.map(|index| {
                     let row = this.section_row(&sections[index], cx);
-                    div()
-                        .w_full()
-                        .child(this.lift(("tile-target", index), row))
+                    div().w_full().child(this.lift(("tile-target", index), row))
                 })
                 .collect::<Vec<_>>()
             }),
@@ -287,6 +286,14 @@ impl CastleApp {
             row_count,
             cx.processor(move |this, rows: Range<usize>, _, cx| {
                 let now = Local::now();
+                let title = |index: usize| match folders.get(index) {
+                    Some(&folder) => {
+                        let name = library.folders[folder].directory.last();
+                        name.map_or_else(|| "Folder".into(), |name| title_case(name))
+                    }
+                    None => library.notes[notes[index - folders.len()]].title.clone(),
+                };
+                let weight = |index: usize| weight(Kind::Medium, index, &title(index));
                 rows.map(|row| {
                     let mut course = div()
                         .h(px(this.library_row_height(columns)))
@@ -294,25 +301,24 @@ impl CastleApp {
                         .flex()
                         .gap(px(GAP));
                     for index in row * columns..((row + 1) * columns).min(count) {
-                        let (title, stone) = if let Some(&folder) = folders.get(index) {
+                        let stone = if let Some(&folder) = folders.get(index) {
                             let folder = &library.folders[folder];
-                            let name = folder.directory.last().map(|name| title_case(name));
-                            let name = name.unwrap_or_else(|| "Folder".into());
-                            let stone = this.folder_stone(&section_id, folder, &name, index, cx);
-                            (name, stone)
+                            this.folder_stone(&section_id, folder, &title(index), index, cx)
                         } else {
                             let note = &library.notes[notes[index - folders.len()]];
-                            let stone = if this.on_phone() {
+                            if this.on_phone() {
                                 this.phone_note_row(note, cx)
                             } else if columns == 1 {
                                 this.note_row(note, index, now, cx)
                             } else {
                                 this.note_stone(&library, note, index, Kind::Medium, now, cx)
-                            };
-                            (note.title.clone(), stone)
+                            }
                         };
-                        let cell = this.moving_tile(div().size_full().child(stone), index, columns);
-                        course = course.child(weighted(cell, weight(Kind::Medium, index, &title)));
+                        let stone = div().size_full().child(stone);
+                        let cell = this.moving_tile(stone, index, columns, |course| {
+                            (course.start..course.end.min(count)).map(weight).collect()
+                        });
+                        course = course.child(weighted(cell, weight(index)));
                     }
                     course
                 })
@@ -359,7 +365,10 @@ impl CastleApp {
         let place = Place::Folder(id.clone().into());
         let on_white = self.brick.is_on(&place);
         let color = |dark: u32, white: u32| rgb(if on_white { white } else { dark });
-        let title = div().truncate().text_color(color(TEXT, INK)).child(name.to_owned());
+        let title = div()
+            .truncate()
+            .text_color(color(TEXT, INK))
+            .child(name.to_owned());
         let detail = div()
             .figures()
             .text_size(px(12.5))
@@ -386,18 +395,13 @@ impl CastleApp {
                 .pt(px(13.))
                 .pb(px(12.))
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(9.))
-                        .child(mark)
-                        .child(
-                            title
-                                .min_w_0()
-                                .font_family(HEAD_FONT)
-                                .text_size(px(15.))
-                                .line_height(px(20.)),
-                        ),
+                    div().flex().items_center().gap(px(9.)).child(mark).child(
+                        title
+                            .min_w_0()
+                            .font_family(HEAD_FONT)
+                            .text_size(px(15.))
+                            .line_height(px(20.)),
+                    ),
                 )
                 .child(detail.mt_auto())
         };
@@ -417,7 +421,7 @@ impl CastleApp {
         let on_white = self.brick.is_on(&place);
         let color = |dark: u32, white: u32| rgb(if on_white { white } else { dark });
         let below = if note.tags.is_empty() {
-            Some(plain_preview(&note.excerpt)).filter(|_| note.excerpt != NO_EXCERPT)
+            (note.excerpt != NO_EXCERPT).then(|| plain_preview(&note.excerpt))
         } else {
             Some(note.tags.join(", "))
         };
@@ -427,7 +431,11 @@ impl CastleApp {
             .items_center()
             .gap(px(13.))
             .pl(px(17.))
-            .child(icon("document", 14, if on_white { SOFT_INK } else { MUTED }))
+            .child(icon(
+                "document",
+                14,
+                if on_white { SOFT_INK } else { MUTED },
+            ))
             .child(
                 div()
                     .min_w_0()

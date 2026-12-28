@@ -395,6 +395,15 @@ impl CastleApp {
         let Some(target) = &self.pending_library_folder else {
             return;
         };
+        if self.shows_home() {
+            // Only its notes are on the home page, so open the folder itself.
+            if self.library_creation_directory(target).is_some() {
+                let target = target.clone();
+                self.pending_library_folder = None;
+                self.navigate(target, cx);
+            }
+            return;
+        }
         if let Some(index) = self
             .selectable_library_routes(cx)
             .iter()

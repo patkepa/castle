@@ -24,7 +24,9 @@ pub(super) fn describe_event(event: &CalendarEvent, date: NaiveDate, today: Naiv
     let first = parsed(&event.date);
     let last = event.end_date.as_deref().and_then(parsed);
     // How many days it runs on after the one it starts on.
-    let more = first.zip(last).map_or(0, |(first, last)| (last - first).num_days());
+    let more = first
+        .zip(last)
+        .map_or(0, |(first, last)| (last - first).num_days());
     let mut about = Sentence::new(capitalized(&day(date, today)));
     about = match &event.end_time {
         Some(end) if more <= 0 => about
@@ -35,15 +37,17 @@ pub(super) fn describe_event(event: &CalendarEvent, date: NaiveDate, today: Naiv
         Some(end) => about
             .words("from")
             .strong(start)
-            .words(format!("until {} at", day_name(date + Days::new(more as u64), today)))
+            .words(format!(
+                "until {} at",
+                day_name(date + Days::new(more as u64), today)
+            ))
             .strong(clock(end)),
         None => about.words("at").strong(start),
     };
     if event.recurrence.is_some() {
         about = about.words(", every week");
         if let Some(until) = &event.repeat_until {
-            let until = parsed(until)
-                .map_or_else(|| until.clone(), |until| day_name(until, today));
+            let until = parsed(until).map_or_else(|| until.clone(), |until| day_name(until, today));
             about = about.words("until").strong(until);
         }
     }
@@ -130,7 +134,14 @@ impl CastleApp {
                     .line_height(px(27.))
                     .child(event.title.clone()),
             )
-            .child(div().flex_none().flex().child(edit).child(open).children(close));
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .child(edit)
+                    .child(open)
+                    .children(close),
+            );
         let words = div()
             .id("calendar-event-words")
             .flex_1()

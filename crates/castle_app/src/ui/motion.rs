@@ -1,23 +1,18 @@
 //! Timings and transitions shared by Castle's views.
 
-use std::{
-    cell::Cell,
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use gpui::{
     Animation, AnimationExt, App, Bounds, Div, Pixels, SpringAnimation, SpringConfig, SpringState,
-    Window, canvas, div, ease_out_quint, fill, prelude::*, px, rgb,
+    Window, div, ease_out_quint, prelude::*, px, rgb,
 };
 
 use super::brick::GAP;
-use crate::theme::{ACCENT, ACTIVE};
+use crate::theme::ACCENT;
 
 /// Critically damped, so a panel never swings past its edge.
 pub(super) const PANEL_SLIDE: SpringConfig = SpringConfig::new(600., 49., 1.);
 pub(super) const POPOVER: SpringConfig = SpringConfig::new(1600., 80., 1.);
-const SELECTION: SpringConfig = SpringConfig::new(1225., 70., 1.);
 pub(super) const FADE: Duration = Duration::from_millis(150);
 pub(super) const TRAVEL: Duration = Duration::from_millis(280);
 pub(super) const HIGHLIGHT: Duration = Duration::from_millis(720);
@@ -168,11 +163,24 @@ impl Reveal {
         now: Instant,
     ) -> bool {
         let target = if open { 1. } else { 0. };
+        self.follow(config, target, 0.004, snap, now)
+    }
+
+    /// The same towards any `target`, for a height in pixels for example. It
+    /// has arrived when it is closer than `epsilon`.
+    pub(super) fn follow(
+        &mut self,
+        config: SpringConfig,
+        target: f32,
+        epsilon: f32,
+        snap: bool,
+        now: Instant,
+    ) -> bool {
         if let Some(drawn) = self.drawn_at {
             let elapsed = now.saturating_duration_since(drawn).as_secs_f32();
             self.spring = config.step(self.spring, target, elapsed);
         }
-        if snap || config.is_settled(self.spring, target, 0.004) {
+        if snap || config.is_settled(self.spring, target, epsilon) {
             self.spring = SpringState {
                 position: target,
                 velocity: 0.,
@@ -185,42 +193,12 @@ impl Reveal {
     }
 
     pub(super) fn shown(&self) -> f32 {
-        self.spring.position.clamp(0., 1.)
+        self.position().clamp(0., 1.)
     }
-}
 
-/// Paint a single moving background behind a row of buttons. Animate the
-/// index so resizing the window or switching to icons immediately uses the
-/// new button positions. The buttons themselves never leave their hit areas.
-pub(super) fn selection(id: &'static str, buttons: Div, selected: Option<usize>) -> Div {
-    let Some(selected) = selected.map(|index| index as f32) else {
-        return buttons;
-    };
-    let bounds = Rc::new(Cell::new(Vec::new()));
-    let measured = bounds.clone();
-    let buttons = buttons.on_children_prepainted(move |children, _, _| measured.set(children));
-    div()
-        .relative()
-        .flex()
-        .flex_none()
-        .child(div().absolute().inset_0().with_spring(
-            id,
-            SpringAnimation::new(SELECTION).to(selected),
-            move |layer, position| {
-                layer.child(
-                    canvas(
-                        |_, _, _| (),
-                        move |_, _, window, _| {
-                            if let Some(rect) = highlight(&bounds.take(), position) {
-                                window.paint_quad(fill(rect, rgb(ACTIVE)).corner_radii(px(6.)));
-                            }
-                        },
-                    )
-                    .size_full(),
-                )
-            },
-        ))
-        .child(buttons)
+    pub(super) fn position(&self) -> f32 {
+        self.spring.position
+    }
 }
 
 /// The bounds of a button, or between two of them.

@@ -155,7 +155,10 @@ mod tests {
 
     #[test]
     fn it_names_the_next_event_what_is_late_and_who_waits() {
-        let late = [task("Explore Castle", "2026-09-02"), task("Rest", "2026-09-09")];
+        let late = [
+            task("Explore Castle", "2026-09-02"),
+            task("Rest", "2026-09-09"),
+        ];
         assert_eq!(
             greeting(now(), Some(&event(900, 960)), &late, 1).text(),
             "It’s Thursday afternoon. Research roundtable starts in 39 minutes. \
@@ -183,12 +186,22 @@ mod tests {
             task("Three", "2026-08-02"),
         ];
         tasks[2].status = TaskStatus::Done;
-        assert!(greeting(now(), None, &tasks, 0).text().ends_with("2 tasks are late."));
+        assert!(
+            greeting(now(), None, &tasks, 0)
+                .text()
+                .ends_with("2 tasks are late.")
+        );
         tasks[1].status = TaskStatus::Done;
-        assert!(greeting(now(), None, &tasks, 0).text().ends_with("One is 2 days late."));
+        assert!(
+            greeting(now(), None, &tasks, 0)
+                .text()
+                .ends_with("One is 2 days late.")
+        );
         let today = [task("Call Maya", "2026-09-03")];
-        assert!(greeting(now(), None, &today, 2)
-            .text()
-            .ends_with("Call Maya is due today, and 2 agents are waiting for you."));
+        assert!(
+            greeting(now(), None, &today, 2)
+                .text()
+                .ends_with("Call Maya is due today, and 2 agents are waiting for you.")
+        );
     }
 }

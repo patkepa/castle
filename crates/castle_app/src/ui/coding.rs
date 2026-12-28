@@ -706,6 +706,12 @@ impl Thread {
 }
 
 impl Coding {
+    // iOS uses remote agents and has no local terminal session.
+    #[cfg(target_os = "ios")]
+    fn terminal_open(&self) -> bool {
+        false
+    }
+
     pub(super) fn chat_index(&self, key: Key) -> Option<usize> {
         self.threads.iter().position(|t| t.key() == key)
     }

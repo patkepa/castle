@@ -192,16 +192,17 @@ fn bullets_keep_a_short_hanging_indent_through_nested_items(cx: &mut TestAppCont
         let [intro, first, nested, detail, second, after, next] = [0, 1, 2, 3, 4, 5, 6].map(bounds);
 
         let indent = first.left() - intro.left();
-        assert!(indent > px(0.) && indent <= px(18.));
+        use crate::ui::reading;
+        assert_eq!(indent, px(reading::ITEM_INDENT));
         assert_eq!(nested.left(), first.left() + indent);
         assert_eq!(detail.left(), nested.left());
         assert_eq!(second.left(), first.left());
         assert_eq!(after.left(), intro.left());
 
-        let margin = first.top() - intro.bottom();
-        assert!(nested.top() - first.bottom() < margin);
-        assert_eq!(after.top() - second.bottom(), margin);
-        assert!(margin < next.top() - after.bottom());
+        assert_eq!(nested.top() - first.bottom(), px(reading::ITEM_GAP));
+        assert_eq!(first.top() - intro.bottom(), px(reading::PARAGRAPH_GAP));
+        assert_eq!(after.top() - second.bottom(), px(reading::LIST_GAP));
+        assert_eq!(next.top() - after.bottom(), px(reading::PARAGRAPH_GAP));
     });
 }
 

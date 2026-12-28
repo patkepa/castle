@@ -1,7 +1,7 @@
 //! The castle on the home screen. While you are there the white block has its
 //! shape, and leaves it row by row. In the dark it is only just visible.
 
-use std::{f32::consts::SQRT_2, rc::Rc};
+use std::{f32::consts::SQRT_2, rc::Rc, sync::LazyLock};
 
 use gpui::{
     App, Bounds, ContentMask, Pixels, ScaledPixels, TransformationMatrix, Window, point, px, rgb,
@@ -35,7 +35,10 @@ pub(super) fn parts(cx: &App) -> Rc<[Part]> {
         return Rc::default();
     };
     let size = image.size(0);
-    let (width, height) = (i32::from(size.width) as usize, i32::from(size.height) as usize);
+    let (width, height) = (
+        i32::from(size.width) as usize,
+        i32::from(size.height) as usize,
+    );
     let pixels = image.as_bytes(0).unwrap_or_default();
     let mut parts = Vec::new();
     for row in 0..ROWS {
@@ -51,13 +54,18 @@ pub(super) fn parts(cx: &App) -> Rc<[Part]> {
         }
         spans.retain(|[left, right]| right - left > HAIRLINE);
         let count = spans.len() as f32;
-        parts.extend(spans.into_iter().enumerate().map(|(i, [left, right])| Part {
-            row,
-            left,
-            right,
-            start: i as f32 / count,
-            end: (i + 1) as f32 / count,
-        }));
+        parts.extend(
+            spans
+                .into_iter()
+                .enumerate()
+                .map(|(i, [left, right])| Part {
+                    row,
+                    left,
+                    right,
+                    start: i as f32 / count,
+                    end: (i + 1) as f32 / count,
+                }),
+        );
     }
     parts.into()
 }
@@ -76,6 +84,37 @@ pub(super) fn paint(
     castle: Bounds<Pixels>,
     clip: Bounds<Pixels>,
     color: u32,
+    window: &mut Window,
+    cx: &App,
+) {
+    paint_art(castle, clip, color, ("castle", ARTWORK), window, cx);
+}
+
+/// The inactive window shows the same paths in outline. Use a separate SVG
+/// cache key so switching windows cannot replace the filled artwork.
+pub(super) fn outline(castle: Bounds<Pixels>, window: &mut Window, cx: &App) {
+    static OUTLINE: LazyLock<String> = LazyLock::new(|| {
+        include_str!("../../../assets/castle.svg").replacen(
+            "<svg ",
+            r#"<svg fill="none" stroke="white" stroke-width="4" stroke-linejoin="round" "#,
+            1,
+        )
+    });
+    paint_art(
+        castle,
+        castle,
+        super::WHITE,
+        ("castle-outline", OUTLINE.as_bytes()),
+        window,
+        cx,
+    );
+}
+
+fn paint_art(
+    castle: Bounds<Pixels>,
+    clip: Bounds<Pixels>,
+    color: u32,
+    (key, artwork): (&'static str, &'static [u8]),
     window: &mut Window,
     cx: &App,
 ) {
@@ -100,8 +139,8 @@ pub(super) fn paint(
     window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
         let _ = window.paint_svg(
             bounds,
-            "castle".into(),
-            Some(ARTWORK),
+            key.into(),
+            Some(artwork),
             matrix,
             rgb(color).into(),
             cx,
@@ -129,6 +168,10 @@ mod tests {
         assert_eq!(row(60).last().unwrap().end, 1.);
         let filled: f32 = row(75).iter().map(|part| part.right - part.left).sum();
         assert!(filled > 0.45, "{filled}");
-        assert!((ROWS * 2..ROWS * 5).contains(&parts.len()), "{}", parts.len());
+        assert!(
+            (ROWS * 2..ROWS * 5).contains(&parts.len()),
+            "{}",
+            parts.len()
+        );
     }
 }

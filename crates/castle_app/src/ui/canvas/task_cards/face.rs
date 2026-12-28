@@ -307,18 +307,25 @@ impl CastleApp {
         });
         let shown = active.shows_card_tools(&node.id);
         let tool = |name: &'static str, glyph: &'static str, label: &'static str| {
-            control(name, &node.id, label.to_owned(), inks, live && shown, selected)
-                .size(scale(DETAILS))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(scale(5.))
-                .opacity(if shown { 1. } else { 0. })
-                .when(live && shown, |tool| {
-                    tool.hover(move |tool| tool.bg(rgba(inks.pointed)))
-                })
-                .child(icon(glyph, 14, inks.body).size(scale(13.)))
+            control(
+                name,
+                &node.id,
+                label.to_owned(),
+                inks,
+                live && shown,
+                selected,
+            )
+            .size(scale(DETAILS))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(scale(5.))
+            .opacity(if shown { 1. } else { 0. })
+            .when(live && shown, |tool| {
+                tool.hover(move |tool| tool.bg(rgba(inks.pointed)))
+            })
+            .child(icon(glyph, 14, inks.body).size(scale(13.)))
         };
         let bounds = Rect::from(node);
         let below = Rect {
@@ -379,16 +386,15 @@ impl CastleApp {
                     }))
                 }),
             )
-            .child(
-                tool("details", "more", "Task details")
-                    .mr(scale(-4.))
-                    .when(live && shown, |tool| {
-                        tool.on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.activate_canvas_card(&details, window, cx);
-                        }))
-                    }),
-            )
+            .child(tool("details", "more", "Task details").mr(scale(-4.)).when(
+                live && shown,
+                |tool| {
+                    tool.on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.activate_canvas_card(&details, window, cx);
+                    }))
+                },
+            ))
     }
 
     /// The mark, which finishes or reopens the task, and the title, which a
@@ -459,10 +465,12 @@ impl CastleApp {
             .text_size(zoomed_font_size(15., zoom))
             .line_height(scale(TITLE_LINE))
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(rgb(match (inks == Inks::ON_WHITE, task.status.is_closed()) {
-                (false, true) => inks.faint,
-                _ => inks.title,
-            }))
+            .text_color(rgb(
+                match (inks == Inks::ON_WHITE, task.status.is_closed()) {
+                    (false, true) => inks.faint,
+                    _ => inks.title,
+                },
+            ))
             .line_clamp(2)
             .text_ellipsis()
             .child(CanvasText::new(task.title.clone(), zoom))
@@ -583,8 +591,8 @@ impl CastleApp {
                 .when(item.completed, |line| line.text_color(rgb(inks.faint)))
                 .when(live, |line| {
                     let ground = rgba(inks.ground);
-                    line.hover(move |line| line.bg(ground)).on_click(cx.listener(
-                        move |this, _, _, cx| {
+                    line.hover(move |line| line.bg(ground))
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.mutate_task(
                                 task_id.clone(),
@@ -593,8 +601,7 @@ impl CastleApp {
                                 },
                                 cx,
                             );
-                        },
-                    ))
+                        }))
                 })
                 .child(line),
             );

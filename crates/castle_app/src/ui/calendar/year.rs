@@ -37,16 +37,11 @@ impl CastleApp {
             .overflow_y_scroll()
             .child(
                 // Wraps to four, three, two or one month across.
-                div()
-                    .min_h_full()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(GAP))
-                    .children(
-                        (1..=12)
-                            .filter_map(|month| NaiveDate::from_ymd_opt(year, month, 1))
-                            .map(|month| self.year_month(month, &busy, sheet, cx)),
-                    ),
+                div().min_h_full().flex().flex_wrap().gap(px(GAP)).children(
+                    (1..=12)
+                        .filter_map(|month| NaiveDate::from_ymd_opt(year, month, 1))
+                        .map(|month| self.year_month(month, &busy, sheet, cx)),
+                ),
             )
             .into_any_element()
     }
@@ -66,7 +61,11 @@ impl CastleApp {
             () => 0.,
         };
         let corners = Corners {
-            bottom_right: if month.month() == 12 { OUTER_CORNER } else { CORNER },
+            bottom_right: if month.month() == 12 {
+                OUTER_CORNER
+            } else {
+                CORNER
+            },
             ..Corners::all(CORNER)
         };
         let title = stone_button(SharedString::from(format!("year-month-{month}")), cx)
@@ -119,7 +118,13 @@ impl CastleApp {
             .flex_grow(1.)
             .flex_basis(relative(0.24))
             .min_w(px(MONTH_WIDTH))
-            .child(self.brick.stone(None).base(base).share(DAY_SHARE).corners(corners))
+            .child(
+                self.brick
+                    .stone(None)
+                    .base(base)
+                    .share(DAY_SHARE)
+                    .corners(corners),
+            )
             .child(
                 div()
                     .relative()

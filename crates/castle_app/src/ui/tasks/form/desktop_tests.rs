@@ -103,6 +103,8 @@ fn exercise_list(
         gpui_kit::base::Root::new(app, window, cx)
     });
     let app = content.unwrap();
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
     cx.simulate_resize(gpui::size(px(1240.), px(1000.)));
     cx.update(|window, cx| {
         window.render_frame(cx);
@@ -381,9 +383,9 @@ fn a_completed_task_checks_in_place_before_its_row_collapses(cx: &mut gpui::Test
         }
         cx.run_until_parked();
         let row = "task-list-task_explore_castle";
-        advance_frame(cx, 160);
         let full = cx.debug_bounds(row).unwrap().size.height;
-        assert_eq!(full, px(53.));
+        advance_frame(cx, 160);
+        assert_eq!(cx.debug_bounds(row).unwrap().size.height, full);
         advance_frame(cx, 140);
         let partial = cx.debug_bounds(row).unwrap().size.height;
         assert!(partial > px(0.) && partial < full);
@@ -597,7 +599,6 @@ fn task_list_draw_times(cx: &mut gpui::TestAppContext) {
 }
 
 mod brick;
-mod pictures;
 mod browsing;
 mod drag;
 

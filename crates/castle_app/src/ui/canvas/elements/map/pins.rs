@@ -1,6 +1,4 @@
-use crate::{
-    ui::map::{Coordinate, Marker, Precision},
-};
+use crate::ui::map::{Coordinate, Marker, Precision};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::collections::HashSet;

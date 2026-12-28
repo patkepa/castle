@@ -119,7 +119,10 @@ const SHAPES: [(&str, &str); 18] = [
 
 /// One of the shapes above, or an icon where there is none by this name.
 pub(super) fn glyph(name: &str, size: f32, color: u32) -> Svg {
-    if SHAPES.iter().any(|(shape, _)| shape.ends_with(name) && shape.len() == name.len() + 6) {
+    if SHAPES
+        .iter()
+        .any(|(shape, _)| shape.ends_with(name) && shape.len() == name.len() + 6)
+    {
         shape(name, size, color)
     } else {
         icon(name, 16, color).size(px(size))
@@ -143,13 +146,7 @@ fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
 
 gpui_kit::assets::icon_assets!(
     DrawingIcons,
-    [
-        Mic,
-        Archive,
-        GitBranch,
-        Diff,
-        SquareTerminal
-    ]
+    [Mic, Archive, GitBranch, Diff, SquareTerminal]
 );
 
 pub(crate) struct IconAssets;

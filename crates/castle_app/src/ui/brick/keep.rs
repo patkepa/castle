@@ -8,7 +8,7 @@ use gpui::{
     canvas, div, point, prelude::*, px, size,
 };
 
-use super::{Brick, GREEN, MAGENTA, Place, WHITE, block::noise, castle};
+use super::{Brick, GREEN, Glitch, MAGENTA, Place, WHITE, block::noise, castle};
 
 /// The castle in the dark.
 const UNLIT: u32 = 0x181818;
@@ -21,6 +21,8 @@ const BEAT: Duration = Duration::from_millis(42);
 /// The least room to the right of the castle, and the share of the page it can take.
 const MARGIN: f32 = 30.;
 const WIDEST: f32 = 0.54;
+/// How tall the castle gets when it is alone.
+const TALLEST: f32 = 430.;
 
 impl Brick {
     /// The castle in the lower right of its parent.
@@ -28,6 +30,15 @@ impl Brick {
         Keep {
             brick: self.clone(),
             restless,
+            alone: false,
+        }
+    }
+
+    /// The castle in the middle of its parent, with nothing else around it.
+    pub(in crate::ui) fn castle(&self) -> Keep {
+        Keep {
+            alone: true,
+            ..self.keep(false)
         }
     }
 }
@@ -36,11 +47,17 @@ impl Brick {
 pub(in crate::ui) struct Keep {
     brick: Brick,
     restless: bool,
+    alone: bool,
 }
 
 /// Where the castle stands on its page.
-fn stand(page: Bounds<Pixels>) -> Bounds<Pixels> {
+fn stand(page: Bounds<Pixels>, alone: bool) -> Bounds<Pixels> {
     let (width, height) = (f32::from(page.size.width), f32::from(page.size.height));
+    if alone {
+        let tall = (height * 0.5).min(TALLEST).min(width * 0.8 / castle::SHAPE);
+        let castle = size(px(tall * castle::SHAPE), px(tall));
+        return Bounds::centered_at(page.center(), castle);
+    }
     let tall = (height * 0.92).min(width * WIDEST / castle::SHAPE);
     let wide = tall * castle::SHAPE;
     let margin = MARGIN.max(width * 0.045);
@@ -64,8 +81,7 @@ struct Slips {
 }
 
 impl Slips {
-    fn point_at(&mut self, at: Point<Pixels>, page: Bounds<Pixels>, cx: &mut Context<Self>) {
-        let castle = stand(page);
+    fn point_at(&mut self, at: Point<Pixels>, castle: Bounds<Pixels>, cx: &mut Context<Self>) {
         let near = Bounds::from_corners(
             castle.origin - point(px(14.), px(10.)),
             castle.bottom_right() + point(px(14.), px(0.)),
@@ -107,13 +123,17 @@ impl Slips {
         let beat = self.beat as f32;
         for (i, slip) in self.rows.iter_mut().enumerate() {
             let i = i as f32;
-            let near = self.pointer.map_or(0., |pointer| {
-                1. - ((i + 0.5) * ROW - pointer).abs() / REACH
-            });
+            let near = self
+                .pointer
+                .map_or(0., |pointer| 1. - ((i + 0.5) * ROW - pointer).abs() / REACH);
             if near > 0. {
                 let chance = noise(i * 3. + beat * 7.);
                 let far = noise(i * 5. + beat * 11.) * 2. - 1.;
-                *slip = if chance < 0.7 { (far * SLIP * near).round() } else { 0. };
+                *slip = if chance < 0.7 {
+                    (far * SLIP * near).round()
+                } else {
+                    0.
+                };
             } else if self.hold == 0 {
                 *slip = if slip.abs() < 2. { 0. } else { *slip * 0.35 };
             }
@@ -159,31 +179,44 @@ impl Slips {
 impl RenderOnce for Keep {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let slips = window.use_state(cx, |_, _| Slips::default());
-        let restless = self.restless && !cx.reduce_motion() && window.is_window_active();
-        slips.update(cx, |slips, cx| slips.set_restless(restless, cx));
-        let page = std::rc::Rc::new(std::cell::Cell::new(Bounds::default()));
-        let (measured, brick) = (page.clone(), self.brick.clone());
+        let amount = Glitch::current(cx).amount();
+        let active = window.is_window_active() && amount > 0.;
+        slips.update(cx, |slips, cx| {
+            if active {
+                slips.set_restless(self.restless, cx);
+            } else {
+                *slips = Slips::default();
+            }
+        });
+        let place = std::rc::Rc::new(std::cell::Cell::new(Bounds::default()));
+        let (measured, brick, alone) = (place.clone(), self.brick.clone(), self.alone);
         let (pointed, drawn) = (slips.clone(), slips);
         div()
             .absolute()
             .inset_0()
             .on_mouse_move(move |event: &MouseMoveEvent, _, cx| {
-                let page = page.get();
-                pointed.update(cx, |slips, cx| slips.point_at(event.position, page, cx));
+                if active {
+                    let castle = place.get();
+                    pointed.update(cx, |slips, cx| slips.point_at(event.position, castle, cx));
+                }
             })
             .child(
                 canvas(
                     move |bounds, window, cx| {
-                        measured.set(bounds);
                         brick.know_castle(cx);
-                        let castle = stand(bounds);
+                        let castle = stand(bounds, alone);
+                        measured.set(castle);
                         brick.offer(Place::Castle, castle, window);
                         castle
                     },
                     move |_, castle, window, cx| {
-                        let slips = drawn.read(cx).rows.clone();
                         let lit = self.brick.rests_on(&Place::Castle) && !self.brick.failing();
-                        paint(castle, &slips, lit, window, cx);
+                        if lit && self.brick.0.borrow().away {
+                            castle::outline(castle, window, cx);
+                        } else {
+                            let slips = &drawn.read(cx).rows;
+                            paint(castle, slips, lit, amount, window, cx);
+                        }
                     },
                 )
                 .size_full(),
@@ -191,21 +224,28 @@ impl RenderOnce for Keep {
     }
 }
 
-fn paint(castle: Bounds<Pixels>, slips: &[f32], lit: bool, window: &mut Window, cx: &App) {
+fn paint(
+    castle: Bounds<Pixels>,
+    slips: &[f32],
+    lit: bool,
+    amount: f32,
+    window: &mut Window,
+    cx: &App,
+) {
     let color = if lit { WHITE } else { UNLIT };
     let across = |first: usize, end: usize| {
         let y = |row: usize| (castle.top() + px(row as f32 * ROW)).min(castle.bottom());
         // Slipped rows need room at the sides.
         Bounds::from_corners(
-            point(castle.left() - px(SLIP + 10.), y(first)),
-            point(castle.right() + px(SLIP + 10.), y(end)),
+            point(castle.left() - px(SLIP * amount + 10.), y(first)),
+            point(castle.right() + px(SLIP * amount + 10.), y(end)),
         )
     };
     let rows = (f32::from(castle.size.height) / ROW).ceil() as usize;
     let mut settled = 0;
     for row in 0..rows {
-        let slip = slips.get(row).copied().unwrap_or_default();
-        if slip == 0. {
+        let slip = slips.get(row).copied().unwrap_or_default() * amount;
+        if slip == 0. || !lit {
             continue;
         }
         if settled < row {
@@ -213,7 +253,11 @@ fn paint(castle: Bounds<Pixels>, slips: &[f32], lit: bool, window: &mut Window, 
         }
         settled = row + 1;
         let fringe = (slip.abs() * 0.22).clamp(1.5, 7.) * slip.signum();
-        for (color, x) in [(MAGENTA, slip - fringe), (GREEN, slip + fringe), (WHITE, slip)] {
+        for (color, x) in [
+            (MAGENTA, slip - fringe),
+            (GREEN, slip + fringe),
+            (WHITE, slip),
+        ] {
             let moved = castle + point(px(x), px(0.));
             castle::paint(moved, across(row, row + 1), color, window, cx);
         }
@@ -235,11 +279,22 @@ mod tests {
     fn the_castle_stands_at_the_foot_of_its_page_and_leaves_room_for_words() {
         for (width, height) in [(1_200., 372.), (700., 372.), (1_480., 640.), (420., 300.)] {
             let page = page(width, height);
-            let castle = stand(page);
+            let castle = stand(page, false);
             assert_eq!(castle.bottom(), page.bottom());
             assert!(castle.right() <= page.right() - px(MARGIN));
             assert!(castle.size.width <= px(width * WIDEST + 0.1));
             assert!(castle.top() > page.top());
+        }
+    }
+
+    #[test]
+    fn a_castle_alone_stands_in_the_middle_of_its_page() {
+        for (width, height) in [(1_434., 806.), (369., 760.), (1_000., 1_300.)] {
+            let page = page(width, height);
+            let castle = stand(page, true);
+            let off = castle.center() - page.center();
+            assert!(off.x.abs() < px(0.1) && off.y.abs() < px(0.1), "{off:?}");
+            assert!(castle.size.width < page.size.width && castle.size.height <= px(430.));
         }
     }
 

@@ -17,12 +17,12 @@ use super::{
     controls,
     icons::{icon, motion},
     route_history::{Destination, Navigation},
+    search_palette::{Host, SEARCH_PROMPT},
     sidebar::{SIDEBAR_WIDTH, SidebarApp},
 };
 use crate::{route::Route, theme::*};
 
 /// The stones in the bar and the gaps above and below them.
-pub(crate) const TOP_BAR_HEIGHT: f32 = 48.;
 /// From this width the section names have all the room they want.
 const WIDE: f32 = 1240.;
 /// Below this width app names give way to icons, as in iPad Split View.
@@ -57,6 +57,11 @@ impl CastleApp {
             .or_else(|| path.file_stem()?.to_str())
     }
 
+    /// The stones of the bar are as high as those above a page.
+    pub(super) fn top_bar_height(&self) -> f32 {
+        f32::from(self.metrics().course) + 2. * GAP
+    }
+
     pub(super) fn render_top_bar(
         &self,
         window: &mut Window,
@@ -78,7 +83,7 @@ impl CastleApp {
         let press = window.use_keyed_state("top-bar-press", cx, |_, _| None);
         let bar = div()
             .id("top-bar")
-            .h(px(TOP_BAR_HEIGHT))
+            .h(px(self.top_bar_height()))
             .w_full()
             .flex_none()
             .flex()
@@ -117,9 +122,8 @@ impl CastleApp {
                 bar.child(self.brick.slab().flex_1().child(window_drag_area()))
             })
             .when(active, |bar| {
-                bar.child(self.search_stone(!tabs && names, cx)).when(
-                    width >= NAMES_MIN_WIDTH,
-                    |bar| {
+                bar.child(self.search_stone(!tabs && names, window, cx))
+                    .when(width >= NAMES_MIN_WIDTH, |bar| {
                         bar.child(
                             div()
                                 .relative()
@@ -131,8 +135,7 @@ impl CastleApp {
                                 }))
                                 .child(self.presence_badge(cx)),
                         )
-                    },
-                )
+                    })
             })
     }
 
@@ -301,7 +304,16 @@ impl CastleApp {
                 |button, (status, color)| {
                     button
                         .tooltip(format!("Agents · {status}"))
-                        .child(div().size(px(6.)).rounded_full().bg(rgb(color)))
+                        .child(if names {
+                            let color = if on_white { brick::INK } else { color };
+                            brick::mark(status == "Working", color).into_any_element()
+                        } else {
+                            div()
+                                .size(px(6.))
+                                .rounded(px(1.5))
+                                .bg(rgb(color))
+                                .into_any_element()
+                        })
                 },
             )
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -373,13 +385,13 @@ impl CastleApp {
     }
 
     /// Search takes the rest of the bar, or only an icon beside document tabs.
-    fn search_stone(&self, wide: bool, cx: &mut Context<Self>) -> Div {
+    /// While it is open, it lies over its stone and has a button of its own.
+    fn search_stone(&self, wide: bool, window: &Window, cx: &mut Context<Self>) -> Div {
         let open = self.search_palette.is_some();
-        let label = if open { "Close search" } else { "Search" };
-        let color = if open { TEXT } else { MUTED };
+        let search = self.search_panel(Host::Stone { wide }, window, cx);
         let button = self
-            .top_bar_icon("top-bar-search", label, open, cx)
-            .aria_expanded(open)
+            .top_bar_icon("top-bar-search", "Search", false, cx)
+            .aria_expanded(false)
             .when(wide, |button| {
                 button.w_full().px(px(13.)).child(
                     div()
@@ -387,7 +399,7 @@ impl CastleApp {
                         .flex()
                         .items_center()
                         .gap(px(10.))
-                        .child(motion::search(self.search_reveal.shown(), color))
+                        .child(motion::search(self.search_reveal.shown(), MUTED))
                         .child(
                             div()
                                 .flex_1()
@@ -395,7 +407,7 @@ impl CastleApp {
                                 .truncate()
                                 .text_size(px(UI_SIZE))
                                 .text_color(rgb(MUTED))
-                                .child("Search or run a command"),
+                                .child(SEARCH_PROMPT),
                         )
                         .child(
                             div()
@@ -407,16 +419,14 @@ impl CastleApp {
                 )
             })
             .when(!wide, |button| {
-                button.child(motion::search(self.search_reveal.shown(), color))
+                button.child(motion::search(self.search_reveal.shown(), MUTED))
             })
             .on_click(cx.listener(|this, _, window, cx| {
                 this.toggle_search_palette(&ToggleSearchPalette, window, cx);
             }));
-        // Keep only the dismiss control above the palette's full-window backdrop.
-        let button = if open {
-            deferred(button.occlude())
-                .with_priority(1)
-                .into_any_element()
+        // It shows through what is left of a search that folds back.
+        let button = if search.is_some() {
+            deferred(button).with_priority(2).into_any_element()
         } else {
             button.into_any_element()
         };
@@ -424,12 +434,19 @@ impl CastleApp {
             .relative()
             .h_full()
             .when(wide, |stone| stone.flex_1().min_w(px(120.)))
-            .when(!wide, |stone| stone.flex_none())
+            .when(!wide, |stone| {
+                stone
+                    .flex_none()
+                    .w(px(if self.on_tablet() { 44. } else { 42. }))
+            })
             .child(self.brick.stone(None))
-            .child(self.lift("search-target", button))
+            .when(!open, |stone| {
+                stone.child(self.lift("search-target", button))
+            })
+            .children(search.map(|search| deferred(search).with_priority(1)))
     }
 
-    fn top_bar_icon(
+    pub(super) fn top_bar_icon(
         &self,
         id: &'static str,
         label: &'static str,
@@ -595,6 +612,8 @@ pub(super) mod tests {
             content = Some(view.clone());
             gpui_kit::base::Root::new(view, window, cx)
         });
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
         cx.simulate_resize(size(px(1240.), px(800.)));
         let fixture = Fixture {
             session,
@@ -652,7 +671,7 @@ pub(super) mod tests {
         };
         let open_pane = pane(cx);
         let button = cx.debug_bounds("sidebar-toggle").unwrap();
-        assert_eq!(button.size, size(px(30.), px(30.)));
+        assert_eq!(button.size, size(px(28.), px(28.)));
 
         // The slide starts before the setting is saved.
         click(cx, "sidebar-toggle");
@@ -660,14 +679,15 @@ pub(super) mod tests {
         let sliding = cx.debug_bounds("castle-sidebar").unwrap();
         let room = cx.read(|cx| app.read(cx).sidebar_width());
         assert!(room > 0. && room < 240., "{room}");
-        assert_eq!(sliding.size.width, px(240.));
+        assert_eq!(sliding.size.width, px(SIDEBAR_WIDTH - GAP));
         assert_eq!(sliding.right(), px(room));
         let sliding_pane = pane(cx);
         assert!(sliding_pane < open_pane);
         assert_eq!(cx.debug_bounds("sidebar-toggle").unwrap(), button);
 
         fixture.receive_settings(&app, cx);
-        draw_frames(cx, 30);
+        // The white leaves its row in the sidebar once that is gone.
+        draw_frames(cx, 60);
         assert!(cx.debug_bounds("castle-sidebar").is_none());
         assert!(pane(cx) < sliding_pane);
         assert_eq!(open_pane - pane(cx), 2.);
@@ -680,7 +700,7 @@ pub(super) mod tests {
 
         // An app with an open sidebar shows it at once.
         click(cx, "app-calendar");
-        assert_eq!(cx.debug_bounds("castle-sidebar").unwrap().left(), px(0.));
+        assert_eq!(cx.debug_bounds("castle-sidebar").unwrap().left(), px(GAP));
         assert_eq!(pane(cx), open_pane);
         fixture.session.shutdown();
     }
@@ -689,13 +709,15 @@ pub(super) mod tests {
     fn the_tab_background_moves_between_stationary_buttons(cx: &mut TestAppContext) {
         let (_, cx, fixture) = open(cx);
         cx.update(|_, cx| cx.set_reduce_motion(false));
-        let from = cx.debug_bounds("app-library").unwrap();
-        let to = cx.debug_bounds("app-calendar").unwrap();
+        click(cx, "app-people");
+        draw_frames(cx, 40);
+        let from = cx.debug_bounds("app-people").unwrap();
+        let to = cx.debug_bounds("app-canvas").unwrap();
         let white = |cx: &mut VisualTestContext| {
             cx.update(|window, _| crate::ui::brick::tests::white(window))
         };
         assert_eq!(white(cx), [from]);
-        click(cx, "app-calendar");
+        click(cx, "app-canvas");
         draw_frames(cx, 4);
         let strips = white(cx);
         assert!(
@@ -704,7 +726,7 @@ pub(super) mod tests {
                 .any(|strip| strip.left() > from.left() && strip.left() < to.left()),
             "{strips:?}"
         );
-        assert_eq!(cx.debug_bounds("app-calendar").unwrap(), to);
+        assert_eq!(cx.debug_bounds("app-canvas").unwrap(), to);
         draw_frames(cx, 28);
         assert_eq!(white(cx), [to]);
         fixture.session.shutdown();
@@ -713,7 +735,12 @@ pub(super) mod tests {
     #[gpui::test]
     fn switching_library_layout_resizes_the_visible_tiles(cx: &mut TestAppContext) {
         use crate::ui::library::ViewMode;
-        let (app, cx, fixture) = open(cx);
+        let (app, cx, fixture) = open_with(cx, |library| {
+            fs::write(library.join("notes/home.md"), "# Home\n").unwrap();
+        });
+        app.update(cx, |app, cx| {
+            app.navigate(Route::browse("notes", vec![]), cx)
+        });
         let layout = |cx: &mut VisualTestContext, mode| {
             app.update(cx, |app, cx| {
                 let mut preferences = app.library_state.preferences().clone();
@@ -728,8 +755,9 @@ pub(super) mod tests {
             });
             cx.run_until_parked();
         };
-        let width =
-            |cx: &mut VisualTestContext| cx.debug_bounds("section-tile-notes").unwrap().size.width;
+        let width = |cx: &mut VisualTestContext| {
+            cx.debug_bounds("note-tile-notes/trip").unwrap().size.width
+        };
         layout(cx, ViewMode::List);
         let list = width(cx);
         cx.update(|_, cx| cx.set_reduce_motion(false));
@@ -749,34 +777,45 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
-    fn search_turns_into_a_dismiss_button_above_the_backdrop(cx: &mut TestAppContext) {
+    fn search_unfolds_from_its_stone_and_folds_back(cx: &mut TestAppContext) {
         let (app, cx, fixture) = open(cx);
         cx.update(|_, cx| cx.set_reduce_motion(false));
-        let before = cx.debug_bounds("top-bar-search").unwrap();
+        let stone = cx.debug_bounds("top-bar-search").unwrap();
+        let palette = |cx: &mut VisualTestContext| cx.debug_bounds("search-palette").unwrap();
         click(cx, "top-bar-search");
         draw_frames(cx, 4);
-        let width = cx.debug_bounds("search-palette").unwrap().size.width;
-        assert!(width > px(705.) && width < px(720.));
+        let unfolding = palette(cx);
+        assert_eq!(unfolding.top_right(), stone.top_right());
+        assert!(unfolding.left() <= stone.left() && unfolding.size.height > stone.size.height);
         assert!(cx.debug_bounds("search-glyph-search").is_some());
         assert!(cx.debug_bounds("search-glyph-cross").is_some());
-        assert_eq!(cx.debug_bounds("top-bar-search").unwrap(), before);
+        // The magnifier turns into a cross, where the words begin.
+        let dismiss = cx.debug_bounds("top-bar-search").unwrap();
+        assert_eq!(dismiss.origin, unfolding.origin);
+        assert_eq!(dismiss.size.height, stone.size.height);
         cx.update(|window, cx| {
             window.render_frame(cx);
             assert_eq!(window.find("top-bar-search").label(), Some("Close search"));
         });
-        // Reverse the transition before the magnifier has finished fading.
+        draw_frames(cx, 40);
+        let open = palette(cx);
+        assert!(open.size.height > unfolding.size.height);
+
+        // It closes from the same place, and folds back without its contents.
         click(cx, "top-bar-search");
-        draw_frames(cx, 24);
-        assert!(app.read_with(cx, |app, _| app.search_palette.is_none()));
+        draw_frames(cx, 2);
+        app.read_with(cx, |app, _| {
+            assert!(app.search_palette.is_none() && app.search_shows());
+        });
+        draw_frames(cx, 40);
+        assert!(app.read_with(cx, |app, _| !app.search_shows()));
         assert!(cx.debug_bounds("search-glyph-search").is_some());
         assert!(cx.debug_bounds("search-glyph-cross").is_none());
+        assert_eq!(cx.debug_bounds("top-bar-search").unwrap(), stone);
 
         cx.update(|_, cx| cx.set_reduce_motion(true));
         click(cx, "top-bar-search");
-        assert_eq!(
-            cx.debug_bounds("search-palette").unwrap().size.width,
-            px(720.)
-        );
+        assert_eq!(palette(cx).size, open.size);
         assert!(cx.debug_bounds("search-glyph-search").is_none());
         assert!(cx.debug_bounds("search-glyph-cross").is_some());
         cx.simulate_keystrokes("escape");
@@ -895,6 +934,9 @@ pub(super) mod tests {
         );
         cx.simulate_resize(size(px(640.), px(720.)));
         click(cx, "app-tasks");
+        // The cross of another tab appears under the pointer.
+        let close = cx.debug_bounds("close-document-0").unwrap().center();
+        cx.simulate_mouse_move(close, None, Modifiers::default());
         click(cx, "close-document-0");
         assert_eq!(app.read_with(cx, |app, _| app.route.clone()), Route::Tasks);
         fixture.session.shutdown();
@@ -961,16 +1003,18 @@ pub(super) mod tests {
             let tab = cx.debug_bounds(selector).unwrap().center();
             let library = cx.debug_bounds("app-library").unwrap().center();
             cx.update(|window, _| {
-                let highlighted = |point: gpui::Point<gpui::Pixels>| {
-                    window.painted_quads().into_iter().any(|quad| {
-                        quad.background == rgb(ACTIVE).into()
-                            && quad.bounds.contains(&point.scale(window.scale_factor()))
-                    })
-                };
-                assert!(highlighted(tab));
-                assert!(!highlighted(library));
+                let gray = |point| brick::tests::gray(window, point);
+                assert!(gray(tab) > gray(library) + 10.);
             });
         }
+        // Once the text has been worked on, the same keys select in it.
+        click(cx, "note-editor");
+        cx.simulate_keystrokes("shift-cmd-left");
+        cx.run_until_parked();
+        assert_eq!(
+            app.read_with(cx, |app, _| app.route.clone()),
+            Route::Note("notes/trip".into())
+        );
         cx.simulate_keystrokes("alt-cmd-right");
         cx.run_until_parked();
         assert_eq!(
@@ -1498,7 +1542,29 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
-    fn settings_only_show_project_and_dictation_controls_and_escape_restores_focus(
+    fn motion_settings_respect_reduce_motion_and_remember_the_choice(cx: &mut TestAppContext) {
+        use crate::ui::brick::Glitch;
+        let (_, cx, fixture) = open(cx);
+        cx.update(|_, cx| cx.set_reduce_motion(false));
+        click(cx, "castle-settings");
+        click(cx, "view-open-settings");
+        click(cx, "settings-motion");
+        assert_eq!(cx.read(Glitch::current), Glitch::Medium);
+        click(cx, "glitch-High");
+        assert_eq!(cx.read(Glitch::current), Glitch::High);
+        cx.update(|window, cx| {
+            cx.set_reduce_motion(true);
+            window.render_frame(cx);
+        });
+        assert_eq!(cx.read(Glitch::current), Glitch::Off);
+        click(cx, "glitch-Low");
+        cx.update(|_, cx| cx.set_reduce_motion(false));
+        assert_eq!(cx.read(Glitch::current), Glitch::High);
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
+    fn settings_show_project_and_dictation_controls_and_escape_restores_focus(
         cx: &mut TestAppContext,
     ) {
         let (app, cx, fixture) = open(cx);
@@ -1552,12 +1618,13 @@ pub(super) mod tests {
     #[gpui::test]
     fn toolbar_buttons_expose_view_and_history_state(cx: &mut TestAppContext) {
         let (app, cx, fixture) = open(cx);
+        click(cx, "sidebar-section-notes");
         cx.update(|window, cx| {
             window.render_frame(cx);
-            let back = window.find("chrome-Back");
-            assert_eq!(back.role(), Some(gpui::Role::Button));
-            assert_eq!(back.label(), Some("Back"));
-            assert_eq!(back.disabled(), Some(true));
+            let forward = window.find("chrome-Forward");
+            assert_eq!(forward.role(), Some(gpui::Role::Button));
+            assert_eq!(forward.label(), Some("Forward"));
+            assert_eq!(forward.disabled(), Some(true));
             window.click("grid-view", cx);
         });
         fixture.receive_settings(&app, cx);
@@ -1566,7 +1633,6 @@ pub(super) mod tests {
             assert_eq!(window.find("grid-view").checked(), Some(true));
             assert_eq!(window.find("list-view").checked(), Some(false));
         });
-        click(cx, "section-tile-notes");
         click(cx, "chrome-Back");
         assert_eq!(
             app.read_with(cx, |app, _| app.route.clone()),
@@ -1669,7 +1735,7 @@ pub(super) mod tests {
         click(cx, "app-tasks");
         for (selector, label) in [
             ("document-tab-0", "Wed 23 Dec 2026"),
-            ("document-tab-1", "21–27 December 2026"),
+            ("document-tab-1", "21 to 27 December 2026"),
             ("document-tab-2", "December 2026"),
             ("document-tab-3", "2026"),
         ] {
@@ -1693,7 +1759,7 @@ pub(super) mod tests {
         cx.run_until_parked();
         assert_eq!(period(cx), "Wed 23 Dec 2026");
         click(cx, "close-document-0");
-        assert_eq!(period(cx), "21–27 December 2026");
+        assert_eq!(period(cx), "21 to 27 December 2026");
         fixture.session.shutdown();
     }
 
@@ -1732,7 +1798,7 @@ pub(super) mod tests {
             let grid = cx.debug_bounds("calendar-month-grid").unwrap();
             let busy = cx.debug_bounds("month-create-2026-12-23").unwrap();
             let last = cx.debug_bounds("month-create-2027-01-03").unwrap();
-            assert_eq!(grid.bottom(), px(height));
+            assert_eq!(grid.bottom(), px(height - GAP));
             assert_eq!(busy.size.height, last.size.height);
             assert!(last.bottom() <= grid.bottom() && last.right() <= px(width) + px(1.));
             assert!(
@@ -1746,7 +1812,7 @@ pub(super) mod tests {
         cx.simulate_resize(size(px(1240.), px(360.)));
         cx.run_until_parked();
         let week = cx.debug_bounds("month-create-2026-12-02").unwrap();
-        assert_eq!(week.size.height, px(79.));
+        assert_eq!(week.size.height, px(83.));
         fixture.session.shutdown();
     }
 

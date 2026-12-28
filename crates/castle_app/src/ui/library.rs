@@ -151,7 +151,9 @@ impl CastleApp {
         let index = self
             .library_selection
             .or_else(|| (!self.shows_home()).then_some(0))?;
-        routes.get(index.min(routes.len().saturating_sub(1))).cloned()
+        routes
+            .get(index.min(routes.len().saturating_sub(1)))
+            .cloned()
     }
 }
 

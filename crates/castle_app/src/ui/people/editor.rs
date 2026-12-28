@@ -4,9 +4,7 @@ use castle_runtime::{
     PersonFields, PersonRelation, PersonStatus, UpdatePersonInput, read_person_fields,
 };
 use chrono::NaiveDate;
-use gpui::{
-    App, Context, Div, Focusable, ScrollHandle, Window, div, prelude::*, px, rgb,
-};
+use gpui::{App, Context, Div, Focusable, ScrollHandle, Window, div, prelude::*, px, rgb};
 
 use gpui_kit::component::{Disableable, button::Button};
 
@@ -668,11 +666,7 @@ impl CastleApp {
 }
 
 /// A button or choice of the form.
-fn people_button(
-    id: &'static str,
-    label: &'static str,
-    selected: bool,
-) -> Button {
+fn people_button(id: &'static str, label: &'static str, selected: bool) -> Button {
     compact_button(id, label, selected).h(px(28.)).px(px(11.))
 }
 

@@ -154,7 +154,9 @@ impl CastleApp {
         let automatic = self.tasks.selected.as_ref().is_none_or(|s| s.automatic);
         let covered = compact && (self.tasks.form.is_some() || !automatic);
         let browser = match mode {
-            TaskViewMode::List => self.render_task_list(visible, today, reveal, covered, cx),
+            TaskViewMode::List => {
+                self.render_task_list(visible, today, reveal, covered, window, cx)
+            }
             TaskViewMode::Kanban => {
                 // Keep the focused card visible while the inspector slides into the board.
                 let narrowing = !compact

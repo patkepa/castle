@@ -215,10 +215,8 @@ impl Fields {
         );
         for tag in self.suggestions(host, cx) {
             let selector = format!("note-suggest-{tag}");
-            let suggestion =
-                control(selector.clone(), tag.clone(), format!("Add tag {tag}"), cx).on_click(
-                    cx.listener(move |view, _, window, cx| view.add_tags(&tag, window, cx)),
-                );
+            let suggestion = control(selector.clone(), tag.clone(), format!("Add tag {tag}"), cx)
+                .on_click(cx.listener(move |view, _, window, cx| view.add_tags(&tag, window, cx)));
             row = row.child(
                 div()
                     .debug_selector(move || selector.clone())
@@ -242,7 +240,9 @@ impl Fields {
         let sentence = note.and_then(|note| {
             let sentence = sentence(note, &self.tags, chrono::Local::now());
             host.app
-                .update(cx, |app, cx| app.sentence("note-says", &sentence, ASIDE, cx))
+                .update(cx, |app, cx| {
+                    app.sentence("note-says", &sentence, ASIDE, cx)
+                })
                 .ok()
         });
         let mut controls = div().h(px(CONTROL)).ml(px(-6.)).flex().gap(px(2.));
@@ -275,11 +275,7 @@ impl Fields {
                     view.header_changed(cx);
                 },
             ));
-            controls = controls.child(
-                div()
-                    .debug_selector(|| "note-add-tag".into())
-                    .child(button),
-            );
+            controls = controls.child(div().debug_selector(|| "note-add-tag".into()).child(button));
         }
         let says = match self.expanded {
             true => "Collapse properties",
@@ -327,9 +323,7 @@ impl Fields {
             .children(sentence)
             .child(controls)
             .when(open, |panel| panel.gap(px(10.)));
-        if self.editable_tags()
-            && (self.adding_tag || self.expanded && !self.tags.is_empty())
-        {
+        if self.editable_tags() && (self.adding_tag || self.expanded && !self.tags.is_empty()) {
             panel = panel.child(self.render_tags(host, cx));
         }
         if !self.expanded {
@@ -499,7 +493,8 @@ impl Fields {
                     let remove = control(
                         format!("remove-item-{key}-{i}"),
                         "×",
-                        format!("Remove {key} item {}", i + 1), cx,
+                        format!("Remove {key} item {}", i + 1),
+                        cx,
                     )
                     .on_click(
                         cx.listener(move |view, _, _, cx| view.change_list(&name, Some(i), cx)),
@@ -522,7 +517,8 @@ impl Fields {
                             control(
                                 format!("add-item-{key}"),
                                 "Add item",
-                                format!("Add {key} item"), cx,
+                                format!("Add {key} item"),
+                                cx,
                             )
                             .on_click(
                                 cx.listener(move |view, _, _, cx| {
@@ -620,11 +616,15 @@ impl Fields {
 
 fn remove_property(name: String, label: &'static str, cx: &mut Context<NoteEditor>) -> Div {
     let selector = format!("note-remove-{name}");
-    let button = control(selector.clone(), label, format!("Remove property {name}"), cx).on_click(
-        cx.listener(move |view, _, _, cx| {
-            view.change_property(&name, None, cx);
-        }),
-    );
+    let button = control(
+        selector.clone(),
+        label,
+        format!("Remove property {name}"),
+        cx,
+    )
+    .on_click(cx.listener(move |view, _, _, cx| {
+        view.change_property(&name, None, cx);
+    }));
     div().debug_selector(move || selector.clone()).child(button)
 }
 

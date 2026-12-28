@@ -7,7 +7,9 @@
 mod block;
 mod castle;
 mod course;
+mod cursor;
 mod frames;
+mod glitch;
 mod guest;
 mod keep;
 mod light;
@@ -21,8 +23,8 @@ use std::{
 
 use chrono::NaiveDate;
 use gpui::{
-    App, BorderStyle, Bounds, Canvas, Corners, Div, Edges, ElementId, Pixels, Point, SharedString, Window,
-    canvas, deferred, div, fill, point, prelude::*, px, quad, rgb, rgba,
+    App, BorderStyle, Bounds, Canvas, Corners, Div, Edges, ElementId, Pixels, Point, SharedString,
+    Window, canvas, deferred, div, fill, point, prelude::*, px, quad, rgb, rgba,
 };
 use gpui_kit::base::StyledExt;
 
@@ -30,9 +32,10 @@ use super::motion;
 use crate::theme::{LINE, MUTED, QUIET, TEXT};
 use block::Block;
 pub(super) use course::aside;
+use frames::FrameTimes;
+pub(super) use glitch::Glitch;
 pub(super) use guest::{GUEST, Tail, paint_guest, paint_name};
 pub(super) use mark::mark;
-use frames::FrameTimes;
 
 /// Whether this build shows how long the white's moves take to draw.
 pub(super) const SHOWS_FRAME_TIMES: bool = option_env!("CASTLE_FRAME_TIMES").is_some();
@@ -262,9 +265,23 @@ impl Brick {
 
     /// Lets the white rest on a part of a larger stone.
     pub(super) fn spot(&self, place: Place, corner: Pixels) -> impl IntoElement + use<> {
+        self.spot_in(place, corner, None)
+    }
+
+    /// The same in a `view` that is still unfolding. The white sets off for all
+    /// of the place then, and not just for what is uncovered so far.
+    pub(super) fn spot_in(
+        &self,
+        place: Place,
+        corner: Pixels,
+        view: Option<Bounds<Pixels>>,
+    ) -> impl IntoElement + use<> {
         let (measured, painted, offered) = (self.clone(), self.clone(), place.clone());
         canvas(
-            move |bounds, window, _| measured.offer(offered, bounds, window),
+            move |bounds, window, _| match view {
+                Some(view) => measured.offer_in(offered, bounds, view),
+                None => measured.offer(offered, bounds, window),
+            },
             move |bounds, _, window, _| painted.paint_at(&place, bounds, corner, window),
         )
         .absolute()
@@ -273,10 +290,7 @@ impl Brick {
 
     /// Paints small stones over their parent, each at a place of its own, with
     /// a gap around it and as bright as the number beside it.
-    pub(super) fn scatter(
-        &self,
-        stones: Vec<(Bounds<Pixels>, f32)>,
-    ) -> impl IntoElement + use<> {
+    pub(super) fn scatter(&self, stones: Vec<(Bounds<Pixels>, f32)>) -> impl IntoElement + use<> {
         let brick = self.clone();
         canvas(
             |_, _, _| (),
@@ -340,8 +354,11 @@ impl Brick {
 
     /// Asks for the white. The last offer in a frame gets it.
     pub(super) fn offer(&self, place: Place, bounds: Bounds<Pixels>, window: &Window) {
+        self.offer_in(place, bounds, window.content_mask().bounds);
+    }
+
+    fn offer_in(&self, place: Place, bounds: Bounds<Pixels>, view: Bounds<Pixels>) {
         // Out of view, the nearest edge of the view stands in for the place.
-        let view = window.content_mask().bounds;
         let nearest = |corner: Point<Pixels>| {
             point(
                 corner.x.max(view.left()).min(view.right()),
@@ -360,9 +377,11 @@ impl Brick {
             move |_, window, cx| {
                 let state = &mut *measured.0.borrow_mut();
                 let now = cx.background_executor().now();
-                state.moving = state
-                    .block
-                    .step(state.offer.take(), now, cx.reduce_motion());
+                state.block.glitch = Glitch::current(cx);
+                state.moving =
+                    state
+                        .block
+                        .step(state.offer.take(), now, cx.reduce_motion() || state.away);
                 if state.moving {
                     window.request_animation_frame();
                 }
@@ -378,12 +397,6 @@ impl Brick {
         if castle.is_empty() {
             *castle = castle::parts(cx);
         }
-    }
-
-    /// Tells it whether another app is in front, and what the light has lost.
-    pub(super) fn set_light(&self, away: bool, dimmed: f32) {
-        let state = &mut *self.0.borrow_mut();
-        (state.away, state.dimmed) = (away, dimmed);
     }
 
     /// Whether the white has gone out for a moment.
@@ -497,7 +510,14 @@ impl Brick {
         };
         let edges = Edges::all(line);
         let line = rgb(WHITE);
-        window.paint_quad(quad(bounds, corners, rgb(ground), edges, line, BorderStyle::Solid));
+        window.paint_quad(quad(
+            bounds,
+            corners,
+            rgb(ground),
+            edges,
+            line,
+            BorderStyle::Solid,
+        ));
     }
 
     fn paint_strips(&self, window: &mut Window, cx: &App) {
@@ -510,7 +530,11 @@ impl Brick {
         for strip in strips {
             if let Some(whole) = strip.castle {
                 // Its edges are smooth, so they reach a little further.
-                let clip = strip.bounds.extend(Edges { left: px(4.), right: px(4.), ..Default::default() });
+                let clip = strip.bounds.extend(Edges {
+                    left: px(4.),
+                    right: px(4.),
+                    ..Default::default()
+                });
                 castle::paint(whole, clip, WHITE, window, cx);
             } else {
                 window.paint_quad(fill(strip.bounds, rgb(WHITE)).corner_radii(strip.corners));
@@ -521,7 +545,23 @@ impl Brick {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use gpui::{Bounds, Pixels, Window, px, rgb};
+    use gpui::{Bounds, Pixels, Point, Window, px, rgb};
+
+    /// How bright the stone at a point is, from 0 to 255.
+    pub(in crate::ui) fn gray(window: &Window, point: Point<Pixels>) -> f32 {
+        let point = point.scale(window.scale_factor());
+        window
+            .painted_quads()
+            .iter()
+            .rev()
+            .filter(|quad| {
+                quad.bounds
+                    .intersect(&quad.content_mask.bounds)
+                    .contains(&point)
+            })
+            .find_map(|quad| quad.background.as_solid().filter(|color| color.a == 1.))
+            .map_or(0., |color| color.l * 255.)
+    }
 
     /// The visible part of the white block, or of each strip while it moves.
     /// Text cursors are white too, but narrower than any strip.

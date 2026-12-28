@@ -14,12 +14,7 @@ const TYPING: f32 = 12.;
 impl CastleApp {
     /// Holds a row of stones. When they don't fit, they start another row.
     pub(in crate::ui) fn course(&self) -> Div {
-        div()
-            .w_full()
-            .flex_none()
-            .flex()
-            .flex_wrap()
-            .gap(px(GAP))
+        div().w_full().flex_none().flex().flex_wrap().gap(px(GAP))
     }
 
     /// A stone in a row, filled by its content.
@@ -63,12 +58,11 @@ impl CastleApp {
                     .stone(None)
                     .base(if typing { TYPING } else { 0. }),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .pl(px(13.))
-                    .child(icon("search", 14, if typing { TEXT } else { MUTED })),
-            )
+            .child(div().flex_none().pl(px(13.)).child(icon(
+                "search",
+                14,
+                if typing { TEXT } else { MUTED },
+            )))
             .child(input.clone())
     }
 }
