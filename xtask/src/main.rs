@@ -31,8 +31,6 @@ enum Task {
     Clean,
     /// Launch Castle. Pass application arguments after `--`.
     Dev {
-        #[arg(value_enum, default_value_t)]
-        target: DevTarget,
         #[arg(last = true)]
         args: Vec<OsString>,
     },
@@ -64,13 +62,7 @@ enum Task {
         target: Scope,
     },
     /// Package and sign the macOS app.
-    #[command(alias = "package-gpui")]
     Package(gpui_bundle::PackageArgs),
-    /// Forward arguments to castle migrate.
-    MigrateRecords {
-        #[arg(allow_hyphen_values = true, trailing_var_arg = true)]
-        args: Vec<OsString>,
-    },
     /// Refresh cached coordinates for person records.
     SyncPersonLocations {
         /// Check for stale coordinates without network access or edits.
@@ -89,18 +81,9 @@ enum Task {
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
 enum BuildTarget {
     #[default]
-    #[value(alias = "desktop")]
     Gpui,
-    #[value(alias = "native")]
     Cli,
     Server,
-}
-
-#[derive(Clone, Copy, Debug, Default, ValueEnum)]
-enum DevTarget {
-    #[default]
-    #[value(alias = "desktop")]
-    Gpui,
 }
 
 #[derive(Debug, Subcommand)]
@@ -180,7 +163,7 @@ impl Xtask {
                 self.lint(Scope::Gpui)
             }
             Task::Clean => self.cargo(["clean"]),
-            Task::Dev { args, .. } => {
+            Task::Dev { args } => {
                 let run = [
                     "run",
                     "--locked",
@@ -213,15 +196,11 @@ impl Xtask {
             Task::Lint { target } => self.lint(target),
             Task::Install => gpui_bundle::install(self),
             Task::Package(args) => gpui_bundle::package(self, args),
-            Task::MigrateRecords { mut args } => {
-                args.insert(0, "migrate".into());
-                self.run_binary("castle-cli", args)
-            }
             Task::SyncPersonLocations { check } => locations::run(&self.root, check),
             Task::Test { target } => self.test(target),
             Task::ValidateLibrary => {
                 locations::run(&self.root, true)?;
-                self.run_binary("castle-cli", vec!["validate".into()])
+                self.cargo(["run", "--locked", "-p", "castle-cli", "--", "validate"])
             }
         }
     }
@@ -234,11 +213,6 @@ impl Xtask {
                 self.cargo(["build", "--locked", "--release", "-p", "castle-server"])
             }
         }
-    }
-
-    fn run_binary(&self, package: &str, args: Vec<OsString>) -> Result<()> {
-        let run = ["run", "--locked", "-p", package, "--"].map(OsString::from);
-        self.cargo(run.into_iter().chain(args))
     }
 
     fn format(&self, check: bool) -> Result<()> {
@@ -309,7 +283,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gpui_is_the_default_and_accepts_explicit_aliases() {
+    fn defaults_to_gpui_and_forwards_only_arguments_after_the_separator() {
         let parse = |args: &[&str]| Cli::try_parse_from(args).unwrap().command;
         assert!(matches!(
             parse(&["xtask", "build"]),
@@ -317,23 +291,27 @@ mod tests {
                 target: BuildTarget::Gpui
             }
         ));
-        for target in [None, Some("gpui"), Some("desktop")] {
-            let mut command = vec!["xtask", "dev"];
-            command.extend(target);
-            command.extend(["--", "--library", "/path with spaces/Notes.castle"]);
-            let Task::Dev {
-                target: DevTarget::Gpui,
-                args,
-            } = parse(&command)
-            else {
-                panic!("expected GPUI development target");
-            };
-            assert_eq!(
-                args,
-                ["--library", "/path with spaces/Notes.castle"].map(OsString::from)
-            );
-        }
-        for args in [["dev", "web"], ["build", "viewer"], ["test", "javascript"]] {
+        let Task::Dev { args } = parse(&[
+            "xtask",
+            "dev",
+            "--",
+            "--library",
+            "/path with spaces/Notes.castle",
+        ]) else {
+            panic!("expected dev");
+        };
+        assert_eq!(
+            args,
+            ["--library", "/path with spaces/Notes.castle"].map(OsString::from)
+        );
+        for args in [
+            ["dev", "desktop"],
+            ["dev", "gpui"],
+            ["build", "native"],
+            ["build", "desktop"],
+            ["package", "--runtime-shaders"],
+            ["test", "javascript"],
+        ] {
             assert!(Cli::try_parse_from(["xtask", args[0], args[1]]).is_err());
         }
     }

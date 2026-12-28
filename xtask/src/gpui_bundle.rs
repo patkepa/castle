@@ -17,9 +17,6 @@ pub(super) struct PackageArgs {
     /// macOS signing identity. Defaults to ad-hoc signing (`-`).
     #[arg(long, default_value = "-")]
     identity: String,
-    /// Accepted for compatibility. GPUI Kit enables runtime Metal shaders on macOS.
-    #[arg(long = "runtime-shaders")]
-    _runtime_shaders: bool,
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -255,12 +252,6 @@ fn desktop_info_plist(name: &str, bundle_id: &str, version: &str) -> String {
       <key>CFBundleTypeExtensions</key><array><string>ods</string></array>
       <key>LSHandlerRank</key><string>Alternate</string>
     </dict>
-    <dict>
-      <key>CFBundleTypeName</key><string>Markdown</string>
-      <key>CFBundleTypeRole</key><string>Editor</string>
-      <key>CFBundleTypeExtensions</key><array><string>md</string><string>mdx</string></array>
-      <key>LSHandlerRank</key><string>Alternate</string>
-    </dict>
   </array>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSMicrophoneUsageDescription</key><string>Castle uses the microphone to dictate text on this device when you start dictation.</string>
@@ -318,6 +309,9 @@ mod tests {
             plist.contains("<key>CFBundleURLSchemes</key><array><string>castle</string></array>")
         );
         assert!(plist.contains("<key>CFBundleDocumentTypes</key>"));
+        assert!(plist.contains("<string>ods</string>"));
+        assert!(!plist.contains("<string>md</string>"));
+        assert!(!plist.contains("<string>mdx</string>"));
         assert!(plist.contains("<key>CFBundleIconFile</key><string>Castle</string>"));
         assert!(plist.contains("<key>UTTypeIconFile</key><string>Castle.icns</string>"));
         assert!(plist.contains("<key>CFBundleTypeIconFile</key><string>Castle.icns</string>"));
