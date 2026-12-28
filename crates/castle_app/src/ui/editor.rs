@@ -5,7 +5,7 @@ use super::{
     CastleApp, Navigation,
     actions::{Cancel, FindNext, FindPrevious, SaveNote, ToggleEdit},
     markdown_help,
-    note_editor::session::{OpenNote, editable_in_place},
+    note_editor::session::{Leave, OpenNote, editable_in_place},
     text_input::{TextInput, TextInputKind},
 };
 use crate::{route::Route, theme::*};
@@ -92,7 +92,11 @@ impl CastleApp {
     }
 
     pub(super) fn start_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.note_placement.is_some() || self.removal_pending || self.open_note.is_some() {
+        if self.note_placement.is_some()
+            || self.removal_pending
+            || self.library_chooser_visible
+            || self.switching_library
+        {
             return;
         }
         let Route::Note(note_id) = &self.route else {
@@ -129,10 +133,14 @@ impl CastleApp {
             return;
         }
         let note_id = note_id.clone();
+        if self.open_note.is_some() && !self.save_then(Leave::EditSource(note_id.clone()), cx) {
+            return;
+        }
+        self.open_note = None;
         let expected_epoch = client.epoch();
         self.editor = Some(NoteEditor::loading(note_id.clone()));
         let background = cx.background_executor().clone();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let requested_note_id = note_id.clone();
             let result = background
                 .spawn(async move {
@@ -143,7 +151,7 @@ impl CastleApp {
                     }
                 })
                 .await;
-            let _ = this.update(&mut *cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 if this.library_state.active_epoch() != Some(expected_epoch)
                     || this
                         .editor
@@ -157,7 +165,7 @@ impl CastleApp {
                         this.editor = None;
                         this.open_created_note(document.note_id, cx);
                     }
-                    Ok(document) => this.finish_loading_editor(document, cx),
+                    Ok(document) => this.finish_loading_editor(document, window, cx),
                     Err(reason) => {
                         if let Some(editor) = this.editor.as_mut() {
                             editor.phase = EditorPhase::Failed;
@@ -172,7 +180,12 @@ impl CastleApp {
         cx.notify();
     }
 
-    fn finish_loading_editor(&mut self, document: SourceDocument, cx: &mut Context<Self>) {
+    fn finish_loading_editor(
+        &mut self,
+        document: SourceDocument,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let buffer = cx.new(|cx| TextInput::new(cx, TextInputKind::Editor, "Markdown source"));
         let find_input = cx.new(|cx| TextInput::new(cx, TextInputKind::Find, "Find in source…"));
         buffer.update(cx, |buffer, cx| {
@@ -186,6 +199,9 @@ impl CastleApp {
             cx.notify();
         })
         .detach();
+        if self.search_palette.is_none() && !self.view_settings.open {
+            window.focus(&buffer.focus_handle(cx), cx);
+        }
         self.editor = Some(NoteEditor {
             note_id: document.note_id,
             source_file: document.source_file,
@@ -328,6 +344,7 @@ impl CastleApp {
         };
         let mut page = div()
             .id("source-editor")
+            .debug_selector(|| "source-editor".into())
             .min_h_0()
             .flex_1()
             .overflow_hidden()

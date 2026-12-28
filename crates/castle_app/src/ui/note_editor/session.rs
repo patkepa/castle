@@ -34,6 +34,7 @@ pub(in crate::ui) struct OpenNote {
 /// What waits for the open note to be saved.
 pub(in crate::ui) enum Leave {
     Navigate(Navigation),
+    EditSource(String),
     Form(NoteForm),
     Library(PathBuf),
     Close { quit: bool },
@@ -531,7 +532,8 @@ impl CastleApp {
             return;
         };
         let epoch = client.epoch();
-        if self.route != Route::Note(note_id.clone())
+        if self.editor.is_some()
+            || self.route != Route::Note(note_id.clone())
             || self
                 .open_note
                 .as_ref()
@@ -941,6 +943,11 @@ impl CastleApp {
                     && let Some(window) = window
                 {
                     self.focus_shell(window, cx);
+                }
+            }
+            (Leave::EditSource(note_id), Some(window)) => {
+                if self.route == Route::Note(note_id) {
+                    self.start_editing(window, cx);
                 }
             }
             (Leave::Library(path), _) => self.begin_library_switch(path, cx),

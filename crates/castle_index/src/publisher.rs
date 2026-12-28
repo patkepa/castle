@@ -375,7 +375,6 @@ async fn import_projection(
         ("link_count", projection.links.len().to_string()),
         ("chunking_version", CHUNKING_VERSION.to_string()),
         ("lexical_index_version", "castle_scan_v1".to_owned()),
-        ("experimental_fts", "disabled".to_owned()),
     ];
     let mut insert_metadata = transaction
         .prepare("INSERT INTO index_metadata (key, value) VALUES (?1, ?2)")

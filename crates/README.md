@@ -6,16 +6,17 @@ From the repository root, use `cargo xtask build cli` to build
 ```sh
 cargo run --locked -p castle-cli -- --help
 cargo run --locked -p castle-cli -- validate
+cargo run --locked -p castle-cli -- migrate --help
 cargo run --locked -p castle-cli -- project import examples/library /tmp/Imported.castle
 cargo run --locked -p castle-cli -- build --output target/local-snapshot
 ```
 
 The default project and repository paths come from
 [CONFIGURATION.md](../CONFIGURATION.md). Override them with `--library` and
-`--repository`. The `build` command exports a full local snapshot for inspection
-or integration. The `--output` flag sets the destination directory. The old `--public` flag remains an alias.
-Keep it private because the files contain project data and attachments.
-Pass `--generated <path>` for an additional single JSON catalog.
+`--repository`. Use `validate` to check a project without exporting files.
+The `build` command writes a full private snapshot, including project data
+and attachments. Set its directory with `--output` and pass `--generated <path>`
+to also write a single JSON catalog. Keep both destinations private.
 
 The [GPUI app](castle_app/README.md) opens a project through the runtime.
 The optional [sync server](../docs/cloud-sync.md) runs separately.
@@ -27,6 +28,7 @@ pick up project changes or a new index schema.
 
 ```sh
 castle index build --library Atlas.castle --indexes target/local-indexes
+castle index verify --library Atlas.castle --indexes target/local-indexes
 castle mcp --library Atlas.castle --indexes target/local-indexes
 ```
 

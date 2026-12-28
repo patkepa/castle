@@ -84,10 +84,9 @@ If the selection or text changed, Castle skips insertion. Masked fields and
 invitation codes are excluded.
 
 **Settings → Dictation** cycles between the system language, English (US)
-and Polish. On Mac and iPad you can switch to **Control-Shift-R**. Agents can
-optionally supply project names as recognition hints and remove common English
-fillers from dictated prompts. Both options start off. These settings stay on
-this device.
+and Polish. On Mac and iPad you can switch to **Control-Shift-R**. Castle saves
+these preferences on this device. It automatically removes common English
+fillers such as “um” and “uh” from dictated Agents prompts.
 
 Castle requests microphone access on first use. Apple's Speech framework
 recognizes speech on the device and may download a language model first.
@@ -474,9 +473,8 @@ Press **⌥⌘←** or **⌥⌘→** to move to the previous or next app in the 
 The shortcuts wrap between Library and the last available app. Switching tabs keeps your place.
 Select Library again to return to its home page.
 
-Press **⌘K** to search the current project by keyword. Open
-**Settings → Knowledge Insights** to see counts for the indexed notes,
-links and records.
+Press **⌘K** to search the current project by keyword. Castle uses basic
+results while the index is unavailable.
 
 ## Package for macOS
 
@@ -494,13 +492,14 @@ identity. The default `-` identity is appropriate for local smoke testing.
 On first launch the bundled app opens the project chooser. On later launches
 it reopens the most recently used project if it is available. Double-clicking
 a `.castle` file in Finder opens that project through the same project switcher.
+Castle also opens ODS spreadsheets. To bring in external Markdown files,
+use [`castle project import`](../README.md).
 Rebuild the app bundle with `cargo xtask package` to update its file associations.
 The bundle stores its desktop state and caches under `~/Library/Application Support/Castle/castle_data`.
 Use `--cache` or the absolute `CASTLE_DESKTOP_DATA_ROOT` environment variable
 to select a different data directory.
 
-GPUI Kit enables runtime Metal shaders for macOS builds. The package command
-continues to accept `--runtime-shaders` for existing build scripts.
+GPUI Kit enables runtime Metal shaders for macOS builds.
 
 ## iPhone and iPad devices
 
@@ -572,6 +571,13 @@ over an existing installation preserves edits to that copy.
 Markdown notes open in place on Mac, iPhone and iPad. Click or tap the text to
 edit it. A new note opens with the cursor in the body. Castle saves automatically.
 Use ⌘S to save immediately. Built-in help and MDX files open in the reader.
+
+Choose **Note actions → Edit source** or press **⇧⌘E** to edit the Markdown
+directly. Castle saves pending edits before opening the source. Press **⌘S**
+to save and **⇧⌘E** to return to the note. In the formatted note, **⌘E**
+toggles inline code.
+
+![Edit source in the Note actions menu](../../docs/screenshots/source-actions.png)
 
 Task and event descriptions and profile notes use the same formatting tools.
 Select text to format it, type `/` to insert a block or `[[` to link a note.

@@ -248,7 +248,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
             TogglePlaylistFullscreen,
             Some(PLAYLIST_FULLSCREEN_CONTEXT),
         ),
-        KeyBinding::new("cmd-e", ToggleEdit, None),
+        KeyBinding::new("cmd-shift-e", ToggleEdit, None),
         KeyBinding::new("cmd-s", SaveNote, None),
         KeyBinding::new("ctrl-s", SaveNote, Some("CastlePersonEditor")),
         KeyBinding::new("ctrl-s", SaveNote, Some("CastleSheets")),

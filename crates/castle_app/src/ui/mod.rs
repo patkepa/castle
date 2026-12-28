@@ -20,7 +20,6 @@ pub(crate) mod icons;
 mod ink;
 #[cfg(target_os = "macos")]
 mod keyboard_focus;
-mod knowledge_insights;
 mod library;
 mod library_context;
 mod library_creation;
@@ -161,12 +160,10 @@ pub struct CastleApp {
     search_reveal: motion::Reveal,
     /// The iPhone Search tab's field and results.
     phone_search: Option<phone::PhoneSearch>,
-    search_diagnostics: search_palette::diagnostics::SearchDiagnostics,
     view_settings: view_settings::ViewSettings,
     coding: coding::Coding,
     remote_agents: remote_agents::RemoteAgents,
     dictation: dictation::Dictation,
-    knowledge_insights: knowledge_insights::InsightsState,
     search_index_update: Option<Task<()>>,
     editor: Option<editor::NoteEditor>,
     open_note: Option<note_editor::session::OpenNote>,
@@ -322,11 +319,9 @@ impl CastleApp {
             search_palette: None,
             search_reveal: motion::Reveal::default(),
             phone_search: on_phone.then(|| phone::PhoneSearch::new(cx)),
-            search_diagnostics: search_palette::diagnostics::SearchDiagnostics::default(),
             view_settings: view_settings::ViewSettings::new(cx),
             coding: coding::Coding::default(),
             remote_agents: Default::default(),
-            knowledge_insights: knowledge_insights::InsightsState::default(),
             search_index_update: None,
             editor: None,
             open_note: None,
@@ -613,7 +608,6 @@ impl CastleApp {
         self.playlists = playlists::PlaylistsState::default();
         self.note_media_error = None;
         self.people.reset(cx);
-        self.knowledge_insights = knowledge_insights::InsightsState::default();
         self.search_index_update = None;
         self.note_history = note_navigation::NoteHistory::default();
         self.note_history_open = false;
@@ -942,11 +936,7 @@ impl CastleApp {
                     })
             })
             .when(
-                show_project
-                    && matches!(
-                        self.route,
-                        Route::Sheet(_) | Route::SheetLibrary(_) | Route::KnowledgeInsights
-                    ),
+                show_project && matches!(self.route, Route::Sheet(_) | Route::SheetLibrary(_)),
                 |main| {
                     main.child(self.document_drag_source(
                         self.page_toolbar(window, cx).id("sheet-toolbar"),
@@ -1413,7 +1403,6 @@ impl CastleApp {
             Route::Canvas => self.render_canvas(library, window, cx).into_any_element(),
             Route::Sheet(_) | Route::SheetLibrary(_) => self.render_sheets(cx),
             Route::RelationshipGraph => self.render_people(library, cx).into_any_element(),
-            Route::KnowledgeInsights => self.render_knowledge_insights(cx).into_any_element(),
             Route::Calendar { .. } => self.render_calendar(library, window, cx).into_any_element(),
             Route::NotFound => div()
                 .p_8()

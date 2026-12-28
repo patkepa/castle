@@ -289,12 +289,12 @@ mod tests {
         let settings_event = RuntimeEvent::ViewPreferencesChanged {
             epoch: old,
             preferences: Ok(ViewPreferences {
-                auto_hide_sidebar: true,
+                sidebar_hidden_apps: vec!["people".into()],
                 ..Default::default()
             }),
         };
         assert!(state.apply(settings_event.clone()));
-        assert!(state.preferences().auto_hide_sidebar);
+        assert_eq!(state.preferences().sidebar_hidden_apps, ["people"]);
         state.begin_switch("another library");
         state.activate(SessionEpoch::next());
         assert!(!state.apply(settings_event));

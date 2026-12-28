@@ -27,7 +27,19 @@ fn main() {
     #[cfg(target_os = "ios")]
     let startup = ios::startup();
     #[cfg(not(target_os = "ios"))]
-    let startup = desktop_startup();
+    let startup = match castle_app::parse_startup_options(std::env::args().skip(1)) {
+        Ok(None) => {
+            println!(
+                "Usage: castle-app [--library <PROJECT.castle>] [--cache <DIRECTORY>]\n\n  --library  Open a Castle project\n  --cache    Override the local data directory\n  -h, --help Show this help and exit"
+            );
+            return;
+        }
+        Ok(Some(options)) => desktop_startup(options),
+        Err(error) => {
+            eprintln!("castle-app: {error}\nRun castle-app --help for usage.");
+            std::process::exit(2);
+        }
+    };
 
     #[cfg(target_os = "ios")]
     let platform = gpui_ios::current_platform(false);
@@ -121,22 +133,15 @@ fn start_windows(startup: Startup, requests: async_channel::Receiver<WindowReque
 }
 
 #[cfg(not(target_os = "ios"))]
-fn desktop_startup() -> Startup {
+fn desktop_startup(startup: castle_app::StartupOptions) -> Startup {
     use std::env;
 
-    use castle_app::parse_startup_options;
-
     let repository_root = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let startup = parse_startup_options(env::args().skip(1));
-    let cache_root = startup
-        .as_ref()
-        .ok()
-        .and_then(|startup| startup.cache.clone())
-        .or_else(|| {
-            env::var_os("CASTLE_DESKTOP_DATA_ROOT")
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute())
-        });
+    let cache_root = startup.cache.or_else(|| {
+        env::var_os("CASTLE_DESKTOP_DATA_ROOT")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    });
     let launcher = SessionLauncher::for_process(
         &repository_root,
         env::current_exe().ok().as_deref(),
@@ -148,14 +153,12 @@ fn desktop_startup() -> Startup {
     let configured_library = env::var_os("CASTLE_LIBRARY_ROOT")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from);
-    let runtime = startup
-        .and_then(|startup| {
-            launcher.launch_at_startup(
-                startup.library.as_deref(),
-                configured_library.as_deref(),
-                recent_libraries.as_deref().unwrap_or_default(),
-            )
-        })
+    let runtime = launcher
+        .launch_at_startup(
+            startup.library.as_deref(),
+            configured_library.as_deref(),
+            recent_libraries.as_deref().unwrap_or_default(),
+        )
         .map_err(|error| SharedString::from(format!("{error:#}")));
     (launcher, configured_library, recent_libraries, runtime)
 }

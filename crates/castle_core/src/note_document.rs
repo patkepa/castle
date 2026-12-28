@@ -64,7 +64,8 @@ impl NoteDocument {
 }
 
 impl NoteDocument {
-    pub fn block_mut(&mut self, id: BlockId) -> Option<&mut Block> {
+    #[cfg(test)]
+    pub(crate) fn block_mut(&mut self, id: BlockId) -> Option<&mut Block> {
         self.blocks.iter_mut().find(|block| block.id == id)
     }
 

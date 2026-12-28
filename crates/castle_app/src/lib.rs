@@ -165,9 +165,10 @@ pub struct StartupOptions {
     pub cache: Option<PathBuf>,
 }
 
+/// Return None for a help request so the caller can exit before creating a session.
 pub fn parse_startup_options(
     arguments: impl IntoIterator<Item = String>,
-) -> Result<StartupOptions> {
+) -> Result<Option<StartupOptions>> {
     let mut arguments = arguments.into_iter();
     let mut options = StartupOptions::default();
     while let Some(argument) = arguments.next() {
@@ -182,13 +183,13 @@ pub fn parse_startup_options(
                     arguments.next().context("--cache requires a path")?,
                 ));
             }
-            "--help" | "-h" => {}
+            "--help" | "-h" => return Ok(None),
             launch_services if launch_services.starts_with("-psn_") => {}
             unknown if unknown.starts_with('-') => bail!("unknown option {unknown}"),
             _ => {}
         }
     }
-    Ok(options)
+    Ok(Some(options))
 }
 
 #[cfg(test)]
@@ -305,11 +306,18 @@ mod tests {
                 "/tmp/cache".into(),
             ])
             .unwrap(),
-            StartupOptions {
+            Some(StartupOptions {
                 library: Some(PathBuf::from("/tmp/vault")),
                 cache: Some(PathBuf::from("/tmp/cache")),
-            }
+            })
         );
+    }
+
+    #[test]
+    fn help_skips_startup() {
+        for flag in ["--help", "-h"] {
+            assert_eq!(parse_startup_options([flag.into()]).unwrap(), None);
+        }
     }
 
     #[test]

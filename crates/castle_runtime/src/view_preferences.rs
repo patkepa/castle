@@ -16,15 +16,12 @@ pub const SIDEBAR_APPS: [&str; 6] = ["library", "people", "tasks", "calendar", "
 const DEFAULT_SETTINGS: &str = r#"# Castle interface preferences. This file is local to this library.
 schema_version = 1
 sidebar_hidden_apps = []
-auto_hide_sidebar = false
 sidebar_note_view = "recent"
 pinned_note_ids = []
 pinned_folder_routes = []
 library_view_mode = "list"
 task_view_mode = "list"
 show_empty_task_columns = true
-reading_progress = true
-table_of_contents = true
 show_note_drawing_tools = true
 show_calendar_drawing_tools = true
 note_drawing_edge = "right"
@@ -85,8 +82,6 @@ pub struct ViewPreferences {
     #[serde(default)]
     pub sidebar_hidden_apps: Vec<String>,
     #[serde(default)]
-    pub auto_hide_sidebar: bool,
-    #[serde(default)]
     pub last_opened_canvas: String,
     pub library_view_mode: LibraryViewMode,
     #[serde(default)]
@@ -99,10 +94,6 @@ pub struct ViewPreferences {
     pub pinned_note_ids: Vec<String>,
     #[serde(default)]
     pub pinned_folder_routes: Vec<String>,
-    #[serde(default = "enabled_by_default")]
-    pub reading_progress: bool,
-    #[serde(default = "enabled_by_default")]
-    pub table_of_contents: bool,
     #[serde(default = "enabled_by_default")]
     pub show_note_drawing_tools: bool,
     #[serde(default = "enabled_by_default")]
@@ -129,7 +120,6 @@ impl Default for ViewPreferences {
             project_name: String::new(),
             project_icon: String::new(),
             sidebar_hidden_apps: Vec::new(),
-            auto_hide_sidebar: false,
             last_opened_canvas: String::new(),
             library_view_mode: LibraryViewMode::default(),
             task_view_mode: TaskViewMode::default(),
@@ -138,8 +128,6 @@ impl Default for ViewPreferences {
             sidebar_note_view: SidebarNoteView::default(),
             pinned_note_ids: Vec::new(),
             pinned_folder_routes: Vec::new(),
-            reading_progress: enabled_by_default(),
-            table_of_contents: enabled_by_default(),
             show_note_drawing_tools: enabled_by_default(),
             show_calendar_drawing_tools: enabled_by_default(),
             note_drawing_edge: DrawingEdge::default(),
@@ -156,9 +144,6 @@ pub enum UpdateViewPreference {
     ProjectIcon(String),
     LastOpenedCanvas(String),
     ToggleAppSidebar(String),
-    ToggleAutoHideSidebar,
-    ToggleReadingProgress,
-    ToggleTableOfContents,
     ToggleNoteDrawingTools,
     ToggleCalendarDrawingTools,
     NoteDrawingEdge(DrawingEdge),
@@ -231,18 +216,6 @@ fn top_level_update(
         UpdateViewPreference::ToggleAppSidebar(app) => (
             "sidebar_hidden_apps",
             toggle_pin(current.sidebar_hidden_apps, app)?,
-        ),
-        UpdateViewPreference::ToggleAutoHideSidebar => (
-            "auto_hide_sidebar",
-            serde_json::to_string(&!current.auto_hide_sidebar)?,
-        ),
-        UpdateViewPreference::ToggleReadingProgress => (
-            "reading_progress",
-            serde_json::to_string(&!current.reading_progress)?,
-        ),
-        UpdateViewPreference::ToggleTableOfContents => (
-            "table_of_contents",
-            serde_json::to_string(&!current.table_of_contents)?,
         ),
         UpdateViewPreference::ToggleNoteDrawingTools => (
             "show_note_drawing_tools",
@@ -446,7 +419,6 @@ fn parse(source: &str) -> Result<ViewPreferences> {
                 | "project_name"
                 | "project_icon"
                 | "sidebar_collapsed"
-                | "auto_hide_sidebar"
                 | "sidebar_hidden_apps"
                 | "last_opened_canvas"
                 | "library_view_mode"
@@ -455,8 +427,6 @@ fn parse(source: &str) -> Result<ViewPreferences> {
                 | "sidebar_note_view"
                 | "pinned_note_ids"
                 | "pinned_folder_routes"
-                | "reading_progress"
-                | "table_of_contents"
                 | "show_note_drawing_tools"
                 | "show_calendar_drawing_tools"
                 | "note_drawing_edge"
@@ -770,30 +740,29 @@ mod tests {
     }
 
     #[test]
-    fn reads_writes_and_defaults_electrons_reading_progress_setting() {
+    fn ignores_retired_settings_and_preserves_them_on_unrelated_edits() {
         let library = tempfile::tempdir().unwrap();
         let directory = library.path().join(".castle");
         fs::create_dir(&directory).unwrap();
         let path = directory.join("settings.toml");
-        let source = DEFAULT_SETTINGS.replace("reading_progress = true\n", "");
+        let retired =
+            "auto_hide_sidebar = true\nreading_progress = false\ntable_of_contents = false\n";
+        let source = DEFAULT_SETTINGS.replace("[task_groups]", &format!("{retired}[task_groups]"));
         fs::write(&path, &source).unwrap();
-        assert!(read(library.path()).unwrap().reading_progress);
-        assert!(
-            !update(library.path(), UpdateViewPreference::ToggleReadingProgress)
-                .unwrap()
-                .reading_progress
-        );
-        assert!(!read(library.path()).unwrap().reading_progress);
+        assert_eq!(read(library.path()).unwrap(), ViewPreferences::default());
+        let preferences = update(
+            library.path(),
+            UpdateViewPreference::ToggleAppSidebar("tasks".into()),
+        )
+        .unwrap();
+        assert_eq!(preferences.sidebar_hidden_apps, ["tasks"]);
         assert_eq!(
-            fs::read_to_string(&path).unwrap(),
-            source.replace("[task_groups]", "reading_progress = false\n[task_groups]"),
+            fs::read_to_string(path).unwrap(),
+            source.replace(
+                "sidebar_hidden_apps = []",
+                "sidebar_hidden_apps = [\"tasks\"]"
+            )
         );
-        assert!(
-            update(library.path(), UpdateViewPreference::ToggleReadingProgress)
-                .unwrap()
-                .reading_progress
-        );
-        assert!(read(library.path()).unwrap().reading_progress);
     }
 
     #[test]
@@ -845,18 +814,6 @@ mod tests {
         )
         .unwrap();
         assert!(read(library.path()).unwrap().sidebar_hidden_apps.is_empty());
-    }
-
-    #[test]
-    fn auto_hide_leaves_other_settings_as_written() {
-        let library = tempfile::tempdir().unwrap();
-        let preferences =
-            update(library.path(), UpdateViewPreference::ToggleAutoHideSidebar).unwrap();
-        assert!(preferences.auto_hide_sidebar);
-        assert_eq!(
-            fs::read_to_string(library.path().join(".castle/settings.toml")).unwrap(),
-            DEFAULT_SETTINGS.replace("auto_hide_sidebar = false", "auto_hide_sidebar = true")
-        );
     }
 
     #[test]

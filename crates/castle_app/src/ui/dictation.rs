@@ -152,7 +152,7 @@ impl CastleApp {
         };
         let agent = self.coding.is_agent_draft(&focus, cx);
         let (sender, receiver) = async_channel::unbounded();
-        let Some(mic) = Microphone::start(self.dictation.preferences.language(), "", sender) else {
+        let Some(mic) = Microphone::start(self.dictation.preferences.language(), sender) else {
             self.show_context_feedback(
                 "On-device dictation is unavailable. Try keyboard dictation.",
                 cx,

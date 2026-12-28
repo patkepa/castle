@@ -678,7 +678,8 @@ impl Project {
         Ok(digest)
     }
 
-    pub fn read_range(
+    #[cfg(test)]
+    pub(crate) fn read_range(
         &self,
         name: &str,
         offset: u64,

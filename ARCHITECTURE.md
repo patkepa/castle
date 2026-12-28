@@ -33,14 +33,11 @@ castle_app (GPUI) ──► castle_runtime ──► castle_core
   per-device grant and a bounded channel from the embedded Iroh host
   to this same window. Source edits and coding transcripts stay outside
   the library session.
-  Agents and the [AI task utility](docs/ai-tasks.md) share
+  [Automatic thread titles](docs/ai-tasks.md) use the same
   [CLI discovery and communication](crates/castle_runtime/src/ai/cli.rs),
-  account checks, model catalogs and usage limits. The utility runs
-  one-shot or periodic work. Agents uses a [separate CLI process](crates/castle_runtime/src/ai/cli/completion.rs)
-  to name new threads from their first exchange. Tasks have no search
-  access, implicit conversation history or authority to approve commands.
-  A [future chat feature](docs/ai-tasks.md#design-for-a-new-chat-feature)
-  would share model selection and own its own conversation state.
+  account checks and model catalogs as Agents. A
+  [separate CLI process](crates/castle_runtime/src/ai/cli/completion.rs)
+  receives excerpts of the first exchange and runs without tools or library access.
 - `crates/castle_core` parses Markdown, normalizes links, validates records,
   applies mutations and generates local snapshots. It owns the record schemas.
   When opening a library, the compiler parses batches of notes in parallel

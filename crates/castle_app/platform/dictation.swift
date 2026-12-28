@@ -15,12 +15,11 @@ func available() -> Bool {
 
 @MainActor @_cdecl("castle_dictation_start")
 func start(_ context: UnsafeMutableRawPointer, _ send: @escaping SendEvent,
-           _ language: UnsafePointer<CChar>, _ hints: UnsafePointer<CChar>) -> UnsafeMutableRawPointer? {
+           _ language: UnsafePointer<CChar>) -> UnsafeMutableRawPointer? {
     guard #available(macOS 26, iOS 26, *) else { return nil }
     let session = Dictation(context, send)
     let locale = language.pointee == 0 ? Locale.current : Locale(identifier: String(cString: language))
-    let words = String(cString: hints).split(separator: "\n").map(String.init)
-    session.task = Task { await session.run(locale, words) }
+    session.task = Task { await session.run(locale) }
     return Unmanaged.passRetained(session).toOpaque()
 }
 
@@ -65,19 +64,19 @@ private struct Failure: LocalizedError {
         if active { message.withCString { send(context, kind, $0) } }
     }
 
-    func run(_ locale: Locale, _ words: [String]) async {
+    func run(_ locale: Locale) async {
         do {
             try Task.checkCancellation()
             if SpeechTranscriber.isAvailable,
                let match = await SpeechTranscriber.supportedLocale(equivalentTo: locale) {
                 let module = SpeechTranscriber(locale: match, preset: .progressiveTranscription)
-                try await listen(module, words)
+                try await listen(module)
                 for try await result in module.results {
                     update(result.range, result.text)
                 }
             } else if let match = await DictationTranscriber.supportedLocale(equivalentTo: locale) {
                 let module = DictationTranscriber(locale: match, preset: .progressiveLongDictation)
-                try await listen(module, words)
+                try await listen(module)
                 for try await result in module.results {
                     update(result.range, result.text)
                 }
@@ -104,7 +103,7 @@ private struct Failure: LocalizedError {
         event(2, transcript)
     }
 
-    private func listen(_ module: any SpeechModule, _ words: [String]) async throws {
+    private func listen(_ module: any SpeechModule) async throws {
         try Task.checkCancellation()
         guard await AVCaptureDevice.requestAccess(for: .audio) else {
             throw Failure("Allow microphone access for Castle in Privacy & Security.")
@@ -119,11 +118,6 @@ private struct Failure: LocalizedError {
         event(0, "Preparing microphone…")
         let analyzer = SpeechAnalyzer(modules: [module])
         self.analyzer = analyzer
-        if !words.isEmpty {
-            let context = AnalysisContext()
-            context.contextualStrings[.general] = words
-            try await analyzer.setContext(context)
-        }
         guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module]) else {
             throw Failure("No compatible speech format is available.")
         }

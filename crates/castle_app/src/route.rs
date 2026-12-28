@@ -40,7 +40,6 @@ pub(crate) enum Route {
     },
     Canvas,
     RelationshipGraph,
-    KnowledgeInsights,
     SheetLibrary(Vec<String>),
     Sheet(Vec<String>),
     NotFound,
@@ -137,7 +136,8 @@ impl Route {
             },
             (Some("canvas"), None) => Self::Canvas,
             (Some("relationship-graph"), None) => Self::RelationshipGraph,
-            (Some("knowledge-insights"), None) => Self::KnowledgeInsights,
+            // Older Castle links to the retired Insights page still open the library.
+            (Some("knowledge-insights"), None) => Self::library_root(),
             (Some("sheets"), None) => Self::SheetLibrary(Vec::new()),
             (Some("sheet"), Some(file)) => {
                 Self::Sheet(std::iter::once(file).chain(segments).map(decode).collect())
@@ -155,7 +155,6 @@ impl Route {
             Self::Calendar { .. } => "Calendar",
             Self::Canvas => "Canvas",
             Self::RelationshipGraph => "Relationship graph",
-            Self::KnowledgeInsights => "Knowledge Insights",
             Self::SheetLibrary(_) | Self::Sheet(_) => "Sheets",
             Self::NotFound => "Page not found",
         }
@@ -202,7 +201,7 @@ mod tests {
             }
         );
         assert_eq!(route("/relationship-graph"), Route::RelationshipGraph);
-        assert_eq!(route("/knowledge-insights"), Route::KnowledgeInsights);
+        assert_eq!(route("/knowledge-insights"), Route::library_root());
         assert_eq!(
             route("/calendar?date=2026-12-01&event=calendar%20event#week"),
             Route::Calendar {
