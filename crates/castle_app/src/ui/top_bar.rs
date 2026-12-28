@@ -2283,6 +2283,26 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn calendar_now_line_stays_with_today_and_its_time_label(cx: &mut TestAppContext) {
+        let (_, cx, fixture) = open(cx);
+        click(cx, "app-calendar");
+        for view in ["Week", "Day"] {
+            choose_view(cx, view);
+            let today = cx.debug_bounds("calendar-today-heading").unwrap();
+            let label = cx.debug_bounds("calendar-now-label").unwrap();
+            let line = cx.debug_bounds("calendar-now-line").unwrap();
+            assert_eq!(line.left(), today.left());
+            if view == "Week" {
+                assert_eq!(line.right(), today.right());
+            }
+            assert!((line.top() - label.center().y).abs() <= px(1.));
+        }
+        click(cx, "calendar-next");
+        assert!(cx.debug_bounds("calendar-now-line").is_none());
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
     fn the_calendar_arrows_stay_under_the_pointer(cx: &mut TestAppContext) {
         let (_app, cx, fixture) = open_december(cx);
         choose_view(cx, "Month");

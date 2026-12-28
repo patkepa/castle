@@ -48,6 +48,16 @@ fn height_of(minutes: u32) -> Pixels {
     px(minutes as f32 * HOUR_HEIGHT / 60.)
 }
 
+fn time_rule(minute: u32, color: u32) -> Div {
+    div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .top(height_of(minute))
+        .h(px(1.))
+        .bg(rgb(color))
+}
+
 /// The columns and teeth of today's used-up part, `width` wide. Every other
 /// tooth reaches further into the time that is left.
 fn teeth(width: f32) -> (usize, f32) {
@@ -248,6 +258,7 @@ impl CastleApp {
             .when(shows_today, |hours| {
                 hours.child(
                     label(minute)
+                        .debug_selector(|| "calendar-now-label".into())
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(TEXT))
                         .child(time_label(minute)),
@@ -274,15 +285,7 @@ impl CastleApp {
                 let date = day.date;
                 let rule = pointed
                     .filter(|(pointed, _)| *pointed == date && selected_slot.is_none())
-                    .map(|(_, at)| {
-                        div()
-                            .absolute()
-                            .left_0()
-                            .right_0()
-                            .top(height_of(at))
-                            .h(px(1.))
-                            .bg(rgb(RULE))
-                    });
+                    .map(|(_, at)| time_rule(at, RULE));
                 let mut placements = place(
                     day.items
                         .into_iter()
@@ -328,7 +331,17 @@ impl CastleApp {
                             .left(px(GAP))
                             .right_0()
                             .children(entries),
-                    );
+                    )
+                    // Keep the current time visible over events in progress.
+                    .when(date == today, |track| {
+                        track.child(
+                            time_rule(minute, TEXT_SECONDARY)
+                                .debug_selector(|| "calendar-now-line".into())
+                                .flex()
+                                .items_center()
+                                .child(div().size(px(7.)).rounded_full().bg(rgb(TEXT))),
+                        )
+                    });
                 column(date).child(track.child(ink(Strip::Hours, date)))
             }));
         div()
