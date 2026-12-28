@@ -1,4 +1,5 @@
 use std::{
+    collections::{HashMap, HashSet},
     fs::{self, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
@@ -279,45 +280,22 @@ impl IndexPublisher {
         let started = std::time::Instant::now();
         let directory = self.library_directory();
         create_private_directory(&directory)?;
-        let generation = create_generation(&projection.source_fingerprint)?;
-        let temporary_path = directory.join(format!(".index_{generation}.building.db"));
-        let _temporary_guard = TemporaryGeneration::new(temporary_path.clone());
-        let database_file = format!("index_{generation}.db");
-        let final_path = directory.join(&database_file);
-        ensure!(
-            !temporary_path.exists() && !final_path.exists(),
-            "Castle index generation already exists"
-        );
-
-        let database_path_text = utf8_path(&temporary_path)?;
-        let database = Builder::new_local(database_path_text)
-            .build()
-            .await
-            .context("Castle could not create a Turso index generation")?;
-        let mut connection = database
-            .connect()
-            .context("Castle could not connect to a Turso index generation")?;
-        connection
-            .execute_batch(INDEX_SCHEMA)
-            .await
-            .context("Castle could not initialize the index schema")?;
-        import_projection(&mut connection, projection, &generation).await?;
-        checkpoint(&connection).await?;
-        drop(connection);
-        drop(database);
-        harden_database_files(&temporary_path)?;
-        ensure_sidecars_empty(&temporary_path)?;
-
-        let temporary_manifest = verify_generation_async(
-            &temporary_path,
-            Some(projection.source_fingerprint.as_str()),
-        )
-        .await?;
-        ensure!(
-            temporary_manifest.generation == generation,
-            "Castle verified the wrong index generation"
-        );
-        fs::rename(&temporary_path, &final_path).with_context(|| {
+        let digests = note_digests(projection)?;
+        // Only copy an already verified immutable generation. Retry staging
+        // from scratch for bulk changes, missing files or an unusable base.
+        let staged = if let Some(base) = self.cached_current()? {
+            stage_generation(&directory, projection, &digests, Some(&base))
+                .await
+                .ok()
+        } else {
+            None
+        };
+        let (temporary, manifest) = match staged {
+            Some(staged) => staged,
+            None => stage_generation(&directory, projection, &digests, None).await?,
+        };
+        let final_path = directory.join(&manifest.database_file);
+        fs::rename(&temporary.database_path, &final_path).with_context(|| {
             format!(
                 "Castle could not publish index generation {}",
                 final_path.display()
@@ -325,10 +303,6 @@ impl IndexPublisher {
         })?;
         harden_database_files(&final_path)?;
 
-        let manifest = CurrentIndexManifest {
-            database_file,
-            ..temporary_manifest
-        };
         atomic_write_json(&directory.join("current.json"), &manifest)?;
         self.cache_resolution(ResolvedIndex {
             manifest: manifest.clone(),
@@ -349,17 +323,179 @@ impl IndexPublisher {
     }
 }
 
+async fn stage_generation(
+    directory: &Path,
+    projection: &IndexProjection,
+    digests: &HashMap<&str, String>,
+    base: Option<&ResolvedIndex>,
+) -> Result<(TemporaryGeneration, CurrentIndexManifest)> {
+    let generation = create_generation(&projection.source_fingerprint)?;
+    let temporary_path = directory.join(format!(".index_{generation}.building.db"));
+    let final_path = directory.join(format!("index_{generation}.db"));
+    ensure!(
+        !temporary_path.exists() && !final_path.exists(),
+        "Castle index generation already exists"
+    );
+
+    let temporary = TemporaryGeneration::new(temporary_path.clone());
+    if let Some(base) = base {
+        fs::copy(&base.database_path, &temporary_path)?;
+    }
+    let database_path_text = utf8_path(&temporary_path)?;
+    let database = Builder::new_local(database_path_text)
+        .build()
+        .await
+        .context("Castle could not create a Turso index generation")?;
+    let mut connection = database
+        .connect()
+        .context("Castle could not connect to a Turso index generation")?;
+    let changed = if let Some(base) = base {
+        connection.execute("PRAGMA foreign_keys = ON", ()).await?;
+        ensure!(
+            metadata_string(&connection, "generation").await? == base.manifest.generation
+                && metadata_u32(&connection, "schema_version").await? == INDEX_SCHEMA_VERSION,
+            "Castle index base changed during publication"
+        );
+        Some(changed_notes(&connection, digests).await?)
+    } else {
+        connection
+            .execute_batch(INDEX_SCHEMA)
+            .await
+            .context("Castle could not initialize the index schema")?;
+        None
+    };
+    import_projection(
+        &mut connection,
+        projection,
+        &generation,
+        digests,
+        changed.as_ref(),
+    )
+    .await?;
+    checkpoint(&connection).await?;
+    drop(connection);
+    drop(database);
+    harden_database_files(&temporary_path)?;
+    ensure_sidecars_empty(&temporary_path)?;
+
+    let temporary_manifest = verify_generation_async(
+        &temporary_path,
+        Some(projection.source_fingerprint.as_str()),
+    )
+    .await?;
+    ensure!(
+        temporary_manifest.generation == generation,
+        "Castle verified the wrong index generation"
+    );
+    Ok((temporary, temporary_manifest))
+}
+
+// A source revision alone misses changes in resolved wiki links, metadata
+// and generated text. Include the complete projection and outgoing edges.
+fn note_digests(projection: &IndexProjection) -> Result<HashMap<&str, String>> {
+    let mut links = HashMap::<_, Vec<_>>::new();
+    for link in &projection.links {
+        links
+            .entry(link.source_note_id.as_str())
+            .or_default()
+            .push(link);
+    }
+    let mut bytes = Vec::new();
+    let mut digests = HashMap::with_capacity(projection.notes.len());
+    for note in &projection.notes {
+        bytes.clear();
+        serde_json::to_writer(&mut bytes, &(note, links.get(note.note_id.as_str())))?;
+        digests.insert(
+            note.note_id.as_str(),
+            format!("{:x}", Sha256::digest(&bytes)),
+        );
+    }
+    ensure!(
+        digests.len() == projection.notes.len(),
+        "Duplicate note in index projection"
+    );
+    ensure!(
+        links.keys().all(|id| digests.contains_key(id)),
+        "Missing source for index link"
+    );
+    Ok(digests)
+}
+
+async fn changed_notes(
+    connection: &Connection,
+    digests: &HashMap<&str, String>,
+) -> Result<HashSet<String>> {
+    let mut unseen = digests.keys().copied().collect::<HashSet<_>>();
+    let mut changed = HashSet::new();
+    let mut rows = connection
+        .query("SELECT note_id, projection_digest FROM notes", ())
+        .await?;
+    while let Some(row) = rows.next().await? {
+        let id = row.get::<String>(0)?;
+        unseen.remove(id.as_str());
+        if digests.get(id.as_str()) != Some(&row.get::<String>(1)?) {
+            changed.insert(id);
+        }
+    }
+    changed.extend(unseen.into_iter().map(str::to_owned));
+    // For a large import, building new B-trees is cheaper than cascading
+    // deletes through most of the previous generation.
+    ensure!(
+        changed.len() <= digests.len().div_ceil(2),
+        "bulk index change"
+    );
+    Ok(changed)
+}
+
 async fn import_projection(
     connection: &mut Connection,
     projection: &IndexProjection,
     generation: &str,
+    digests: &HashMap<&str, String>,
+    changed: Option<&HashSet<String>>,
 ) -> Result<()> {
+    let mut domain_digest = Sha256::new();
+    serde_json::to_writer(
+        &mut domain_digest,
+        &(
+            &projection.domain.entities,
+            &projection.domain.relationship_graph,
+        ),
+    )?;
+    let domain_digest = format!("{:x}", domain_digest.finalize());
+    let refresh_domain =
+        changed.is_none() || metadata_string(connection, "domain_digest").await? != domain_digest;
     let transaction = connection
         .transaction()
         .await
         .context("Castle could not start the index import transaction")?;
+    if let Some(changed) = changed {
+        transaction
+            .execute("DELETE FROM index_metadata", ())
+            .await?;
+        if refresh_domain {
+            transaction
+                .execute("DELETE FROM domain_entities", ())
+                .await?;
+            transaction
+                .execute("DELETE FROM domain_documents", ())
+                .await?;
+            transaction
+                .execute("DELETE FROM note_entity_references", ())
+                .await?;
+        }
+        // Cascades clear headings, aliases, tags, chunks, search documents
+        // and both incoming and outgoing links before any paths are reused.
+        let mut delete = transaction
+            .prepare("DELETE FROM notes WHERE note_id = ?1")
+            .await?;
+        for id in changed {
+            delete.execute([id.as_str()]).await?;
+        }
+    }
     let metadata = [
         ("schema_version", INDEX_SCHEMA_VERSION.to_string()),
+        ("domain_digest", domain_digest),
         (
             "projection_schema_version",
             projection.schema_version.to_string(),
@@ -391,10 +527,10 @@ async fn import_projection(
               relative_path, source_file, route, title, excerpt,
               compiled_markdown, search_text, normalized_search_text,
               source_revision, source_line_offset, modified_at,
-              word_count, reading_minutes, pinned, status, frontmatter_json
+              word_count, reading_minutes, pinned, status, frontmatter_json, projection_digest
             ) VALUES (
               ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
-              ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21
+              ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22
             )",
         )
         .await?;
@@ -428,6 +564,9 @@ async fn import_projection(
         .await?;
 
     for note in &projection.notes {
+        if changed.is_some_and(|ids| !ids.contains(&note.note_id)) {
+            continue;
+        }
         let frontmatter_json = serde_json::to_string(&note.frontmatter)?;
         let normalized_text = normalize_search_text(&note.search_text);
         insert_note
@@ -453,6 +592,7 @@ async fn import_projection(
                 i64::from(note.pinned),
                 note.status.clone(),
                 frontmatter_json,
+                digests[note.note_id.as_str()].clone(),
             ])
             .await?;
         for (ordinal, heading) in note.headings.iter().enumerate() {
@@ -530,6 +670,11 @@ async fn import_projection(
         )
         .await?;
     for link in &projection.links {
+        if changed.is_some_and(|ids| {
+            !ids.contains(&link.source_note_id) && !ids.contains(&link.target_note_id)
+        }) {
+            continue;
+        }
         insert_link
             .execute(params![
                 link.source_note_id.clone(),
@@ -541,6 +686,40 @@ async fn import_projection(
     }
     drop(insert_link);
 
+    if refresh_domain {
+        import_domain(&transaction, projection).await?;
+    }
+    // A changed note lost its references through ON DELETE CASCADE even
+    // when the task and relationship documents themselves did not change.
+    let mut insert_reference = transaction
+        .prepare(
+            "INSERT OR IGNORE INTO note_entity_references
+             (note_id, reference_kind, reference_id) VALUES (?1, ?2, ?3)",
+        )
+        .await?;
+    for entity in &projection.domain.entities {
+        let Some(note_id) = &entity.note_id else {
+            continue;
+        };
+        if !refresh_domain && changed.is_some_and(|ids| !ids.contains(note_id)) {
+            continue;
+        }
+        for person_note_id in &entity.person_note_ids {
+            insert_reference
+                .execute((note_id.clone(), "person", person_note_id.clone()))
+                .await?;
+        }
+    }
+    drop(insert_reference);
+
+    transaction
+        .commit()
+        .await
+        .context("Castle could not commit the index import transaction")?;
+    Ok(())
+}
+
+async fn import_domain(transaction: &Connection, projection: &IndexProjection) -> Result<()> {
     let mut insert_entity = transaction
         .prepare(
             "INSERT INTO domain_entities (
@@ -553,12 +732,6 @@ async fn import_projection(
         .prepare(
             "INSERT OR IGNORE INTO domain_entity_people
              (kind, entity_id, person_note_id) VALUES (?1, ?2, ?3)",
-        )
-        .await?;
-    let mut insert_reference = transaction
-        .prepare(
-            "INSERT OR IGNORE INTO note_entity_references
-             (note_id, reference_kind, reference_id) VALUES (?1, ?2, ?3)",
         )
         .await?;
     for entity in &projection.domain.entities {
@@ -578,14 +751,8 @@ async fn import_projection(
             insert_entity_person
                 .execute((kind, entity.entity_id.clone(), person_note_id.clone()))
                 .await?;
-            if let Some(note_id) = &entity.note_id {
-                insert_reference
-                    .execute((note_id.clone(), "person", person_note_id.clone()))
-                    .await?;
-            }
         }
     }
-    drop(insert_reference);
     drop(insert_entity_person);
     drop(insert_entity);
     let mut insert_document = transaction
@@ -599,10 +766,6 @@ async fn import_projection(
         .await?;
     drop(insert_document);
 
-    transaction
-        .commit()
-        .await
-        .context("Castle could not commit the index import transaction")?;
     Ok(())
 }
 
@@ -967,6 +1130,77 @@ mod tests {
         assert_eq!(status.state, "ready");
         assert!(status.recovered_manifest);
         assert_eq!(status.manifest.unwrap(), result.manifest);
+    }
+
+    #[test]
+    fn incremental_generation_replaces_resolved_text_and_incident_links() -> Result<()> {
+        let (_root, mut projection, publisher) = fixture();
+        publisher.publish(&projection)?;
+        let base = publisher.resolve_current()?;
+        // Simulate derived content changing without a source revision change.
+        let note = projection
+            .notes
+            .iter_mut()
+            .find(|note| note.note_id == "notes/second")
+            .unwrap();
+        note.compiled_markdown = "Newly resolved link".into();
+        note.search_text = note.compiled_markdown.clone();
+        note.tags = vec!["fresh".into()];
+        projection.source_fingerprint = "d".repeat(64);
+        let digests = note_digests(&projection)?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        runtime.block_on(async {
+            let directory = publisher.library_directory();
+            // Exercise the incremental path directly so a full rebuild cannot
+            // hide a failed delete, stale chunk or missing incoming edge.
+            let (staged, _) =
+                stage_generation(&directory, &projection, &digests, Some(&base)).await?;
+            let database = Builder::new_local(utf8_path(&staged.database_path)?)
+                .build()
+                .await?;
+            let connection = database.connect()?;
+            // The first note contributes both a direct and a related edge.
+            for link in &projection.links {
+                assert_eq!(
+                    scalar_i64(
+                        &connection,
+                        "SELECT COUNT(*) FROM note_links
+                         WHERE source_note_id=?1 AND target_note_id=?2 AND kind=?3",
+                        (
+                            link.source_note_id.as_str(),
+                            link.target_note_id.as_str(),
+                            link.kind.as_str()
+                        ),
+                    )
+                    .await?,
+                    1
+                );
+            }
+            assert_eq!(
+                scalar_string(
+                    &connection,
+                    "SELECT tag FROM note_tags WHERE note_id='notes/second'",
+                    ()
+                )
+                .await?,
+                "fresh"
+            );
+            assert_eq!(
+                scalar_string(
+                    &connection,
+                    "SELECT plain_text FROM note_chunks WHERE note_id='notes/second'",
+                    ()
+                )
+                .await?,
+                "Newly resolved link"
+            );
+            assert!(changed_notes(&connection, &digests).await?.is_empty());
+            Ok::<_, anyhow::Error>(())
+        })?;
+        assert_eq!(publisher.verify_current()?, base.manifest);
+        Ok(())
     }
 
     #[test]

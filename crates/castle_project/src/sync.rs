@@ -339,7 +339,7 @@ impl Project {
                         SyncUpdate::ReplacedFile(path) => Some(path.as_str()),
                         _ => None,
                     };
-                    self.extract_entries(staging, self.marker.is_some(), only)
+                    self.extract_entries(staging, self.marker.is_some(), only, None)
                         .await?;
                     let paths = match only {
                         Some(path) => (current.join(path), staging.join(path)),

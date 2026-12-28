@@ -25,16 +25,17 @@ use crate::{
     ui::controls::{completion_checkbox, completion_indicator},
 };
 
-enum ListRow<'a> {
+#[derive(Clone, Copy)]
+enum ListRow<T> {
     Header(DateGroup, f32),
-    Task(&'a Task),
+    Task(T),
 }
 
 fn list_rows<'a>(
     mut tasks: Vec<&'a Task>,
     today: NaiveDate,
     state: &super::TasksState,
-) -> Vec<ListRow<'a>> {
+) -> Vec<ListRow<&'a Task>> {
     // The incoming order already reflects each task's persisted sort order.
     // Within a day, tasks waiting on unfinished blockers follow those ready.
     let section = |task: &Task| {
@@ -107,7 +108,7 @@ impl CastleApp {
                     && self.library_state.preferences().task_view_mode == TaskViewMode::List
             })
             .map(|id| SelectedTask::initial(id, cx));
-        self.tasks.list_scroll = gpui::ScrollHandle::new();
+        self.tasks.list_scroll = Default::default();
         self.tasks.phone_list.to_top();
         cx.notify();
     }
@@ -257,9 +258,14 @@ impl CastleApp {
         let selected = rows
             .iter()
             .position(|row| matches!(row, ListRow::Task(task) if self.task_selected(&task.id)));
-        if reveal && let Some(index) = selected {
-            self.tasks.list_scroll.scroll_to_item(index);
-        }
+        let viewport = &self.tasks.list_scroll;
+        viewport.prepare(
+            rows.len(),
+            ROW_HEIGHT,
+            selected,
+            &self.task_list_focus,
+            reveal,
+        );
         let list = div()
             .id("task-date-list")
             .key_context("CastleTaskList CastleTaskBrowser")
@@ -267,8 +273,6 @@ impl CastleApp {
                 list.track_focus(&self.task_list_focus)
             })
             .tab_index(0)
-            .track_scroll(&self.tasks.list_scroll)
-            .overflow_y_scroll()
             .min_h_0()
             .min_w_0()
             .flex()
@@ -288,77 +292,98 @@ impl CastleApp {
             .on_action(cx.listener(|this, _: &TaskListLast, window, cx| {
                 this.move_task_selection(TaskMove::Last, window, cx)
             }));
-        self.task_order_keys(list, cx)
-            .when(rows.is_empty(), |list| list.child(self.empty_tasks(cx)))
-            .children(rows.into_iter().map(|row| {
-                match row {
-                    ListRow::Header(group, remaining) => div()
-                        .flex_none()
-                        .h(px(38. * remaining))
-                        .overflow_hidden()
-                        .opacity(remaining)
-                        .px_4()
-                        .flex()
-                        .items_center()
-                        .border_b_1()
-                        .border_color(rgb(LINE_SOFT))
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(if group == DateGroup::Overdue {
-                            DANGER
-                        } else {
-                            MUTED
-                        }))
-                        .child(group.label())
-                        .into_any_element(),
-                    ListRow::Task(task) => {
-                        let id = task.id.clone();
-                        let selected = self.task_selected(&id);
-                        let row_id = SharedString::from(format!("task-list-{id}"));
-                        let row = task_row_frame(selected)
-                            .when_some(self.tasks.completing.get(&id), |row, completion| {
-                                row.h(px(ROW_HEIGHT * completion.remaining))
-                                    .overflow_hidden()
-                                    .opacity(completion.remaining)
-                            })
-                            .id(row_id.clone())
-                            .debug_selector(move || row_id.to_string())
-                            .when(selected, |row| row.track_focus(&self.task_list_focus))
-                            .when(!selected, |row| row.hover(|style| style.bg(rgb(HOVER))))
-                            .child(self.task_checkbox(task, cx))
-                            .child(
-                                self.task_row_content(task, today)
-                                    .id(SharedString::from(format!("open-task-{id}")))
-                                    .tab_index(0)
-                                    .cursor_pointer()
-                                    .role(Role::Button)
-                                    .aria_label(format!(
-                                        "{}, {}, {}",
-                                        task.title,
-                                        readable_status(task.status),
-                                        due_label(task, today)
-                                    ))
-                                    .focus(|style| style.border_color(rgb(ACCENT)))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        if this.on_tablet() && this.close_task_swipe(cx) {
-                                            return;
-                                        }
-                                        if this.select_task(&id, window, cx) {
-                                            this.task_list_focus.focus(window, cx);
-                                        }
-                                    })),
-                            );
-                        let row = self.task_reorderable(row, task, TaskFace::Row, cx);
-                        let row = if self.on_tablet() {
-                            self.swipeable_task(task, row, cx)
-                        } else {
-                            row
-                        };
-                        let row = self.task_context_menu(row, task, cx).into_any_element();
-                        self.lift(SharedString::from(format!("task-target-{}", task.id)), row)
-                    }
+        let list = self.task_order_keys(list, cx);
+        if rows.is_empty() {
+            return list.child(self.empty_tasks(cx));
+        }
+        let library = self
+            .library_state
+            .snapshot()
+            .expect("task list has a library")
+            .clone();
+        let rows = rows
+            .into_iter()
+            .map(|row| match row {
+                ListRow::Header(group, remaining) => ListRow::Header(group, remaining),
+                ListRow::Task(task) => ListRow::Task(
+                    library
+                        .task_index_by_id(&task.id)
+                        .expect("task belongs to this snapshot"),
+                ),
+            })
+            .collect::<Vec<_>>();
+        let items = gpui::list(
+            viewport.state.clone(),
+            cx.processor(move |this, index: usize, _, cx| match rows[index] {
+                ListRow::Header(group, remaining) => div()
+                    .flex_none()
+                    .h(px(38. * remaining))
+                    .overflow_hidden()
+                    .opacity(remaining)
+                    .px_4()
+                    .flex()
+                    .items_center()
+                    .border_b_1()
+                    .border_color(rgb(LINE_SOFT))
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(if group == DateGroup::Overdue {
+                        DANGER
+                    } else {
+                        MUTED
+                    }))
+                    .child(group.label())
+                    .into_any_element(),
+                ListRow::Task(index) => {
+                    let task = &library.tasks[index];
+                    let id = task.id.clone();
+                    let selected = this.task_selected(&id);
+                    let row_id = SharedString::from(format!("task-list-{id}"));
+                    let row = task_row_frame(selected)
+                        .when_some(this.tasks.completing.get(&id), |row, completion| {
+                            row.h(px(ROW_HEIGHT * completion.remaining))
+                                .overflow_hidden()
+                                .opacity(completion.remaining)
+                        })
+                        .id(row_id.clone())
+                        .debug_selector(move || row_id.to_string())
+                        .when(selected, |row| row.track_focus(&this.task_list_focus))
+                        .when(!selected, |row| row.hover(|style| style.bg(rgb(HOVER))))
+                        .child(this.task_checkbox(task, cx))
+                        .child(
+                            this.task_row_content(task, today)
+                                .id(SharedString::from(format!("open-task-{id}")))
+                                .tab_index(0)
+                                .cursor_pointer()
+                                .role(Role::Button)
+                                .aria_label(format!(
+                                    "{}, {}, {}",
+                                    task.title,
+                                    readable_status(task.status),
+                                    due_label(task, today)
+                                ))
+                                .focus(|style| style.border_color(rgb(ACCENT)))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    if this.on_tablet() && this.close_task_swipe(cx) {
+                                        return;
+                                    }
+                                    if this.select_task(&id, window, cx) {
+                                        this.task_list_focus.focus(window, cx);
+                                    }
+                                })),
+                        );
+                    let row = this.task_reorderable(row, task, TaskFace::Row, cx);
+                    let row = if this.on_tablet() {
+                        this.swipeable_task(task, row, cx)
+                    } else {
+                        row
+                    };
+                    let row = this.task_context_menu(row, task, cx).into_any_element();
+                    this.lift(SharedString::from(format!("task-target-{}", task.id)), row)
                 }
-            }))
+            }),
+        );
+        list.child(items.size_full())
     }
 
     pub(super) fn task_selected(&self, id: &str) -> bool {

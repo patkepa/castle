@@ -614,7 +614,7 @@ async fn search_async(
                 heading_path: candidate.heading_path,
                 start_line: candidate.start_line,
                 end_line: candidate.end_line,
-                excerpt: plain_excerpt(&candidate.plain_text, 360),
+                excerpt: candidate.plain_text,
                 lexical_score,
                 structured_score,
                 final_score,
@@ -634,21 +634,29 @@ async fn search_async(
         previews.remove(&passage.note_id);
     }
     results.extend(previews.into_values());
-    results.sort_by(|left, right| {
+    let rank = |left: &(String, SearchResult), right: &(String, SearchResult)| {
         right
             .1
             .final_score
             .total_cmp(&left.1.final_score)
             .then_with(|| right.0.cmp(&left.0))
-    });
+    };
+    // Navigation has one candidate per note. Passage search still needs
+    // the full ordering to apply its two-results-per-note rule.
+    if scope != SearchScope::Passages && results.len() > limit {
+        results.select_nth_unstable_by(limit, rank);
+        results.truncate(limit);
+    }
+    results.sort_by(rank);
     let mut per_note = HashMap::<String, usize>::new();
     let mut deduplicated = Vec::new();
-    for (_, result) in results {
+    for (_, mut result) in results {
         let count = per_note.entry(result.note_id.clone()).or_default();
         if *count >= 2 {
             continue;
         }
         *count += 1;
+        result.excerpt = plain_excerpt(&result.excerpt, 360);
         deduplicated.push(result);
         if deduplicated.len() == limit {
             break;

@@ -63,6 +63,21 @@ impl CastleService {
         }
     }
 
+    pub(super) fn preflight_source_edit(&mut self) -> Result<()> {
+        let Some(writes) = &mut self.writes else {
+            self.refresh_if_changed()?;
+            return Ok(());
+        };
+        if writes.undo.is_empty()
+            && let Some(scan) = self.fingerprint.unchanged_for_edit(&self.project_library)
+        {
+            writes.scan = Some(scan);
+        } else if self.scan_for_source_edit()? != self.fingerprint {
+            self.refresh()?;
+        }
+        Ok(())
+    }
+
     /// Share the file metadata walk with the project transaction. A second
     /// source edit, ink, rename or folder change requires a fresh commit scan.
     pub(super) fn scan_for_source_edit(&mut self) -> Result<LibraryFingerprint> {

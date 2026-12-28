@@ -410,12 +410,17 @@ fn scanned_source_edits_commit_once_and_keep_other_changes_detectable() -> Resul
     assert_eq!(library.project.header()?.1, before + 1);
     library.upload_requested = false;
 
-    let unchanged = library.scan_live_files(|_, _| {})?;
+    let unchanged = library
+        .unchanged_live_files(|_, _| true)
+        .expect("clean worktree");
     library.commit_live_file(unchanged, None)?;
     assert!(!library.upload_requested);
     assert_eq!(library.project.header()?.1, before + 1);
 
-    let scan = library.scan_live_files(|_, _| {})?;
+    assert!(library.unchanged_live_files(|_, _| false).is_none());
+    let scan = library
+        .unchanged_live_files(|_, _| true)
+        .expect("clean worktree");
     fs::write(&note, "Second")?;
     fs::write(&other, "Arrived while saving")?;
     library.commit_live_file(scan, Some(&note))?;
@@ -423,6 +428,7 @@ fn scanned_source_edits_commit_once_and_keep_other_changes_detectable() -> Resul
     assert_eq!(library.project.header()?.1, before + 2);
 
     // A preceding change in the working tree must join the next commit.
+    assert!(library.unchanged_live_files(|_, _| true).is_none());
     let scan = library.scan_live_files(|_, _| {})?;
     fs::write(&note, "Third")?;
     library.commit_live_file(scan, Some(&note))?;

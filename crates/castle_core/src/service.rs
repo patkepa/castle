@@ -80,16 +80,17 @@ impl CastleService {
                 options.library_root.display()
             )
         })?;
-        let project_library = castle_project::Library::open_live(&library_root)?;
+        let (project_library, sources) =
+            castle_project::Library::open_live_with_sources(&library_root)?;
         let library_root = project_library.root().to_owned();
         let repository_root = options
             .repository_root
             .canonicalize()
             .unwrap_or(options.repository_root);
-        let compilation = compile_library(&CompileOptions::for_library(
-            &project_library,
-            &repository_root,
-        ))?;
+        let compilation = compile_library(&CompileOptions {
+            source_overrides: sources,
+            ..CompileOptions::for_library(&project_library, &repository_root)
+        })?;
         let snapshots = if let Some(cache) = options.daemon_cache {
             fs::create_dir_all(&cache)?;
             let snapshots = SnapshotOptions {
@@ -101,7 +102,7 @@ impl CastleService {
         } else {
             None
         };
-        let fingerprint = LibraryFingerprint::read(&library_root)?;
+        let fingerprint = LibraryFingerprint::at_open(&project_library);
         let source_files_by_note_id = compilation.source_files_by_note_id.clone();
         Ok(Self {
             project_library,
@@ -272,13 +273,7 @@ impl CastleService {
         validate_markdown(&input.markdown)?;
         validate_revision(&input.expected_revision)?;
         // An incremental save must include changes to other working files.
-        if self.writes.is_some() {
-            if self.scan_for_source_edit()? != self.fingerprint {
-                self.refresh()?;
-            }
-        } else {
-            self.refresh_if_changed()?;
-        }
+        self.preflight_source_edit()?;
         log_mutation_phase("refresh_if_changed", mutation_started);
         let (source_path, source_file) = self.resolve_source(&input.note_id)?;
         if input.source_file != source_file {

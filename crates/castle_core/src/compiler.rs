@@ -927,7 +927,9 @@ fn read_note(
     library_root: &Path,
     source_overrides: &BTreeMap<PathBuf, String>,
 ) -> Result<SourceNote> {
-    let source = if !source_overrides.is_empty()
+    let source = if let Some(markdown) = source_overrides.get(source_path) {
+        Cow::Borrowed(markdown.as_str())
+    } else if !source_overrides.is_empty()
         && let Some(markdown) = source_overrides.get(&source_path.canonicalize()?)
     {
         Cow::Borrowed(markdown.as_str())

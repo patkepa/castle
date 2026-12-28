@@ -448,6 +448,13 @@ enum EntryStamp {
 }
 
 impl EntryStamp {
+    fn from_project(file: Option<(u64, SystemTime)>) -> Self {
+        match file {
+            Some((size, modified)) => Self::File(size, Some(modified)),
+            None => Self::Directory,
+        }
+    }
+
     fn file(metadata: &fs::Metadata) -> Self {
         Self::File(metadata.len(), metadata.modified().ok())
     }
@@ -461,6 +468,35 @@ pub(crate) struct LibraryFingerprint {
 }
 
 impl LibraryFingerprint {
+    pub(crate) fn at_open(library: &castle_project::Library) -> Self {
+        let entries = library
+            .committed_files()
+            .filter(|(relative, file)| visible(relative, file.is_some()))
+            .map(|(relative, file)| {
+                (
+                    library.root().join(relative),
+                    EntryStamp::from_project(file),
+                )
+            })
+            .collect();
+        Self { entries }
+    }
+
+    pub(crate) fn unchanged_for_edit(
+        &self,
+        library: &castle_project::Library,
+    ) -> Option<castle_project::LiveFileScan> {
+        let mut matched = 0;
+        let scan = library.unchanged_live_files(|path, file| {
+            if let Some(previous) = self.entries.get(path) {
+                matched += 1;
+                return *previous == EntryStamp::from_project(file);
+            }
+            !visible(path.strip_prefix(library.root()).unwrap(), file.is_some())
+        })?;
+        (matched == self.entries.len()).then_some(scan)
+    }
+
     pub(crate) fn scan_for_edit(
         library: &castle_project::Library,
     ) -> Result<(Self, castle_project::LiveFileScan)> {

@@ -111,3 +111,77 @@ fn save_one_note_in_a_large_library() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "measures search during publication of a large library"]
+fn search_during_a_single_note_update() -> Result<()> {
+    use castle_runtime::{SearchRequest, SearchScope};
+
+    let temp = tempfile::tempdir()?;
+    let source = temp.path().join("source");
+    let notes = source.join("notes");
+    fs::create_dir_all(&notes)?;
+    let body = "Original body and some text about today's project. The next steps are to set the budget, book the tickets and finish the presentation.";
+    for index in 0..10_000 {
+        fs::write(
+            notes.join(format!("note-{index}.md")),
+            format!("# Note {index}\n\n{body}\n"),
+        )?;
+    }
+    let project = temp.path().join("benchmark.castle");
+    import_project(&source, &project)?;
+    let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
+        project,
+        temp.path(),
+        temp.path().join("cache"),
+    ));
+    let client = session.client();
+    let first = wait_for_snapshot(&events)?;
+    client.prepare_search_index(&first)?;
+    let mut note = client.read_source("notes/note-0")?;
+    for index in 0..3 {
+        let term = format!("pineapple{index}");
+        note.revision = client
+            .save_source(SaveSourceInput {
+                note_id: note.note_id.clone(),
+                source_file: note.source_file.clone(),
+                expected_revision: note.revision,
+                markdown: format!("# Note 0\n\n{body} {term}.\n"),
+            })?
+            .revision;
+        let snapshot = wait_for_snapshot(&events)?;
+        let request = SearchRequest {
+            query: term.clone(),
+            limit: Some(12),
+            ..Default::default()
+        };
+        let worker = client.clone();
+        let pending = snapshot.clone();
+        let start = Instant::now();
+        let publisher = std::thread::spawn(move || {
+            worker
+                .prepare_search_index(&pending)
+                .map(|()| start.elapsed())
+        });
+        // The palette starts searching after this debounce.
+        std::thread::sleep(Duration::from_millis(140));
+        let query = Instant::now();
+        let result = client.search_if_ready(&snapshot, request.clone(), SearchScope::AllNotes)?;
+        if let Some(response) = result {
+            assert_eq!(response.results[0].note_id, note.note_id);
+        } else {
+            assert_eq!(snapshot.fallback_search(&term, 12)[0].id, note.note_id);
+        }
+        let latency = query.elapsed();
+        let publication = publisher.join().unwrap()?;
+        let ranked = client
+            .search_if_ready(&snapshot, request, SearchScope::AllNotes)?
+            .unwrap();
+        assert_eq!(ranked.results[0].note_id, note.note_id);
+        eprintln!(
+            "10,000 notes, query at +140 ms took {latency:?}, publication took {publication:?}"
+        );
+    }
+    session.shutdown();
+    Ok(())
+}

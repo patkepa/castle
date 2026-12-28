@@ -1,5 +1,7 @@
 //! Versioned Castle project files. Live edits commit to the journal. Portable
 //! copies also require the journal to be checkpointed into the main file.
+#[cfg(target_vendor = "apple")]
+mod bulk_metadata;
 mod file_identity;
 mod media;
 mod reconcile_worktree;
@@ -61,6 +63,19 @@ struct Stamp {
 }
 
 impl Stamp {
+    fn file_info(&self) -> Option<(u64, std::time::SystemTime)> {
+        if self.directory {
+            return None;
+        }
+        let duration = Duration::from_nanos(self.modified_ns.unsigned_abs());
+        let modified = if self.modified_ns < 0 {
+            UNIX_EPOCH - duration
+        } else {
+            UNIX_EPOCH + duration
+        };
+        Some((self.size, modified))
+    }
+
     fn read(path: &Path) -> Result<Self> {
         let metadata = path.symlink_metadata()?;
         Self::from_metadata(path, &metadata)
@@ -714,9 +729,20 @@ impl Project {
     }
 
     fn extract(&self, root: &Path, live: bool) -> Result<()> {
-        self.rt.block_on(self.extract_entries(root, live, None))
+        self.rt
+            .block_on(self.extract_entries(root, live, None, None))
     }
-    async fn extract_entries(&self, root: &Path, live: bool, only: Option<&str>) -> Result<()> {
+
+    async fn extract_entries(
+        &self,
+        root: &Path,
+        live: bool,
+        only: Option<&str>,
+        mut sources: Option<&mut BTreeMap<PathBuf, String>>,
+    ) -> Result<()> {
+        // Only the first compilation consumes these strings. Bound the
+        // extra memory for large projects and read any remaining files normally.
+        let mut budget = 32 * 1024 * 1024;
         let mut rows =
             match only {
                 Some(path) => self
@@ -765,11 +791,18 @@ impl Project {
                 out: &mut f,
                 hash: Sha256::new(),
             };
-            match kind.as_str() {
-                "text" => writer.write_all(row.get::<String>(5)?.as_bytes())?,
-                "binary" => copy_bytes(&self.db, &expected, 0, size, &mut writer).await?,
+            let text = match kind.as_str() {
+                "text" => {
+                    let source = row.get::<String>(5)?;
+                    writer.write_all(source.as_bytes())?;
+                    Some(source)
+                }
+                "binary" => {
+                    copy_bytes(&self.db, &expected, 0, size, &mut writer).await?;
+                    None
+                }
                 _ => bail!("Unknown project entry type"),
-            }
+            };
             ensure!(
                 format!("{:x}", writer.hash.finalize()) == expected && f.metadata()?.len() == size,
                 "Project entry integrity check failed for {}",
@@ -783,6 +816,16 @@ impl Project {
                 UNIX_EPOCH + dur
             };
             f.set_times(FileTimes::new().set_modified(time))?;
+            if let (Some(sources), Some(text)) = (&mut sources, text)
+                && text.len() <= budget
+                && matches!(
+                    dest.extension().and_then(|ext| ext.to_str()),
+                    Some("md" | "mdx")
+                )
+            {
+                budget -= text.len();
+                sources.insert(dest, text);
+            }
         }
         Ok(())
     }
@@ -861,7 +904,8 @@ pub struct Library {
 /// A preflight scan of the private working tree, valid for one file edit.
 pub struct LiveFileScan {
     root: PathBuf,
-    entries: BTreeMap<String, Stamp>,
+    // None means every entry was checked against the committed tree in place.
+    entries: Option<BTreeMap<String, Stamp>>,
 }
 
 struct PendingCheckpoint {
@@ -871,15 +915,37 @@ struct PendingCheckpoint {
 
 impl Library {
     pub fn open(path: &Path) -> Result<Self> {
-        Self::open_mode(path, false, false)
+        Self::open_mode(path, false, false, None)
     }
     pub fn open_live(path: &Path) -> Result<Self> {
-        Self::open_mode(path, true, true)
+        Self::open_mode(path, true, true, None)
     }
     pub fn open_for_compilation(path: &Path) -> Result<Self> {
-        Self::open_mode(path, true, false)
+        Self::open_mode(path, true, false, None)
     }
-    fn open_mode(path: &Path, defer_media: bool, live: bool) -> Result<Self> {
+    /// Hand off the verified Markdown only for the initial compilation,
+    /// before the working directory is exposed to editors or sync.
+    pub fn open_live_with_sources(path: &Path) -> Result<(Self, BTreeMap<PathBuf, String>)> {
+        let mut sources = BTreeMap::new();
+        let library = Self::open_mode(path, true, true, Some(&mut sources))?;
+        Ok((library, sources))
+    }
+
+    /// The last committed state, before any uncommitted working file edits.
+    pub fn committed_files(
+        &self,
+    ) -> impl Iterator<Item = (&Path, Option<(u64, std::time::SystemTime)>)> {
+        self.known
+            .iter()
+            .map(|(name, stamp)| (Path::new(name), stamp.file_info()))
+    }
+
+    fn open_mode(
+        path: &Path,
+        defer_media: bool,
+        live: bool,
+        sources: Option<&mut BTreeMap<PathBuf, String>>,
+    ) -> Result<Self> {
         ensure!(is_project(path), "Choose a valid .castle project file");
         let mut project = Project::open(path)?;
         if defer_media {
@@ -895,7 +961,9 @@ impl Library {
         };
         let dir = tempfile::tempdir()?;
         let root = dir.path().canonicalize()?;
-        project.extract(&root, defer_media)?;
+        project
+            .rt
+            .block_on(project.extract_entries(&root, defer_media, None, sources))?;
         let known = scan(&root)?;
         Ok(Self {
             pending_checkpoint: None,
@@ -1053,40 +1121,99 @@ impl Library {
     ) -> Result<LiveFileScan> {
         Ok(LiveFileScan {
             root: self.root.clone(),
-            entries: scan_with(&self.root, inspect)?,
+            entries: Some(scan_with(&self.root, inspect)?),
+        })
+    }
+
+    /// Synchronously check both the committed tree and the editor's last
+    /// published snapshot without allocating another tree. A directory has no
+    /// file length or modification time. Any uncertainty needs a normal scan.
+    pub fn unchanged_live_files(
+        &self,
+        mut inspect: impl FnMut(&Path, Option<(u64, std::time::SystemTime)>) -> bool,
+    ) -> Option<LiveFileScan> {
+        if !self.moves.is_empty() {
+            return None;
+        }
+        let mut count = 0;
+        let mut check = |path: &Path, stamp: &Stamp| {
+            let Ok(relative) = path.strip_prefix(&self.root) else {
+                return false;
+            };
+            let Some(name) = relative.to_str() else {
+                return false;
+            };
+            #[cfg(windows)]
+            let name = &*name.replace('\\', "/");
+            if self.known.get(name) != Some(stamp) {
+                return false;
+            }
+            count += 1;
+            inspect(path, stamp.file_info())
+        };
+        #[cfg(target_vendor = "apple")]
+        bulk_metadata::visit(&self.root, &mut check)?;
+        #[cfg(not(target_vendor = "apple"))]
+        for item in WalkDir::new(&self.root).min_depth(1) {
+            let item = item.ok()?;
+            if !check(item.path(), &Stamp::read(item.path()).ok()?) {
+                return None;
+            }
+        }
+        (count == self.known.len()).then(|| LiveFileScan {
+            root: self.root.clone(),
+            entries: None,
         })
     }
 
     /// Only the command's file may have changed since preflight. If another
     /// edit was already pending, rediscover the full transaction as usual.
-    pub fn commit_live_file(&mut self, mut scan: LiveFileScan, file: Option<&Path>) -> Result<()> {
+    pub fn commit_live_file(&mut self, scan: LiveFileScan, file: Option<&Path>) -> Result<()> {
         ensure!(scan.root == self.root, "Scan belongs to another library");
-        let Some(file) = file else {
-            if !self.moves.is_empty() || scan.entries != self.known {
+        let relative = file
+            .map(|file| project_path(&self.root, file))
+            .transpose()?;
+        if !self.moves.is_empty() {
+            return self.commit_live_edit();
+        }
+        if let Some(mut entries) = scan.entries {
+            if let Some(path) = &relative {
+                // A new path is scanned after creation, a replacement before writing.
+                if !entries.contains_key(path) {
+                    return self.commit_live_edit();
+                }
+                if !self.known.contains_key(path) {
+                    entries.remove(path);
+                }
+            }
+            if entries != self.known {
                 return self.commit_live_edit();
             }
-            self.try_live_checkpoint(Duration::from_millis(100));
-            return Ok(());
-        };
-        let relative = project_path(&self.root, file)?;
-        // A newly created path is scanned after creation, a replacement
-        // before writing. Otherwise a command may also have made parents.
-        if !scan.entries.contains_key(&relative) {
+        } else if relative
+            .as_ref()
+            .is_some_and(|path| !self.known.contains_key(path))
+        {
             return self.commit_live_edit();
         }
-        if !self.known.contains_key(&relative) {
-            scan.entries.remove(&relative);
+        if let (Some(file), Some(relative)) = (file, relative) {
+            let stamp = Stamp::read(file)?;
+            ensure!(
+                !stamp.directory && file.canonicalize()? == file,
+                "Invalid project file"
+            );
+            // With no moves, additions of parents or external writes, the
+            // transaction's entire diff consists of the one file.
+            let mut old = BTreeMap::new();
+            if let Some(previous) = self.known.get(&relative) {
+                old.insert(relative.clone(), previous.clone());
+            }
+            let new = BTreeMap::from([(relative.clone(), stamp.clone())]);
+            if self.project.apply(&self.root, &old, &new, &self.moves)? && self.project.sync_enabled
+            {
+                self.upload_requested = true;
+            }
+            self.known.insert(relative, stamp);
         }
-        if !self.moves.is_empty() || scan.entries != self.known {
-            return self.commit_live_edit();
-        }
-        let stamp = Stamp::read(file)?;
-        ensure!(
-            !stamp.directory && file.canonicalize()? == file,
-            "Invalid project file"
-        );
-        scan.entries.insert(relative, stamp);
-        self.commit_scanned(scan.entries)?;
         self.try_live_checkpoint(Duration::from_millis(100));
         Ok(())
     }

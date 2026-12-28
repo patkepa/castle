@@ -64,7 +64,6 @@ struct ListKey {
 struct RowModel {
     key: ListKey,
     rows: Vec<ListRow>,
-    task_indices: HashMap<String, usize>,
     groups: Vec<(TaskGroup, usize)>,
     open: usize,
 }
@@ -291,12 +290,6 @@ impl CastleApp {
                 PhoneRow::Completed { count, open } => ListRow::Completed(count, open),
             }));
             rows.push(ListRow::Footer);
-            let task_indices = library
-                .tasks
-                .iter()
-                .enumerate()
-                .map(|(index, task)| (task.id.clone(), index))
-                .collect();
             let groups = [
                 TaskGroup::Today,
                 TaskGroup::Upcoming,
@@ -317,7 +310,6 @@ impl CastleApp {
             list.install(RowModel {
                 key,
                 rows,
-                task_indices,
                 open,
                 groups,
             })
@@ -361,9 +353,13 @@ impl CastleApp {
                     .into_any_element(),
                 ListRow::Empty => this.phone_task_empty(&model.key.query).into_any_element(),
                 ListRow::Section(group, count) => section_heading(group.label(), *count),
-                ListRow::Task(id, _) => {
-                    this.phone_task_row(&library.tasks[model.task_indices[id]], today, cx)
-                }
+                ListRow::Task(id, _) => this.phone_task_row(
+                    &library.tasks[library
+                        .task_index_by_id(id)
+                        .expect("task belongs to this snapshot")],
+                    today,
+                    cx,
+                ),
                 ListRow::Completed(count, open) => this.phone_completed_heading(*count, *open, cx),
                 ListRow::Footer => div().h(tab_bar_clearance()).into_any_element(),
             }),

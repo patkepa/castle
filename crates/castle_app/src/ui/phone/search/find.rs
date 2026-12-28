@@ -329,18 +329,19 @@ fn notes(client: Option<&LibraryClient>, library: &AppSnapshot, query: &Query) -
     let text = query.whole;
     let indexed = client.and_then(|client| {
         let response = client
-            .search_library_notes(
+            .search_if_ready(
                 library,
                 SearchRequest {
                     query: text.to_owned(),
                     limit: Some(KIND_LIMIT),
                     ..Default::default()
                 },
+                castle_runtime::SearchScope::LibraryNotes,
             )
             .inspect_err(|error| {
                 eprintln!("Castle phone note search fell back to basic results: {error:#}")
             })
-            .ok()?;
+            .ok()??;
         Some(
             response
                 .results
@@ -527,6 +528,7 @@ mod tests {
             }
         };
         let client = session.client();
+        client.prepare_search_index(&snapshot).unwrap();
         let results = find(Some(&client), &snapshot, "cobalt");
         assert_eq!(results.count(Kind::Tasks), KIND_LIMIT);
         let hit = results.of(Kind::Notes).next().unwrap();

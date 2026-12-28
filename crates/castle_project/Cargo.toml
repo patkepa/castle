@@ -23,5 +23,8 @@ walkdir.workspace = true
 [target.'cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android", target_os = "redox"))'.dependencies]
 rustix = { version = "1.1.4", features = ["fs"] }
 
+[target.'cfg(target_vendor = "apple")'.dependencies]
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = {version="0.61",features=["Win32_Storage_FileSystem"]}

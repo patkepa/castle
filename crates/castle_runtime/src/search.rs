@@ -1,7 +1,7 @@
 use std::{
     path::PathBuf,
     sync::{
-        Mutex,
+        Mutex, RwLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -18,7 +18,8 @@ pub(super) struct LibrarySearch {
     epoch: SessionEpoch,
     knowledge_root: PathBuf,
     retired: AtomicBool,
-    generation: Mutex<Option<PublishedIndex>>,
+    publication: Mutex<()>,
+    generation: RwLock<Option<PublishedIndex>>,
 }
 
 impl AppSnapshot {
@@ -110,7 +111,8 @@ impl LibrarySearch {
             epoch,
             knowledge_root,
             retired: AtomicBool::new(false),
-            generation: Mutex::new(None),
+            publication: Mutex::new(()),
+            generation: RwLock::new(None),
         }
     }
 
@@ -120,9 +122,42 @@ impl LibrarySearch {
 
     pub(super) fn finish_pending(&self) {
         // Wait for any in-flight publication or query before releasing the index.
-        if let Ok(mut current) = self.generation.lock() {
+        let _publication = self.publication.lock();
+        if let Ok(mut current) = self.generation.write() {
             *current = None;
         }
+    }
+
+    /// Never queue interactive searches behind a build. Readers keep the old
+    /// generation alive until they finish, including during session shutdown.
+    pub(super) fn with_ready_index<T>(
+        &self,
+        snapshot: &AppSnapshot,
+        operation: impl FnOnce(&TursoKnowledgeIndex) -> Result<T>,
+    ) -> Result<Option<T>> {
+        ensure!(
+            snapshot.epoch() == self.epoch,
+            "The library changed before search could start."
+        );
+        let current = self
+            .generation
+            .read()
+            .map_err(|_| anyhow!("The search index is unavailable."))?;
+        ensure!(
+            !self.retired.load(Ordering::Acquire),
+            "The library search session has closed."
+        );
+        let Some(published) = current.as_ref() else {
+            return Ok(None);
+        };
+        ensure!(
+            snapshot.sequence >= published.sequence,
+            "A newer library snapshot is indexed."
+        );
+        if snapshot.sequence != published.sequence {
+            return Ok(None);
+        }
+        operation(&published.index).map(Some)
     }
 
     pub(super) fn with_index<T>(
@@ -130,29 +165,24 @@ impl LibrarySearch {
         snapshot: &AppSnapshot,
         operation: impl FnOnce(&TursoKnowledgeIndex) -> Result<T>,
     ) -> Result<T> {
-        ensure!(
-            snapshot.epoch() == self.epoch,
-            "The library changed before search could start."
-        );
-        let mut current = self
-            .generation
+        let _publication = self
+            .publication
             .lock()
-            .map_err(|_| anyhow!("The search index is unavailable."))?;
-        ensure!(
-            !self.retired.load(Ordering::Acquire),
-            "The library search session has closed."
-        );
-        if let Some(published) = current.as_ref() {
-            ensure!(
-                snapshot.sequence >= published.sequence,
-                "A newer library snapshot is indexed."
-            );
-            if snapshot.sequence == published.sequence {
-                return operation(&published.index);
-            }
+            .map_err(|_| anyhow!("The search publisher is unavailable."))?;
+        if self.with_ready_index(snapshot, |_| Ok(()))?.is_none() {
+            self.publish(snapshot)?;
         }
+        self.with_ready_index(snapshot, operation)?
+            .ok_or_else(|| anyhow!("The library changed before search could start."))
+    }
 
-        let publisher = match current.as_ref() {
+    fn publish(&self, snapshot: &AppSnapshot) -> Result<()> {
+        let publisher = match self
+            .generation
+            .read()
+            .map_err(|_| anyhow!("The search index is unavailable."))?
+            .as_ref()
+        {
             Some(published) => published.publisher.clone(),
             None => IndexPublisher::new(IndexPublisherOptions {
                 indexes_root: self.knowledge_root.join("indexes"),
@@ -173,8 +203,10 @@ impl LibrarySearch {
             publisher,
             index,
         };
-        let response = operation(&published.index);
-        *current = Some(published);
-        response
+        *self
+            .generation
+            .write()
+            .map_err(|_| anyhow!("The search index is unavailable."))? = Some(published);
+        Ok(())
     }
 }

@@ -66,8 +66,7 @@ pub use castle_core::{
     folder_label, is_custom_collection, is_library_section, locale_compare, normalize_search_text,
     read_person_fields,
 };
-use castle_index::SearchScope;
-pub use castle_index::{MAXIMUM_SEARCH_RESULTS, SearchRequest, SearchResponse};
+pub use castle_index::{MAXIMUM_SEARCH_RESULTS, SearchRequest, SearchResponse, SearchScope};
 pub use library_registry::{LibraryRegistry, RecentLibrary};
 pub use playlist_state::{PlaylistFolderState, PlaylistProgress, PlaylistState, PlaylistStore};
 pub use relationship_views::{
@@ -135,6 +134,7 @@ pub struct AppSnapshot {
     relationship_views: Arc<OnceLock<Option<RelationshipViews>>>,
     normalized_search_entries: OnceLock<Vec<String>>,
     recent_note_indexes: OnceLock<Vec<usize>>,
+    task_indexes_by_id: OnceLock<HashMap<String, usize>>,
     indexes: Arc<SnapshotIndexes>,
 }
 
@@ -291,6 +291,7 @@ impl AppSnapshot {
             relationship_views,
             normalized_search_entries: OnceLock::new(),
             recent_note_indexes: OnceLock::new(),
+            task_indexes_by_id: OnceLock::new(),
             indexes,
         }
     }
@@ -368,6 +369,21 @@ impl AppSnapshot {
             .note_indexes_by_source
             .get(source)
             .and_then(|index| self.notes.get(*index))
+    }
+
+    /// Task order can change independently of the catalog, so this lookup
+    /// belongs to the individual snapshot rather than the shared note indexes.
+    pub fn task_index_by_id(&self, id: &str) -> Option<usize> {
+        self.task_indexes_by_id
+            .get_or_init(|| {
+                self.tasks
+                    .iter()
+                    .enumerate()
+                    .map(|(index, task)| (task.id.clone(), index))
+                    .collect()
+            })
+            .get(id)
+            .copied()
     }
 
     pub fn task_source_revision(&self, note_id: &str) -> Option<&str> {
@@ -988,6 +1004,18 @@ impl LibraryClient {
         self.search.with_index(snapshot, |index| {
             index.search_in(request, SearchScope::LibraryNotes)
         })
+    }
+
+    /// Returns None when the UI should search the snapshot directly while
+    /// the background publisher catches up. Never builds an index on demand.
+    pub fn search_if_ready(
+        &self,
+        snapshot: &AppSnapshot,
+        request: SearchRequest,
+        scope: SearchScope,
+    ) -> Result<Option<SearchResponse>> {
+        self.search
+            .with_ready_index(snapshot, |index| index.search_in(request, scope))
     }
 
     pub fn prepare_search_index(&self, snapshot: &AppSnapshot) -> Result<()> {
@@ -2242,6 +2270,9 @@ mod tests {
             limit: Some(12),
             ..Default::default()
         };
+        let ready =
+            |snapshot| client.search_if_ready(snapshot, request.clone(), SearchScope::AllNotes);
+        assert!(ready(&initial).unwrap().is_none());
         let first = client.search(&initial, request.clone()).unwrap();
         assert!(first.results.is_empty());
         assert_eq!(
@@ -2254,7 +2285,14 @@ mod tests {
             .unwrap();
         let updated = receive_change(&session, &events);
         assert_eq!(updated.notes.len(), initial.notes.len() + 1);
-        let response = client.search(&updated, request.clone()).unwrap();
+        assert!(ready(&updated).unwrap().is_none());
+        assert_eq!(
+            ready(&initial).unwrap().unwrap().generation,
+            first.generation
+        );
+        client.prepare_search_index(&updated).unwrap();
+        let response = ready(&updated).unwrap().unwrap();
+        assert!(ready(&initial).is_err());
         assert_ne!(response.generation, first.generation);
         assert_eq!(response.results[0].note_id, created.note_id);
         assert_eq!(response.results[0].route, "/note/notes/cobalt_chevron");
