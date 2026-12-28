@@ -1,5 +1,4 @@
 mod commands;
-pub(super) mod diagnostics;
 mod projects;
 mod results;
 
@@ -33,7 +32,6 @@ pub(super) struct SearchPalette {
     query: String,
     revision: u64,
     snapshot: Option<u64>,
-    comparison_recorded: bool,
     pending: bool,
     show_progress: bool,
     rows: Vec<ResultRow>,
@@ -132,7 +130,6 @@ impl CastleApp {
             query: String::new(),
             revision: 0,
             snapshot: None,
-            comparison_recorded: false,
             pending: true,
             show_progress: false,
             rows: Vec::new(),
@@ -185,7 +182,6 @@ impl CastleApp {
             palette.snapshot.replace(library.sequence()) == Some(library.sequence());
         let refinement = same_snapshot && query.starts_with(&palette.query) && !query.is_empty();
         if palette.query != query {
-            palette.comparison_recorded = false;
             palette.query = query.to_owned();
         }
         palette.revision += 1;
@@ -278,12 +274,6 @@ impl CastleApp {
                 }
                 palette.replace_rows(rows, selected);
                 palette.backend = results.backend;
-                if !palette.comparison_recorded
-                    && let Some(comparison) = results.comparison
-                {
-                    this.search_diagnostics.record(comparison);
-                    palette.comparison_recorded = true;
-                }
                 cx.notify();
             });
         })

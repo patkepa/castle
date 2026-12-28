@@ -39,7 +39,6 @@ impl PhoneTab {
             Route::Canvas => Self::Canvas,
             Route::Library { .. }
             | Route::Note(_)
-            | Route::KnowledgeInsights
             | Route::SheetLibrary(_)
             | Route::Sheet(_)
             | Route::NotFound => Self::Documents,

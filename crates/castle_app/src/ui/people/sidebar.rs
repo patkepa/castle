@@ -62,8 +62,4 @@ impl CastleApp {
             .relationship_views()
             .and_then(|graph| graph.views.get(self.people.grouping))
     }
-
-    pub(in crate::ui) fn people_search_focused(&self, window: &Window, cx: &gpui::App) -> bool {
-        gpui::Focusable::focus_handle(&self.people.search, cx).is_focused(window)
-    }
 }
