@@ -46,6 +46,8 @@ mod search_palette;
 mod sheets;
 mod shell;
 mod sidebar;
+#[cfg(target_os = "macos")]
+mod steam_controller;
 mod surface_touch;
 mod tablet;
 mod tasks;
@@ -164,6 +166,8 @@ pub struct CastleApp {
     coding: coding::Coding,
     remote_agents: remote_agents::RemoteAgents,
     dictation: dictation::Dictation,
+    #[cfg(target_os = "macos")]
+    controller: steam_controller::Controller,
     search_index_update: Option<Task<()>>,
     editor: Option<editor::NoteEditor>,
     open_note: Option<note_editor::session::OpenNote>,
@@ -281,6 +285,8 @@ impl CastleApp {
             .clone();
         Self {
             dictation: dictation::Dictation::new(launcher.cache_root()),
+            #[cfg(target_os = "macos")]
+            controller: steam_controller::Controller::new(launcher.cache_root()),
             launcher,
             session,
             client,

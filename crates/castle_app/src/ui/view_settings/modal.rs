@@ -4,6 +4,8 @@ use super::*;
 pub(super) enum Section {
     Project,
     Dictation,
+    #[cfg(target_os = "macos")]
+    Controller,
 }
 
 impl Section {
@@ -11,6 +13,8 @@ impl Section {
         match self {
             Self::Project => "Project",
             Self::Dictation => "Dictation",
+            #[cfg(target_os = "macos")]
+            Self::Controller => "Controller",
         }
     }
 }
@@ -28,10 +32,14 @@ impl CastleApp {
         let content = match active {
             Section::Project => self.project_settings(cx),
             Section::Dictation => self.dictation_settings(cx),
+            #[cfg(target_os = "macos")]
+            Section::Controller => self.controller_settings(cx),
         };
         let tabs = [
             ("settings-project", Section::Project),
             ("settings-dictation", Section::Dictation),
+            #[cfg(target_os = "macos")]
+            ("settings-controller", Section::Controller),
         ]
         .into_iter()
         .filter(|(_, section)| {
@@ -65,7 +73,11 @@ impl CastleApp {
             .occlude()
             .w(px(560.))
             .max_w(window.viewport_size().width * 0.94)
-            .h(px(408.))
+            .h(px(match active {
+                #[cfg(target_os = "macos")]
+                Section::Controller => 512.,
+                Section::Project | Section::Dictation => 408.,
+            }))
             .max_h(window.viewport_size().height * 0.9)
             .rounded_xl()
             .overflow_hidden()

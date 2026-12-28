@@ -8,7 +8,7 @@ use gpui_kit::test::{TestQueryExt, TestWindowExt};
 use super::ViewMode;
 use crate::{route::Route, ui::CastleApp};
 
-fn open<'a>(
+pub(in crate::ui) fn open<'a>(
     cx: &'a mut gpui::TestAppContext,
     temp: &Path,
 ) -> (Entity<CastleApp>, &'a mut VisualTestContext, LibrarySession) {

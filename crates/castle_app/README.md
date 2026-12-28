@@ -63,6 +63,36 @@ Outside text fields, **⌘⇧←** and **⌘⇧→** also cycle through tabs.
 On Mac, **⌘W** archives the selected Agents thread. Elsewhere, it closes the current tab when the item has one. Otherwise
 it closes the window.
 
+## Steam Controller on macOS
+
+Connect the 2026 Steam Controller by USB, pair it in Bluetooth settings, or
+plug in its paired Puck. Castle detects the hardware automatically. Open a
+project, open Settings (⌘,) and select the
+[**Controller** tab](../../docs/screenshots/steam-controller.png).
+Turn on **Use Steam Controller** and allow Castle in
+**System Settings → Privacy & Security → Input Monitoring**.
+Reopen Castle if macOS asks. This choice stays on this Mac.
+
+**Puck detected** means the receiver is present. Wake the controller to see
+**Connected**. If another app has the controller open, quit that app and
+choose **Retry**. Castle reads the controller directly. Steam can stay closed.
+
+| Control | Action |
+| --- | --- |
+| D-pad or left stick | Browse Library, tasks or search results. Up and down scroll a note. |
+| A | Open the selected Library item or search result |
+| B | Dismiss search or settings, leave a text field, or go back |
+| X / Y | Toggle the sidebar or search |
+| L1 / R1 | Switch to the previous or next app |
+| Right trackpad | Move the pointer inside Castle. Press to click. |
+| Left trackpad or right stick | Scroll at the controller pointer, or scroll the open note without moving the caret |
+
+While the Castle window is active, Castle takes exclusive input from the
+controller so its desktop shortcuts don't also type or click. Switching away
+or turning the setting off releases it. Castle does not change the controller's
+firmware or mappings. The pointer works inside Castle's GPUI views. Use a
+mouse or keyboard for system dialogs and embedded web views.
+
 ## Dictation
 
 On macOS 26, iOS 26 and later, focus a text field and press **Control-Shift-D**

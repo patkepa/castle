@@ -1398,9 +1398,7 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
-    fn settings_only_show_project_and_dictation_controls_and_escape_restores_focus(
-        cx: &mut TestAppContext,
-    ) {
+    fn settings_show_available_sections_and_escape_restores_focus(cx: &mut TestAppContext) {
         let (app, cx, fixture) = open(cx);
         click(cx, "castle-settings");
         click(cx, "view-project");
@@ -1431,6 +1429,11 @@ pub(super) mod tests {
         click(cx, "settings-dictation");
         assert!(cx.debug_bounds("dictation-language").is_some());
         assert!(cx.debug_bounds("dictation-shortcut").is_some());
+        #[cfg(target_os = "macos")]
+        {
+            click(cx, "settings-controller");
+            assert!(cx.debug_bounds("controller-status").is_some());
+        }
         cx.simulate_keystrokes("escape");
         cx.update(|window, cx| {
             let settings = &app.read(cx).view_settings;

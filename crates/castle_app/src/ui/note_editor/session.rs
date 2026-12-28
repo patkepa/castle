@@ -198,6 +198,16 @@ impl OpenNote {
         Some(self.editor()?.read(cx).list.logical_scroll_top())
     }
 
+    #[cfg(target_os = "macos")]
+    pub(in crate::ui) fn scroll_by(&self, distance: gpui::Pixels, cx: &mut App) {
+        if let Some(editor) = self.editor() {
+            editor.update(cx, |editor, cx| {
+                editor.list.scroll_by(distance);
+                cx.notify();
+            });
+        }
+    }
+
     pub(super) fn is_note(&self, note_id: &str) -> bool {
         self.note_id == note_id
     }
