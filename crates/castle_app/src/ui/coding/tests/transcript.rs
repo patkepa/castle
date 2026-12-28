@@ -531,6 +531,72 @@ fn an_expanded_patch_scrolls_with_the_chat_and_reflows_when_resized(cx: &mut gpu
     session.shutdown();
 }
 
+fn click_answer_link(cx: &mut VisualTestContext) {
+    let answer = cx.debug_bounds("code-answer-0-0").unwrap();
+    let line = gpui::point(answer.left() + px(30.), answer.center().y);
+    cx.simulate_click(line, Modifiers::default());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn an_image_link_previews_over_the_chat_and_keeps_the_draft(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let (app, cx, session) = open_example(&mut cx, temp.path(), |root| {
+        image::RgbaImage::new(1200, 800)
+            .save(root.join("Mac preview.png"))
+            .unwrap();
+    });
+    begin(&app, cx);
+    let path = temp.path().join("Example/Mac preview.png");
+    let answer = format!("[Mac preview](<{}>)", path.display());
+    update(&app, cx, vec![say("a", &answer), Update::Finished(None)]);
+    cx.simulate_input("One more change");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("chat-media").is_none());
+    click_answer_link(cx);
+    let fit = cx.debug_bounds("chat-media-image").unwrap();
+    assert!(cx.opened_url().is_none());
+    click(cx, "chat-media-zoom");
+    let zoom = cx.debug_bounds("chat-media-image").unwrap();
+    assert!(zoom.size.width > fit.size.width);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("chat-media").is_none());
+    assert!(cx.debug_bounds("code-answer-0-0").is_some());
+    app.update(cx, |app, cx| {
+        assert_eq!(
+            app.coding.current().draft.read(cx).value(),
+            "One more change"
+        );
+    });
+    click_answer_link(cx);
+    click(cx, "code-new");
+    assert!(cx.debug_bounds("chat-media").is_none());
+    session.shutdown();
+}
+
+#[gpui::test]
+fn a_missing_video_shows_a_dismissible_error_in_chat(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let (app, cx, session) = open_example(&mut cx, temp.path(), |_| {});
+    begin(&app, cx);
+    update(
+        &app,
+        cx,
+        vec![
+            say("a", "[Watch demo](demo%20clip.MP4)"),
+            Update::Finished(None),
+        ],
+    );
+    click_answer_link(cx);
+    assert!(cx.debug_bounds("chat-media-error").is_some());
+    click(cx, "chat-media-close");
+    assert!(cx.debug_bounds("chat-media").is_none());
+    session.shutdown();
+}
+
 #[gpui::test]
 fn web_links_in_an_answer_open_in_the_browser(cx: &mut gpui::TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
@@ -539,11 +605,7 @@ fn web_links_in_an_answer_open_in_the_browser(cx: &mut gpui::TestAppContext) {
     begin(&app, cx);
     let answer = "[The Rust reference on tokens](https://doc.rust-lang.org/reference/tokens.html)";
     update(&app, cx, vec![say("a", answer), Update::Finished(None)]);
-    let copy = cx.debug_bounds("code-copy-0").unwrap();
-    // The answer is the line above its actions.
-    let line = gpui::point(copy.left() + px(30.), copy.top() - px(18.));
-    cx.simulate_click(line, Modifiers::default());
-    cx.run_until_parked();
+    click_answer_link(cx);
     assert_eq!(
         cx.opened_url().as_deref(),
         Some("https://doc.rust-lang.org/reference/tokens.html")

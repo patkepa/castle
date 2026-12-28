@@ -63,6 +63,11 @@ regains that space. Skip both effects with Glitch Off or Reduce Motion.
 A [new task](crates/castle_app/src/ui/tasks/form/entry.rs) starts above the list
 or board. Its caret takes the white. More opens the full editor on the same draft.
 
+Open a [chat media preview](crates/castle_app/src/ui/coding/media_preview/view.rs)
+over the conversation. Keep the sidebar available. Show the filename and
+a visible close button above the media. Fit images and video without
+cropping. Let audio controls determine the height of their panel.
+
 Mac and iPad share the top bar and sidebar. [iPhone](crates/castle_app/src/ui/phone/mod.rs)
 uses the same theme with bottom tabs and per-tab history. Use
 [`self.metrics()` and `self.policy()`](crates/castle_app/src/ui/form_factor.rs)

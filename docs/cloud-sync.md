@@ -18,7 +18,7 @@ Each QR code expires after five minutes. Cancel if the digits differ or you don�
 
 ## See who’s connected
 
-Open **Sync & devices** from settings or the sync indicator in the top bar. The list refreshes while it’s open.
+On Mac or iPad, select the project name or icon in the top bar. The **Sync & devices** row shows the sync status or who’s here. Select it to see the device list. On iPhone, open **Settings → Sync & devices**. The list refreshes while it’s open.
 
 - **This device** identifies the screen you’re using. Select it to change the name others see next to your cursor. The device type stays visible.
 - **Online** means the device contacted the host within the last 15 seconds. **Offline** means it’s still paired and has gone quiet. If Castle can’t reach the host, other devices’ status is **Unknown**. Older Iroh hosts may only report **Paired**.

@@ -1,10 +1,7 @@
 //! Presence never enters the library command queue. Both directions have a
 //! single replaceable slot so slow links don't accumulate pointer samples.
 use super::*;
-use crate::ui::{
-    brick::{GUEST, mark},
-    controls::{stone_button, words},
-};
+use crate::ui::brick::{GUEST, mark};
 use castle_runtime::{CloudRequest, LivePeer, LiveView, PresencePage};
 use gpui::App;
 use std::time::{Duration, Instant};
@@ -291,43 +288,58 @@ impl CastleApp {
             _ => LiveView::Project,
         }
     }
+}
 
-    pub(in crate::ui) fn presence_badge(&self, cx: &mut Context<Self>) -> AnyElement {
-        let peers = &self.project_cloud.peers;
-        let description = if peers.is_empty() {
-            format!(
-                "Sync & devices · {}",
-                self.project_cloud.label().unwrap_or("Set up sync")
-            )
-        } else {
-            peers.iter().map(describe).collect::<Vec<_>>().join("\n")
-        };
-        let cloud = &self.project_cloud;
-        let settled = !cloud.status.offline && !cloud.status.conflicts;
-        let summary = match peers.as_slice() {
-            [] if cloud.linked() => cloud.label().unwrap_or("Sync").into(),
-            [] => "Sync".into(),
-            [peer] if peer.label.chars().count() > 12 => {
-                format!("{}…", peer.label.chars().take(11).collect::<String>())
+impl ProjectCloud {
+    fn sync_label(&self) -> &'static str {
+        self.label().unwrap_or("Not connected")
+    }
+
+    pub(in crate::ui) fn sync_description(&self) -> String {
+        std::iter::once(self.sync_label().to_owned())
+            .chain(self.peers.iter().map(describe))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Keep connection problems visible even when someone else is here.
+    pub(in crate::ui) fn presence_badge(&self) -> Div {
+        let attention = self.status.offline || self.status.conflicts;
+        let peers: &[LivePeer] = if attention { &[] } else { &self.peers };
+        let summary = match peers {
+            [] if self.sync_label() == "Offline · saved on device" => {
+                "Offline · saved locally".into()
             }
-            [peer] if (1..=12).contains(&peer.label.chars().count()) => peer.label.clone(),
-            _ => format!("{} here", peers.len()),
+            [] => self.sync_label().to_owned(),
+            [peer] if !peer.label.is_empty() => peer.label.clone(),
+            peers => format!("{} here", peers.len()),
         };
-        stone_button("live-peers", cx)
-            .accessibility_label(description.clone())
-            .tooltip(description)
-            .when(peers.is_empty() && cloud.linked(), |button| {
-                button.child(mark(!settled, QUIET))
+        div()
+            .debug_selector(|| "live-peers".into())
+            .flex()
+            .flex_1()
+            .justify_end()
+            .items_center()
+            .min_w_0()
+            .gap(px(6.))
+            .when(self.linked() && peers.is_empty(), |badge| {
+                badge.child(mark(attention, QUIET))
             })
-            .children(
-                peers
-                    .iter()
-                    .take(3)
-                    .map(|_| div().size(px(8.)).rounded(px(2.)).bg(rgb(GUEST))),
+            .children(peers.iter().take(3).map(|_| {
+                div()
+                    .flex_none()
+                    .size(px(8.))
+                    .rounded(px(2.))
+                    .bg(rgb(GUEST))
+            }))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(UI_SIZE))
+                    .text_color(rgb(if attention { TEXT } else { MUTED }))
+                    .child(summary),
             )
-            .child(words(summary).text_color(rgb(if settled { MUTED } else { TEXT })))
-            .on_click(cx.listener(|app, _, _, cx| app.show_cloud(cx)))
-            .into_any_element()
     }
 }
 

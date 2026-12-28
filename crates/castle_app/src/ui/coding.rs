@@ -9,6 +9,7 @@ mod commands;
 mod composer;
 mod header;
 mod library;
+mod media_preview;
 #[cfg(target_os = "macos")]
 mod open_in;
 mod panels;
@@ -89,6 +90,7 @@ pub(super) struct Coding {
     /// A restored thread to open once its project is.
     reopen: Option<(Agent, recovery::SavedThread)>,
     projects: projects::Projects,
+    media: Option<media_preview::Preview>,
     #[cfg(not(target_os = "ios"))]
     terminals: terminal::Terminals,
     threads: Vec<Thread>,
@@ -1244,6 +1246,7 @@ impl Backend {
 
 impl CastleApp {
     pub(super) fn ensure_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_chat_preview(window, cx);
         let visible = self.route == Route::Code && window.is_window_active();
         let shown = visible && !self.coding.visible;
         self.coding.visible = visible;

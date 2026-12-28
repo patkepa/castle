@@ -1,6 +1,6 @@
 use std::{
     fs::File,
-    io::{BufRead, BufReader, Seek},
+    io::{BufRead, BufReader, Cursor, Seek},
     path::Path,
     sync::Arc,
     time::Duration,
@@ -9,7 +9,7 @@ use std::{
 use anyhow::{Result, ensure};
 use gpui::{App, Asset, ImageSource, ImgResourceLoader, RenderImage, Resource, Window};
 use image::{
-    AnimationDecoder, ImageDecoder, Limits, RgbaImage,
+    AnimationDecoder, Frame, ImageDecoder, ImageFormat, ImageReader, Limits, RgbaImage,
     codecs::{gif::GifDecoder, png::PngDecoder, webp::WebPDecoder},
     metadata::LoopCount,
 };
@@ -135,6 +135,48 @@ impl DecodedImage {
         let (image, index) = self.image_at(index);
         image.delay(index)
     }
+}
+
+pub(in crate::ui) fn decode_image(
+    bytes: Vec<u8>,
+    thumbnail: Option<(u32, u32)>,
+) -> Result<Arc<DecodedImage>> {
+    let Ok(format) = image::guess_format(&bytes) else {
+        return super::svg::decode(&bytes, thumbnail);
+    };
+    let input = || Cursor::new(bytes.as_slice());
+    if thumbnail.is_none() {
+        match format {
+            ImageFormat::Gif => return decode_gif(input()),
+            ImageFormat::Png => {
+                if let Some(image) = decode_png_animation(input(), image_limits())? {
+                    return Ok(image);
+                }
+            }
+            ImageFormat::WebP => {
+                if let Some(image) = decode_webp_animation(input())? {
+                    return Ok(image);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut reader = ImageReader::with_format(input(), format);
+    reader.limits(image_limits());
+    let decoded = reader.decode()?;
+    let decoded = if let Some((width, height)) = thumbnail
+        && (decoded.width() > width || decoded.height() > height)
+    {
+        decoded.thumbnail(width, height)
+    } else {
+        decoded
+    };
+    let mut pixels = decoded.into_rgba8();
+    convert_to_bgra(&mut pixels);
+    Ok(DecodedImage::buffered(Arc::new(RenderImage::new([
+        Frame::new(pixels),
+    ]))))
 }
 
 pub(in crate::ui) fn local_image_source(path: Arc<Path>) -> ImageSource {

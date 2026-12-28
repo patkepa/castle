@@ -123,19 +123,6 @@ impl CastleApp {
             })
             .when(active, |bar| {
                 bar.child(self.search_stone(!tabs && names, window, cx))
-                    .when(width >= NAMES_MIN_WIDTH, |bar| {
-                        bar.child(
-                            div()
-                                .relative()
-                                .h_full()
-                                .flex_none()
-                                .child(self.brick.stone(None).corners(Corners {
-                                    top_right: brick::OUTER_CORNER,
-                                    ..Corners::all(brick::CORNER)
-                                }))
-                                .child(self.presence_badge(cx)),
-                        )
-                    })
             })
     }
 
@@ -173,7 +160,7 @@ impl CastleApp {
             })
     }
 
-    /// The project opens settings, even when its name doesn't fit.
+    /// The project menu stays available even when its name doesn't fit.
     fn castle_button(&self, show_name: bool) -> Button {
         let open = self.view_settings.open;
         let name = self.project_name().unwrap_or("Castle");
@@ -188,9 +175,8 @@ impl CastleApp {
             })
             .rounded(px(5.))
             .when(open, |button| button.bg(rgb(ACTIVE)))
-            .accessibility_label("Castle settings")
             .aria_expanded(open)
-            .tooltip(format!("{name} · Settings"))
+            .tooltip(format!("{name} · Project menu"))
             .child(self.project_icon().render(TEXT))
             .when(show_name, |button| {
                 button.h(px(if touch { 44. } else { 28. })).px_2().child(
@@ -439,7 +425,10 @@ impl CastleApp {
                     .flex_none()
                     .w(px(if self.on_tablet() { 44. } else { 42. }))
             })
-            .child(self.brick.stone(None))
+            .child(self.brick.stone(None).corners(Corners {
+                top_right: brick::OUTER_CORNER,
+                ..Corners::all(brick::CORNER)
+            }))
             .when(!open, |stone| {
                 stone.child(self.lift("search-target", button))
             })
@@ -855,13 +844,20 @@ pub(super) mod tests {
 
     fn assert_tab_preview_follows_cursor(cx: &mut VisualTestContext) {
         cx.run_until_parked();
-        let cursor = cx.update(|window, _| window.mouse_position());
+        let (cursor, width) =
+            cx.update(|window, _| (window.mouse_position(), window.viewport_size().width));
         let preview = cx
             .debug_bounds("tab-drag-preview")
             .expect("visible tab preview");
-        let delta = preview.origin - cursor;
+        // A wide date label can reach the right edge over the last drop target.
+        // TabPreview snaps it inside the window with a 4 px margin.
+        let mut expected = cursor + gpui::point(px(10.), px(12.));
+        if expected.x + preview.size.width > width {
+            expected.x = width - preview.size.width - px(4.);
+        }
+        let delta = preview.origin - expected;
         assert!(
-            delta.x.abs() <= px(16.) && delta.y.abs() <= px(16.),
+            delta.x.abs() <= px(1.) && delta.y.abs() <= px(1.),
             "{preview:?} at {cursor:?}"
         );
     }
@@ -1561,6 +1557,53 @@ pub(super) mod tests {
         click(cx, "glitch-Low");
         cx.update(|_, cx| cx.set_reduce_motion(false));
         assert_eq!(cx.read(Glitch::current), Glitch::High);
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
+    fn project_menu_shows_live_sync_and_opens_devices(cx: &mut TestAppContext) {
+        use castle_runtime::{LivePeer, LiveView};
+
+        let (app, cx, fixture) = open(cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("live-peers").is_none());
+        let search = cx.debug_bounds("top-bar-search").unwrap();
+        assert_eq!(search.right(), px(1240. - GAP));
+        click(cx, "castle-settings");
+        let sync = cx.debug_bounds("view-cloud").unwrap();
+        assert!(cx.debug_bounds("view-project").unwrap().bottom() <= sync.top());
+        assert!(sync.bottom() <= cx.debug_bounds("view-open-settings").unwrap().top());
+        assert!(sync.contains(&cx.debug_bounds("live-peers").unwrap().center()));
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let row = window.find("view-cloud");
+            assert_eq!(row.label(), Some("Sync & devices"));
+            assert_eq!(row.description(), Some("Not connected"));
+        });
+        app.update(cx, |app, cx| {
+            app.project_cloud.simulate_linked_project();
+            app.project_cloud.peers.push(LivePeer {
+                id: "tablet".into(),
+                label: "Alex".into(),
+                device: Some("iPad".into()),
+                view: LiveView::Tasks,
+            });
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("view-cloud").description(),
+                Some("Synced\nAlex · iPad · Tasks")
+            );
+        });
+        click(cx, "live-peers");
+        assert!(cx.debug_bounds("view-cloud").is_none());
+        assert!(cx.debug_bounds("cloud-projects").is_some());
+        cx.update(|window, cx| window.click("cloud-back", cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("live-peers").is_none());
+        assert_eq!(cx.debug_bounds("top-bar-search").unwrap(), search);
         fixture.session.shutdown();
     }
 

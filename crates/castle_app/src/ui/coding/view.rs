@@ -310,6 +310,10 @@ impl CastleApp {
         #[cfg(not(target_os = "ios"))]
         let conversation = self.with_code_terminal(conversation, window, cx);
         conversation
+            .relative()
+            .when_some(coding.media.as_ref(), |chat, preview| {
+                chat.child(self.chat_preview(preview, cx))
+            })
     }
 
     /// What there is to say before a conversation, beside the castle. The

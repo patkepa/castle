@@ -440,8 +440,7 @@ impl CastleApp {
         text: &str,
         cx: &Context<Self>,
     ) -> Div {
-        // Web links open in the browser, and only project-local ones may open the
-        // internal source preview. Anything else stays text.
+        // Resolve files and fetch media only when the user follows a link.
         let app = cx.weak_entity();
         let key = thread.key();
         let style = TextViewStyle::from_theme(&gpui_kit::base::Theme::global(cx))
@@ -466,25 +465,26 @@ impl CastleApp {
                     .border_0()
                     .rounded(px(4.)),
             );
-        div().w_full().map(chat_text).child(
-            TextView::markdown(
-                SharedString::from(format!("answer-{turn}-{index}")),
-                text.to_owned(),
-            )
-            .shared_code_block_highlighter(HIGHLIGHTER.clone())
-            .style(style)
-            .selectable(true)
-            .scrollable(false)
-            .image_source(|_| "16/media".into())
-            .link(|link, _| {
-                (web_link(&link.url) || file_link(&link.url).is_some()).then(|| link.clone())
-            })
-            // The text of a link can say anything, so show where it goes.
-            .link_tooltip(|url, window, cx| Tooltip::new(url.clone()).build(window, cx))
-            .on_link_click(move |url, _, _, cx| {
-                if web_link(url) {
-                    cx.open_url(url);
-                } else if let Some((path, line)) = file_link(url) {
+        div()
+            .w_full()
+            .map(chat_text)
+            .debug_selector(move || format!("code-answer-{turn}-{index}"))
+            .child(
+                TextView::markdown(
+                    SharedString::from(format!("answer-{turn}-{index}")),
+                    super::media_preview::image_links(text.to_owned().into()),
+                )
+                .shared_code_block_highlighter(HIGHLIGHTER.clone())
+                .style(style)
+                .selectable(true)
+                .scrollable(false)
+                .image_source(|_| "16/media".into())
+                .link(|link, _| {
+                    (web_link(&link.url) || file_link(&link.url).is_some()).then(|| link.clone())
+                })
+                // The text of a link can say anything, so show where it goes.
+                .link_tooltip(|url, window, cx| Tooltip::new(url.clone()).build(window, cx))
+                .on_link_click(move |url, _, window, cx| {
                     let _ = app.update(cx, |app, cx| {
                         if app
                             .coding
@@ -492,24 +492,27 @@ impl CastleApp {
                             .get(app.coding.selected)
                             .is_some_and(|t| t.key() == key)
                         {
-                            app.open_code_source(path, line, cx);
+                            if web_link(url) {
+                                app.open_chat_url(url, window, cx);
+                            } else if let Some((path, line)) = file_link(url) {
+                                app.open_chat_file(path, line, window, cx);
+                            }
                         }
                     });
-                }
-            })
-            .code_block_actions(|block, _, _| {
-                let code = block.code();
-                toolbar_button("copy-block")
-                    .size(px(28.))
-                    .p_0()
-                    .accessibility_label("Copy code")
-                    .tooltip("Copy code")
-                    .child(icon("duplicate", 14, MUTED))
-                    .on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(code.to_string()));
-                    })
-            }),
-        )
+                })
+                .code_block_actions(|block, _, _| {
+                    let code = block.code();
+                    toolbar_button("copy-block")
+                        .size(px(28.))
+                        .p_0()
+                        .accessibility_label("Copy code")
+                        .tooltip("Copy code")
+                        .child(icon("duplicate", 14, MUTED))
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(code.to_string()));
+                        })
+                }),
+            )
     }
 
     /// Finished work behind one stone, such as "Edited 3 files, ran 2 commands".
