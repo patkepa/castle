@@ -1,3 +1,5 @@
+mod backlinks;
+
 use std::{
     borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet},
@@ -30,11 +32,12 @@ use crate::{
         clean_inline_markdown, first_string, github_slug, humanize, locale_compare, normalize_list,
         normalize_lookup, strip_markdown,
     },
-    obsidian::{create_index as create_obsidian_index, transform as transform_obsidian},
     records::validate_records,
     relationships::build_relationship_graph,
     sidebar::build_sidebar,
+    source_storage::{distinct_route, source_note_id, source_route},
     tasks::build_tasks,
+    wiki_links::{create_index as create_wiki_links_index, transform as transform_wiki_links},
 };
 
 static EXCERPT_SKIP: LazyLock<Regex> =
@@ -162,10 +165,41 @@ pub fn compile_library(options: &CompileOptions) -> Result<CastleCompilation> {
         .repository_root
         .canonicalize()
         .unwrap_or_else(|_| options.repository_root.clone());
-    let mut notes = Vec::new();
-
     let sections = source_sections(&library_root)?;
-    for section in &sections {
+    let notes = read_sources(&library_root, &sections, &options.source_overrides)?;
+    compile_notes(library_root, repository_root, &sections, notes, None)
+}
+
+/// Check the same visible sources as the compiler before publishing a project.
+/// Raw storage imports (including recovery archives) remain format agnostic.
+pub fn import_project(source: &Path, destination: &Path) -> Result<()> {
+    castle_project::Project::import_with_validation(source, destination, |root| {
+        let sections = source_sections(root)?;
+        check_note_ids(&read_sources(root, &sections, &BTreeMap::new())?)
+    })
+}
+
+fn check_note_ids(notes: &[Arc<SourceNote>]) -> Result<()> {
+    let mut files = HashMap::with_capacity(notes.len());
+    for note in notes {
+        if let Some(previous) = files.insert(note.id.as_str(), note.source_file.as_str()) {
+            anyhow::bail!(
+                "{}: duplicate note id \"{}\" already used by {previous}",
+                note.source_file,
+                note.id
+            );
+        }
+    }
+    Ok(())
+}
+
+fn read_sources(
+    library_root: &Path,
+    sections: &[SectionDefinition],
+    overrides: &BTreeMap<PathBuf, String>,
+) -> Result<Vec<Arc<SourceNote>>> {
+    let mut notes = Vec::new();
+    for section in sections {
         let section_root = library_root.join(&section.id);
         // Keep discovery order, including which file reports an error first.
         let paths = list_markdown_files(&section_root)?;
@@ -173,14 +207,7 @@ pub fn compile_library(options: &CompileOptions) -> Result<CastleCompilation> {
             .par_iter()
             .with_min_len(128)
             .map(|path| {
-                read_note(
-                    section,
-                    &section_root,
-                    path,
-                    &library_root,
-                    &options.source_overrides,
-                )
-                .map(Arc::new)
+                read_note(section, &section_root, path, library_root, overrides).map(Arc::new)
             })
             .collect::<Vec<_>>();
         for note in parsed {
@@ -188,7 +215,7 @@ pub fn compile_library(options: &CompileOptions) -> Result<CastleCompilation> {
         }
     }
 
-    compile_notes(library_root, repository_root, &sections, notes, None)
+    Ok(notes)
 }
 
 /// The caller has verified that this is the only new working file. Revisit
@@ -256,7 +283,7 @@ fn compile_overrides(
     let sections = source_sections(&previous.library_root)?;
     let mut source_notes = previous.source_notes.clone();
     let mut changed_indexes = HashSet::with_capacity(source_overrides.len());
-    let mut obsidian_identity_changed = false;
+    let mut wiki_link_identity_changed = false;
     for source_path in source_overrides.keys() {
         let source_file = slash_path(source_path.strip_prefix(&previous.library_root)?);
         let section_id = source_file.split('/').next().unwrap_or_default();
@@ -265,7 +292,7 @@ fn compile_overrides(
             .find(|section| section.id == section_id)
             .with_context(|| format!("unsupported Castle section for {source_file}"))?;
         let section_root = previous.library_root.join(&section.id);
-        let replacement = read_note(
+        let mut replacement = read_note(
             section,
             &section_root,
             source_path,
@@ -276,14 +303,16 @@ fn compile_overrides(
             .iter()
             .position(|note| note.source_file == source_file)
             .with_context(|| format!("Castle could not find source note {source_file}"))?;
-        obsidian_identity_changed |=
-            obsidian_identity(&source_notes[index]) != obsidian_identity(&replacement);
+        // A body edit cannot change which other paths share this slug.
+        replacement.route.clone_from(&source_notes[index].route);
+        wiki_link_identity_changed |=
+            wiki_link_identity(&source_notes[index]) != wiki_link_identity(&replacement);
         source_notes[index] = Arc::new(replacement);
         changed_indexes.insert(index);
     }
 
     // A changed identity can also change the text or target of existing links.
-    if obsidian_identity_changed || previous.compiled_notes.len() != source_notes.len() {
+    if wiki_link_identity_changed || previous.compiled_notes.len() != source_notes.len() {
         return compile_notes(
             previous.library_root.clone(),
             previous.repository_root.clone(),
@@ -326,6 +355,7 @@ fn compile_overrides(
         previous.asset_files.clone(),
         record_count,
         record_warnings,
+        previous.diagnostics.route_warnings.clone(),
         Arc::clone(&previous.note_links),
         Some(Reuse {
             previous,
@@ -382,6 +412,41 @@ impl<'a> Reuse<'a> {
     }
 }
 
+fn assign_routes(notes: &mut [Arc<SourceNote>]) -> Result<Vec<String>> {
+    let mut first = HashMap::with_capacity(notes.len());
+    let mut collisions = HashSet::new();
+    let mut warnings = Vec::new();
+    for (i, note) in notes.iter().enumerate() {
+        // An incremental insertion may already have disambiguated siblings.
+        let base = note.route.split('~').next().unwrap();
+        let other = *first.entry(base).or_insert(i);
+        if other != i {
+            collisions.extend([other, i]);
+            warnings.push(format!(
+                "{} and {} share the route {base}. Castle assigned distinct links.",
+                notes[other].source_file, note.source_file
+            ));
+        } else if base.ends_with('/') {
+            // Punctuation-only names would otherwise lose their last segment.
+            collisions.insert(i);
+        }
+    }
+    let mut assigned = HashSet::new();
+    for i in collisions {
+        let note = &mut notes[i];
+        let base = note.route.split('~').next().unwrap();
+        let route = distinct_route(base, &note.source_file);
+        anyhow::ensure!(
+            assigned.insert(route.clone()),
+            "Duplicate note route {route}"
+        );
+        if route != note.route {
+            Arc::make_mut(note).route = route;
+        }
+    }
+    Ok(warnings)
+}
+
 fn compile_notes(
     library_root: PathBuf,
     repository_root: PathBuf,
@@ -390,6 +455,7 @@ fn compile_notes(
     previous: Option<&CastleCompilation>,
 ) -> Result<CastleCompilation> {
     let compile_started = Instant::now();
+    check_note_ids(&source_notes)?;
     let section_order = sections
         .iter()
         .enumerate()
@@ -408,6 +474,7 @@ fn compile_notes(
         order.then_with(|| Path::new(&left.relative_path).cmp(Path::new(&right.relative_path)))
     });
     let records_started = Instant::now();
+    let route_warnings = assign_routes(&mut source_notes)?;
     let (record_count, record_warnings) = validate_records(&source_notes, &library_root)?;
     let asset_files = match previous {
         Some(old) => old.asset_files.clone(),
@@ -415,12 +482,12 @@ fn compile_notes(
     };
     let reuse = previous.map(|old| Reuse::new(old, source_notes.len()));
     log_compile_phase("records_and_assets", records_started);
-    let obsidian_started = Instant::now();
+    let wiki_links_started = Instant::now();
     let note_links = Arc::new(OnceLock::new());
     let links = || {
         note_links.get_or_init(|| {
             let started = Instant::now();
-            let index = NoteLinkIndex(create_obsidian_index(
+            let index = NoteLinkIndex(create_wiki_links_index(
                 &source_notes,
                 &asset_files,
                 &library_root,
@@ -447,8 +514,8 @@ fn compile_notes(
             let mut note = transform_note(source, links);
             if let Some(old) = prior
                 && note.content == old.content
-                && note.obsidian_diagnostics == old.obsidian_diagnostics
-                && note.obsidian_replacement_count == old.obsidian_replacement_count
+                && note.wiki_link_diagnostics == old.wiki_link_diagnostics
+                && note.wiki_link_replacement_count == old.wiki_link_replacement_count
             {
                 return Arc::clone(old);
             }
@@ -456,7 +523,7 @@ fn compile_notes(
             Arc::new(note)
         })
         .collect::<Vec<_>>();
-    log_compile_phase("transform_and_derive", obsidian_started);
+    log_compile_phase("transform_and_derive", wiki_links_started);
     let connections_started = Instant::now();
     // Titles and aliases can change the rendered links, but leave ordinary
     // Markdown targets, IDs and the order used for suggestions intact.
@@ -491,6 +558,7 @@ fn compile_notes(
         asset_files,
         record_count,
         record_warnings,
+        route_warnings,
         note_links,
         reuse,
     )?;
@@ -508,17 +576,18 @@ fn finalize_compilation(
     asset_files: Vec<PathBuf>,
     record_count: usize,
     record_warnings: Vec<String>,
+    route_warnings: Vec<String>,
     note_links: Arc<OnceLock<NoteLinkIndex>>,
     reuse: Option<Reuse<'_>>,
 ) -> Result<CastleCompilation> {
     let domains_started = Instant::now();
-    let obsidian_diagnostics = notes
+    let wiki_link_diagnostics = notes
         .iter()
-        .flat_map(|note| note.obsidian_diagnostics.iter().cloned())
+        .flat_map(|note| note.wiki_link_diagnostics.iter().cloned())
         .collect();
-    let obsidian_replacement_count = notes
+    let wiki_link_replacement_count = notes
         .iter()
-        .map(|note| note.obsidian_replacement_count)
+        .map(|note| note.wiki_link_replacement_count)
         .sum();
     let people = notes
         .iter()
@@ -650,7 +719,7 @@ fn finalize_compilation(
             .as_u64()
             .unwrap_or_default() as usize,
         calendar_event_count: knowledge_base.calendar_events.len(),
-        obsidian_replacement_count,
+        wiki_link_replacement_count,
     };
     let compilation = CastleCompilation {
         knowledge_base,
@@ -662,8 +731,9 @@ fn finalize_compilation(
         asset_files,
         source_files_by_note_id,
         diagnostics: CompilationDiagnostics {
-            obsidian: obsidian_diagnostics,
+            wiki_links: wiki_link_diagnostics,
             record_warnings,
+            route_warnings,
         },
         stats,
         configuration,
@@ -780,7 +850,7 @@ fn log_compile_phase(phase: &str, started: Instant) {
     }
 }
 
-fn obsidian_identity(note: &SourceNote) -> (&str, &str, &str, &str, &str, &[String]) {
+fn wiki_link_identity(note: &SourceNote) -> (&str, &str, &str, &str, &str, &[String]) {
     (
         &note.id,
         &note.section,
@@ -797,17 +867,21 @@ fn transform_note<'a>(
 ) -> SourceNote {
     let mut note = source.clone();
     if source.content.contains("[[") {
-        let result = transform_obsidian(
+        let result = transform_wiki_links(
             &source.content,
             &source.source_file,
             &links().0,
             source.content_line_offset,
         );
         note.content = result.content;
-        note.obsidian_diagnostics = result.diagnostics;
-        note.obsidian_replacement_count = result.replacement_count;
+        note.wiki_link_diagnostics = result.diagnostics;
+        note.wiki_link_replacement_count = result.replacement_count;
     }
-    note.content = remove_duplicate_title(note.content.trim(), &note.title);
+    // Diagnostics above refer to the unmodified source. Indexed passages
+    // start later if the reader drops a title or leading blank lines.
+    let (body, skipped_lines) = remove_duplicate_title(&note.content, &note.title);
+    note.content = body;
+    note.content_line_offset += skipped_lines;
     note
 }
 
@@ -853,7 +927,9 @@ fn read_note(
     library_root: &Path,
     source_overrides: &BTreeMap<PathBuf, String>,
 ) -> Result<SourceNote> {
-    let source = if !source_overrides.is_empty()
+    let source = if let Some(markdown) = source_overrides.get(source_path) {
+        Cow::Borrowed(markdown.as_str())
+    } else if !source_overrides.is_empty()
         && let Some(markdown) = source_overrides.get(&source_path.canonicalize()?)
     {
         Cow::Borrowed(markdown.as_str())
@@ -876,33 +952,15 @@ fn read_note(
         }
     }
     let metadata = fs::metadata(source_path)?;
-    let content_line_offset = source
-        .find(&parsed.content)
-        .filter(|offset| *offset > 0)
-        .map(|offset| source[..offset].matches('\n').count())
-        .unwrap_or(0);
+    // The body is a suffix. Its text may also occur inside the YAML.
+    let content_line_offset = source[..source.len() - parsed.content.len()]
+        .matches('\n')
+        .count();
     let relative_path = slash_path(source_path.strip_prefix(section_root)?);
     let source_file = slash_path(source_path.strip_prefix(library_root)?);
-    let relative_without_extension = relative_path
-        .strip_suffix(".mdx")
-        .or_else(|| relative_path.strip_suffix(".md"))
-        .unwrap_or(&relative_path);
     let (title, _) = note_title(&parsed.frontmatter, &parsed.content, &source_file);
-    let id = first_string(parsed.frontmatter.get("id"));
-    let id = if id.is_empty() {
-        format!("{}/{}", section.id, relative_without_extension)
-    } else {
-        id
-    };
-    let route = format!(
-        "/note/{}/{}",
-        section.id,
-        relative_without_extension
-            .split('/')
-            .map(github_slug)
-            .collect::<Vec<_>>()
-            .join("/")
-    );
+    let id = source_note_id(&source_file, &parsed.frontmatter);
+    let route = source_route(&source_file);
     let tags = normalize_list(parsed.frontmatter.get("tags"));
     let aliases = normalize_aliases(
         parsed
@@ -950,8 +1008,8 @@ fn read_note(
         content_line_offset,
         frontmatter: parsed.frontmatter,
         search_text: String::new(),
-        obsidian_diagnostics: Vec::new(),
-        obsidian_replacement_count: 0,
+        wiki_link_diagnostics: Vec::new(),
+        wiki_link_replacement_count: 0,
     })
 }
 
@@ -1029,18 +1087,26 @@ pub(crate) fn repeats_title(heading: &str, title: &str) -> bool {
         || normalize_lookup(&clean_inline_markdown(heading)) == normalize_lookup(title)
 }
 
-fn remove_duplicate_title(content: &str, title: &str) -> String {
-    let mut lines = content
-        .split('\n')
-        .map(|line| line.trim_end_matches('\r').to_owned())
-        .collect::<Vec<_>>();
-    if let Some(index) = lines.iter().position(|line| !line.trim().is_empty())
-        && let Some(heading) = lines[index].strip_prefix("# ")
-        && repeats_title(heading, title)
-    {
-        lines.remove(index);
+fn remove_duplicate_title(content: &str, title: &str) -> (String, usize) {
+    let mut body = content.trim_end();
+    let mut skipped = 0;
+    let mut removed_title = false;
+    while !body.is_empty() {
+        let (line, rest) = body.split_once('\n').unwrap_or((body, ""));
+        if !line.trim().is_empty() {
+            if removed_title
+                || !line
+                    .strip_prefix("# ")
+                    .is_some_and(|h| repeats_title(h, title))
+            {
+                break;
+            }
+            removed_title = true;
+        }
+        body = rest;
+        skipped += 1;
     }
-    lines.join("\n").trim_start().to_owned()
+    (body.replace("\r\n", "\n"), skipped)
 }
 
 fn extract_headings(content: &str) -> Vec<Heading> {
@@ -1185,6 +1251,44 @@ fn normalize_path(value: &str) -> String {
     parts.join("/")
 }
 
+impl CastleCompilation {
+    /// An override is compiled before atomic replacement. Publish the new
+    /// file's timestamp in every view, respecting explicit dates in the note.
+    pub(crate) fn record_saved_metadata(
+        &mut self,
+        id: &str,
+        metadata: &fs::Metadata,
+    ) -> Result<()> {
+        let i = self
+            .source_notes
+            .iter()
+            .position(|note| note.id == id)
+            .context("Missing edited note")?;
+        let modified = note_modified_at(&self.source_notes[i].frontmatter, metadata)?;
+        if self.source_notes[i].modified_at != modified {
+            Arc::make_mut(&mut self.source_notes[i])
+                .modified_at
+                .clone_from(&modified);
+            Arc::make_mut(&mut self.compiled_notes[i])
+                .modified_at
+                .clone_from(&modified);
+            self.knowledge_base.notes[i]
+                .modified_at
+                .clone_from(&modified);
+            if self.source_notes[i].section == "tasks"
+                && let Some(task) = self
+                    .knowledge_base
+                    .tasks
+                    .iter_mut()
+                    .find(|task| task.note_id == id)
+            {
+                task.modified_at = modified;
+            }
+        }
+        Ok(())
+    }
+}
+
 fn note_modified_at(frontmatter: &Value, metadata: &fs::Metadata) -> Result<String> {
     for key in ["updated", "modified"] {
         let value = first_string(frontmatter.get(key));
@@ -1266,10 +1370,13 @@ fn update_note_connections(
     let occurrences_for = |index: usize, note: &SourceNote| {
         let source_dir = note_directory(note);
         let mut occurrences = Vec::new();
+        let mut position = crate::note_links::LinkPosition::default();
+        let mut paragraph = backlinks::Paragraph::default();
         // Only reused compiled notes have occurrences here. Their rendered
         // text is identical, but a formerly missing link may now resolve.
         let mut cached = note.outgoing_link_occurrences.iter().peekable();
-        let math = std::cell::LazyCell::new(|| crate::markdown_math::math_ranges(&note.content));
+        let literals =
+            std::cell::LazyCell::new(|| crate::markdown_math::literal_ranges(&note.content, false));
         for captures in MARKDOWN_LINK_PATTERN.captures_iter(&note.content) {
             let Some(link_match) = captures.get(0) else {
                 continue;
@@ -1307,19 +1414,16 @@ fn update_note_connections(
                     });
                     continue;
                 }
-                // Looking for math can parse the entire document. Only
-                // newly resolved internal links need this check.
-                if math
-                    .get(math.partition_point(|span| span.end <= at))
-                    .is_some_and(|span| span.contains(&at))
-                {
+                if crate::markdown_math::contains_offset(&literals, at) {
                     continue;
                 }
+                let (line, column) =
+                    position.advance(&note.content, at, |text| text.encode_utf16().count());
                 occurrences.push(OutgoingLinkOccurrence {
                     target,
                     offset: at,
-                    anchor_id: link_occurrence_anchor(&note.content, link_match.start()),
-                    context: link_sentence_context(&note.content, link_match),
+                    anchor_id: format!("link-occurrence-{line}-{column}"),
+                    context: paragraph.sentence(&note.content, link_match),
                 });
             }
         }
@@ -1450,80 +1554,6 @@ fn update_note_connections(
     }
 }
 
-fn link_occurrence_anchor(content: &str, byte_offset: usize) -> String {
-    let before = &content[..byte_offset];
-    let line = before.bytes().filter(|byte| *byte == b'\n').count() + 1;
-    let line_start = before.rfind('\n').map_or(0, |offset| offset + 1);
-    let column = content[line_start..byte_offset].encode_utf16().count() + 1;
-    format!("link-occurrence-{line}-{column}")
-}
-
-fn link_sentence_context(content: &str, link_match: regex::Match<'_>) -> String {
-    const START_MARKER: &str = "CASTLEBACKLINKSTART";
-    const END_MARKER: &str = "CASTLEBACKLINKEND";
-
-    let paragraph_start = content[..link_match.start()]
-        .rfind("\n\n")
-        .map_or(0, |offset| offset + 2);
-    let paragraph_end = content[link_match.end()..]
-        .find("\n\n")
-        .map_or(content.len(), |offset| link_match.end() + offset);
-    let paragraph = &content[paragraph_start..paragraph_end];
-    let link_start = link_match.start() - paragraph_start;
-    let link_end = link_match.end() - paragraph_start;
-    let link_label = link_match
-        .as_str()
-        .strip_prefix('[')
-        .and_then(|value| value.split_once("](").map(|(label, _)| label))
-        .unwrap_or("link");
-    let marked = format!(
-        "{}{}{}{}{}",
-        &paragraph[..link_start],
-        START_MARKER,
-        link_label,
-        END_MARKER,
-        &paragraph[link_end..]
-    );
-    let cleaned = clean_inline_markdown(&marked)
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    let Some(marker_start) = cleaned.find(START_MARKER) else {
-        return clean_inline_markdown(link_label);
-    };
-    let marker_content_start = marker_start + START_MARKER.len();
-    let Some(relative_marker_end) = cleaned[marker_content_start..].find(END_MARKER) else {
-        return clean_inline_markdown(link_label);
-    };
-    let marker_end = marker_content_start + relative_marker_end;
-    let sentence_start = previous_sentence_boundary(&cleaned, marker_start);
-    let sentence_end = next_sentence_boundary(&cleaned, marker_end + END_MARKER.len());
-    cleaned[sentence_start..sentence_end]
-        .replace(START_MARKER, "")
-        .replace(END_MARKER, "")
-        .trim()
-        .to_owned()
-}
-
-fn previous_sentence_boundary(value: &str, before: usize) -> usize {
-    let prefix = &value[..before];
-    for (offset, character) in prefix.char_indices().rev() {
-        if matches!(character, '.' | '!' | '?' | '。' | '！' | '？') {
-            return offset + character.len_utf8();
-        }
-    }
-    0
-}
-
-fn next_sentence_boundary(value: &str, after: usize) -> usize {
-    for (relative_offset, character) in value[after..].char_indices() {
-        if matches!(character, '.' | '!' | '?' | '。' | '！' | '？') {
-            return after + relative_offset + character.len_utf8();
-        }
-    }
-    value.len()
-}
-
 fn note_directory(note: &SourceNote) -> &str {
     note.source_file
         .rsplit_once('/')
@@ -1644,6 +1674,120 @@ fn slash_path(path: &Path) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn duplicate_ids_fail_before_import_and_before_building_lookup_maps() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = root.path().join("source");
+        let notes = source.join("notes");
+        fs::create_dir_all(&notes)?;
+        let project = root.path().join("test.castle");
+        let options = CompileOptions::new(&source, root.path());
+        fs::write(notes.join("b.md"), "---\nid: notes/a\n---\n# B\n")?;
+        for first in ["# A\n", "---\nid: notes/a\n---\n# A\n"] {
+            fs::write(notes.join("a.md"), first)?;
+            for error in [
+                import_project(&source, &project).unwrap_err(),
+                compile_library(&options).unwrap_err(),
+            ] {
+                let message = error.to_string();
+                assert!(
+                    message.contains("notes/a.md") && message.contains("notes/b.md"),
+                    "{message}"
+                );
+            }
+            assert!(!project.exists());
+            assert_eq!(fs::read_to_string(notes.join("a.md"))?, first);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn colliding_slugs_have_distinct_routes_and_backlinks_after_insert_and_reopen() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let notes = root.path().join("notes");
+        fs::create_dir(&notes)?;
+        fs::write(notes.join("my note.md"), "# Spaced")?;
+        fs::write(
+            notes.join("links.md"),
+            "# Links\n\n[[Spaced]] [[Hyphenated]]",
+        )?;
+        let mut options = CompileOptions::new(root.path(), root.path());
+        let old = compile_library(&options)?;
+        assert_eq!(old.source_notes[1].route, "/note/notes/my-note");
+        let path = notes.join("my-note.md");
+        fs::write(&path, "# Hyphenated")?;
+        let path = path.canonicalize()?;
+        let inserted = compile_added_source(&old, &path)?;
+        assert_eq!(inserted.diagnostics.route_warnings.len(), 1);
+        let links = &inserted.note_resources[0].content;
+        assert_eq!(links.outgoing_note_ids, ["notes/my note", "notes/my-note"]);
+        let targets = &inserted.compiled_notes[1..];
+        assert_ne!(targets[0].route, targets[1].route);
+        for note in targets {
+            assert!(links.content.contains(&format!("]({})", note.route)));
+            assert_eq!(note.backlink_note_ids, ["notes/links"]);
+        }
+        assert_eq!(
+            visible_compilation(&inserted),
+            visible_compilation(&compile_library(&options)?)
+        );
+        let body = "# Hyphenated\n\nRevised".to_owned();
+        let edited = compile_source_override(&inserted, &path, body.clone())?;
+        options.source_overrides.insert(path, body);
+        assert_eq!(
+            visible_compilation(&edited),
+            visible_compilation(&compile_library(&options)?)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn code_examples_and_math_are_opaque_to_wiki_links_and_backlinks() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let notes = root.path().join("notes");
+        fs::create_dir(&notes)?;
+        let examples = "~~~md\n[[B]] [B](b.md) [[Missing]]\n~~~\n\n````md\n```\n[[B]] [B](b.md)\n````\n\n`[B](b.md)` and $[[B]]$\n\n    [B](b.md)";
+        fs::write(notes.join("a.md"), format!("# A\n\n{examples}\n\n[[C]]"))?;
+        fs::write(notes.join("b.md"), "# B")?;
+        fs::write(notes.join("c.md"), "# C")?;
+        let compiled = compile_library(&CompileOptions::new(root.path(), root.path()))?;
+        assert!(compiled.diagnostics.wiki_links.is_empty());
+        assert_eq!(compiled.stats.wiki_link_replacement_count, 1);
+        assert_eq!(
+            compiled.compiled_notes[0].content,
+            format!("{examples}\n\n[C](/note/notes/c)")
+        );
+        assert_eq!(compiled.compiled_notes[0].outgoing_note_ids, ["notes/c"]);
+        assert!(compiled.compiled_notes[1].backlink_note_ids.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn dense_backlinks_keep_sentence_context_and_utf16_columns() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let notes = root.path().join("notes");
+        fs::create_dir(&notes)?;
+        let mut body = "# A\n\n".to_owned();
+        for i in 1..=200 {
+            body.push_str(&format!("- 😀 [[B|Dr. B]] item {i}. More [B](b.md)!\n"));
+        }
+        body.push_str("\n- [[B]] one\n- [[B]] two\n  continued\n- [[B]] three");
+        fs::write(notes.join("a.md"), body)?;
+        fs::write(notes.join("b.md"), "# B")?;
+        let compiled = compile_library(&CompileOptions::new(root.path(), root.path()))?;
+        let links = &compiled.compiled_notes[1].backlinks[0].occurrences;
+        assert_eq!(links.len(), 403);
+        for (i, pair) in links[..400].as_chunks::<2>().0.iter().enumerate() {
+            assert_eq!(pair[0].anchor_id, format!("link-occurrence-{}-6", i + 1));
+            assert_eq!(pair[0].context, format!("- 😀 Dr. B item {}.", i + 1));
+            assert_eq!(pair[1].context, "More B!");
+        }
+        assert_eq!(links[400].context, "- B one");
+        assert_eq!(links[401].context, "- B two continued");
+        assert_eq!(links[402].context, "- B three");
+        Ok(())
+    }
 
     #[test]
     fn preserves_url_punctuation_in_excerpts() {

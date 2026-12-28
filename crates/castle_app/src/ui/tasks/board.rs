@@ -2,12 +2,11 @@ use crate::ui::motion::FADE;
 use castle_runtime::{Task, TaskStatus};
 use chrono::NaiveDate;
 use gpui::{
-    Context, Div, FontWeight, Role, ScrollHandle, SharedString, Stateful, div, prelude::*, px, rgb,
-    rgba,
+    Context, Div, FontWeight, Role, SharedString, Stateful, div, prelude::*, px, rgb, rgba,
 };
 
 use super::{
-    CastleApp, TASK_STATUSES,
+    CastleApp, TASK_STATUSES, TaskViewport,
     ordering::TaskFace,
     presentation::task_date,
     readable_status,
@@ -31,6 +30,7 @@ impl CastleApp {
         tasks: &[&Task],
         today: NaiveDate,
         reveal: bool,
+        narrowing: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let has_selected = self
@@ -52,24 +52,48 @@ impl CastleApp {
             .gap(px(GAP))
             .bg(rgb(GROUND))
             .track_scroll(&self.tasks.board_horizontal_scroll)
+            // A vertical wheel gesture belongs to the column under the
+            // pointer. GPUI otherwise maps it to horizontal travel as well.
+            .restrict_scroll_to_axis()
             .overflow_x_scroll();
         let board = self.task_order_keys(board, cx);
         let mut columns = self.task_board_columns(tasks).peekable();
         if columns.peek().is_none() {
             return board.child(self.empty_tasks(cx).w_full());
         }
+        let library = self
+            .library_state
+            .snapshot()
+            .expect("task board has a library");
         board.children(
             columns
                 .enumerate()
                 .map(|(index, (status, scroll, column))| {
-                    if reveal
-                        && let Some(row) =
-                            column.iter().position(|task| self.task_selected(&task.id))
-                    {
+                    let selected = column.iter().position(|task| self.task_selected(&task.id));
+                    if (reveal || narrowing) && selected.is_some() {
                         self.tasks.board_horizontal_scroll.scroll_to_item(index);
-                        scroll.scroll_to_item(row);
                     }
-                    self.task_column(status, scroll, &column, today, cx)
+                    scroll.prepare(column.len(), 96., selected, &self.task_list_focus, reveal);
+                    let cards = column
+                        .iter()
+                        .map(|task| {
+                            if self
+                                .tasks
+                                .card_drag
+                                .as_ref()
+                                .is_some_and(|drag| drag.task.id == task.id)
+                            {
+                                None
+                            } else {
+                                Some(
+                                    library
+                                        .task_index_by_id(&task.id)
+                                        .expect("task belongs to this snapshot"),
+                                )
+                            }
+                        })
+                        .collect();
+                    self.task_column(status, &scroll.state, cards, today, cx)
                 }),
         )
     }
@@ -78,7 +102,7 @@ impl CastleApp {
     pub(super) fn task_board_columns<'a>(
         &'a self,
         tasks: &'a [&'a Task],
-    ) -> impl Iterator<Item = (TaskStatus, &'a ScrollHandle, Vec<&'a Task>)> {
+    ) -> impl Iterator<Item = (TaskStatus, &'a TaskViewport, Vec<&'a Task>)> {
         // Keep every status available as a drop target while moving a card.
         let show_empty = self.library_state.preferences().show_empty_task_columns
             || self.tasks.card_drag.is_some();
@@ -102,11 +126,31 @@ impl CastleApp {
     fn task_column(
         &self,
         status: TaskStatus,
-        scroll: &ScrollHandle,
-        tasks: &[&Task],
+        scroll: &gpui::ListState,
+        cards: Vec<Option<usize>>,
         today: NaiveDate,
         cx: &mut Context<Self>,
     ) -> Div {
+        let library = self
+            .library_state
+            .snapshot()
+            .expect("task board has a library")
+            .clone();
+        let count = cards.len();
+        let items = gpui::list(
+            scroll.clone(),
+            cx.processor(move |this, index: usize, _, cx| {
+                let card = if let Some(task) = cards[index] {
+                    this.task_card(&library.tasks[task], index, today, cx)
+                        .into_any_element()
+                } else if let Some(drag) = &this.tasks.card_drag {
+                    this.card_destination(drag, today, cx).into_any_element()
+                } else {
+                    return div().into_any_element();
+                };
+                div().pb(px(GAP)).child(card).into_any_element()
+            }),
+        );
         let list = div()
             .debug_selector(|| format!("task-column-{}", status.as_str()))
             .id(SharedString::from(format!(
@@ -115,17 +159,7 @@ impl CastleApp {
             )))
             .min_h_0()
             .flex_1()
-            .track_scroll(scroll)
-            .overflow_y_scroll()
-            .pb_3()
-            .children(tasks.iter().enumerate().map(|(index, task)| {
-                if let Some(drag) = &self.tasks.card_drag
-                    && drag.task.id == task.id
-                {
-                    return self.card_destination(drag, today, cx).into_any_element();
-                }
-                self.task_card(task, index, today, cx).into_any_element()
-            }));
+            .child(items.size_full().pb_3());
         div()
             .min_w(px(216.))
             .flex_1()
@@ -161,10 +195,10 @@ impl CastleApp {
                         div()
                             .figures()
                             .text_color(rgb(MUTED))
-                            .child(tasks.len().to_string()),
+                            .child(count.to_string()),
                     ),
             )
-            .child(self.card_drop_target(list, status, scroll, tasks.len(), cx))
+            .child(self.card_drop_target(list, status, scroll, count, cx))
     }
 
     fn task_card(
@@ -218,7 +252,6 @@ impl CastleApp {
         };
         let slot = div()
             .id(SharedString::from(format!("task-slot-{}", task.id)))
-            .mb(px(GAP))
             .when_some(landing, |slot, t| {
                 slot.relative()
                     .top(px(-8. * (1. - t)))

@@ -124,13 +124,14 @@ impl CastleApp {
         let draft = input.read(cx);
         let value = draft.value();
         let branch = commands::branch_query(&value);
+        let command = branch.is_some() || Setting::parse(&value).is_some();
         if branch == Some("") {
             t.repo.refresh = true;
         }
         let (range, word) = term(draft);
         t.preview = None;
         t.suggestions.reset();
-        t.suggestions.picker = if branch.is_some() {
+        t.suggestions.picker = if command {
             None
         } else {
             t.picker(cx).or_else(|| {
@@ -154,7 +155,7 @@ impl CastleApp {
             .filter(|q| q.is_empty() || backend.ready());
         let key = t.key();
         let skills = backend.ready()
-            && branch.is_none()
+            && !command
             && t.picker(cx).is_none()
             && word.starts_with('$')
             && t.skills.is_empty();

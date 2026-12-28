@@ -85,6 +85,26 @@ fn live_libraries_require_a_project_file_even_for_test_fixtures() -> Result<()> 
 }
 
 #[test]
+fn import_detects_sources_changed_during_validation() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("source");
+    fs::create_dir(&root)?;
+    fs::write(root.join("note.md"), "original")?;
+    let destination = dir.path().join("library.castle");
+    let result = Project::import_with_validation(&root, &destination, |source| {
+        fs::write(source.join("note.md"), "edited during import")?;
+        Ok(())
+    });
+    assert!(result.is_err());
+    assert!(!destination.exists());
+    assert_eq!(
+        fs::read_to_string(root.join("note.md"))?,
+        "edited during import"
+    );
+    Ok(())
+}
+
+#[test]
 fn round_trip_preserves_documents_empty_folders_and_shared_payloads() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("source");
@@ -390,12 +410,17 @@ fn scanned_source_edits_commit_once_and_keep_other_changes_detectable() -> Resul
     assert_eq!(library.project.header()?.1, before + 1);
     library.upload_requested = false;
 
-    let unchanged = library.scan_live_files(|_, _| {})?;
+    let unchanged = library
+        .unchanged_live_files(|_, _| true)
+        .expect("clean worktree");
     library.commit_live_file(unchanged, None)?;
     assert!(!library.upload_requested);
     assert_eq!(library.project.header()?.1, before + 1);
 
-    let scan = library.scan_live_files(|_, _| {})?;
+    assert!(library.unchanged_live_files(|_, _| false).is_none());
+    let scan = library
+        .unchanged_live_files(|_, _| true)
+        .expect("clean worktree");
     fs::write(&note, "Second")?;
     fs::write(&other, "Arrived while saving")?;
     library.commit_live_file(scan, Some(&note))?;
@@ -403,6 +428,7 @@ fn scanned_source_edits_commit_once_and_keep_other_changes_detectable() -> Resul
     assert_eq!(library.project.header()?.1, before + 2);
 
     // A preceding change in the working tree must join the next commit.
+    assert!(library.unchanged_live_files(|_, _| true).is_none());
     let scan = library.scan_live_files(|_, _| {})?;
     fs::write(&note, "Third")?;
     library.commit_live_file(scan, Some(&note))?;

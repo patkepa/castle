@@ -11,7 +11,7 @@ fn review_repo(root: &Path) {
 }
 
 #[gpui::test]
-fn slash_offers_only_review_and_commit_and_tab_never_sends(cx: &mut gpui::TestAppContext) {
+fn slash_offers_git_and_settings_commands_and_tab_never_sends(cx: &mut gpui::TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let mut cx = native_text(cx);
     let (app, cx, session) = open_example(&mut cx, temp.path(), review_repo);
@@ -19,7 +19,8 @@ fn slash_offers_only_review_and_commit_and_tab_never_sends(cx: &mut gpui::TestAp
     cx.run_until_parked();
     assert!(cx.debug_bounds("code-suggestion-0").is_some());
     assert!(cx.debug_bounds("code-suggestion-1").is_some());
-    assert!(cx.debug_bounds("code-suggestion-2").is_none());
+    assert!(cx.debug_bounds("code-suggestion-2").is_some());
+    assert!(cx.debug_bounds("code-suggestion-3").is_some());
     cx.simulate_keystrokes("down tab");
     cx.run_until_parked();
     assert_eq!(draft(&app, cx), "/commit");
@@ -135,6 +136,258 @@ fn draft(app: &Entity<CastleApp>, cx: &mut VisualTestContext) -> String {
     })
 }
 
+fn reasoning_model(id: &str) -> Model {
+    Model {
+        id: id.into(),
+        efforts: vec!["low".into(), "xhigh".into(), "high".into()],
+        default_effort: "low".into(),
+        ..Default::default()
+    }
+}
+
+#[gpui::test]
+fn tab_completes_model_and_effort_and_return_applies_them_to_the_thread(
+    cx: &mut gpui::TestAppContext,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let (app, cx, session) = open_example(&mut cx, temp.path(), |_| {});
+    app.update(cx, |app, cx| {
+        // The exact ID comes after a longer match in the CLI catalog.
+        app.coding.event(
+            Event::Models(vec![
+                reasoning_model("test"),
+                reasoning_model("pro-large"),
+                reasoning_model("pro"),
+            ]),
+            cx,
+        );
+        let t = app.coding.current_mut();
+        let file = t.folder.as_ref().unwrap().path().join("notes/plan.md");
+        t.options.attachments.push(Attachment::Path(file));
+    });
+    cx.simulate_input("/mod");
+    cx.simulate_keystrokes("tab");
+    assert_eq!(draft(&app, cx), "/model ");
+    cx.simulate_input("pro");
+    cx.simulate_keystrokes("tab");
+    assert_eq!(draft(&app, cx), "/model pro");
+    app.update(cx, |app, _| {
+        assert_eq!(app.coding.current().options.model.as_deref(), Some("test"));
+        assert!(app.coding.commands.is_empty());
+    });
+    cx.simulate_keystrokes("enter");
+    assert!(draft(&app, cx).is_empty());
+    cx.simulate_input("/eff");
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    assert_eq!(draft(&app, cx), "/effort ");
+    assert!(cx.debug_bounds("code-suggestion-2").is_some());
+    cx.simulate_input("h");
+    cx.simulate_keystrokes("tab");
+    assert_eq!(draft(&app, cx), "/effort high");
+    app.update(cx, |app, _| {
+        let t = app.coding.current();
+        assert_eq!(t.options.model.as_deref(), Some("pro"));
+        assert_eq!(t.options.effort.as_deref(), Some("low"));
+        assert!(t.turns.is_empty() && app.coding.commands.is_empty());
+    });
+    cx.simulate_keystrokes("enter");
+    assert_eq!(attached(&app, cx), ["plan.md"]);
+    assert!(draft(&app, cx).is_empty());
+    // Reselecting the same model with Send keeps a valid effort.
+    cx.simulate_input("/model pro");
+    click(cx, "code-send");
+    cx.simulate_input("Read this");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    app.update(cx, |app, _| {
+        assert_eq!(app.coding.commands.len(), 1);
+        let Some(Action::Send {
+            prompt, options, ..
+        }) = app.coding.commands.pop()
+        else {
+            panic!("expected exactly one message")
+        };
+        assert_eq!(prompt, "Read this");
+        assert_eq!(options.model.as_deref(), Some("pro"));
+        assert_eq!(options.effort.as_deref(), Some("high"));
+        assert_eq!(options.attachments.len(), 1);
+        let defaults = app.coding.codex.preferences.defaults.options();
+        assert!(defaults.model.is_none() && defaults.effort.is_none());
+    });
+    session.shutdown();
+}
+
+#[gpui::test]
+fn settings_use_the_thread_agent_and_its_reported_model(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let (app, cx, session) = open_example(&mut cx, temp.path(), |_| {});
+    app.update(cx, |app, cx| {
+        app.coding.event(
+            Event::Models(vec![reasoning_model("test"), reasoning_model("shared")]),
+            cx,
+        );
+        app.coding.receive(
+            Agent::Claude,
+            Event::Ready {
+                owner: "other".into(),
+                plan: "Claude Pro".into(),
+            },
+            cx,
+        );
+        app.coding.receive(
+            Agent::Claude,
+            Event::Models(vec![reasoning_model("claude-a"), reasoning_model("shared")]),
+            cx,
+        );
+    });
+    cx.simulate_input("/model");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(draft(&app, cx), "/model ");
+    // Both agents list this ID. Tab must preserve the highlighted agent.
+    cx.simulate_input("shared");
+    cx.simulate_keystrokes("down tab");
+    assert_eq!(draft(&app, cx), "/model claude/shared");
+    cx.simulate_keystrokes("enter");
+    app.update(cx, |app, cx| {
+        let coding = &mut app.coding;
+        assert_eq!(coding.agent(), Agent::Claude);
+        assert_eq!(coding.current().options.model.as_deref(), Some("shared"));
+        let key = coding.current().key();
+        coding.receive(
+            Agent::Claude,
+            Event::Thread(
+                key,
+                Update::Opened {
+                    id: "original".into(),
+                    model: "shared".into(),
+                    history: Some(vec![]),
+                },
+            ),
+            cx,
+        );
+        coding.receive(
+            Agent::Claude,
+            Event::Thread(key, Update::Model("claude-a".into())),
+            cx,
+        );
+        coding.commands.clear();
+    });
+    cx.simulate_input("/effort ");
+    click(cx, "code-suggestion-1");
+    assert!(draft(&app, cx).is_empty());
+    app.update(cx, |app, _| {
+        let saved = app.coding.claude.preferences.selections["original"].options();
+        assert_eq!(saved.model.as_deref(), Some("claude-a"));
+        assert_eq!(saved.effort.as_deref(), Some("xhigh"));
+    });
+    // The Codex model is no longer an option once the conversation exists.
+    cx.simulate_input("/model test");
+    click(cx, "code-send");
+    assert_eq!(draft(&app, cx), "/model test");
+    assert!(cx.debug_bounds("code-suggestion-0").is_none());
+    app.update(cx, |app, _| {
+        assert_eq!(app.coding.agent(), Agent::Claude);
+        assert!(app.coding.commands.is_empty());
+    });
+    session.shutdown();
+}
+
+#[gpui::test]
+fn invalid_or_stale_settings_never_become_messages(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let (app, cx, session) = open_example(&mut cx, temp.path(), |_| {});
+    app.update(cx, |app, cx| {
+        app.coding
+            .event(Event::Models(vec![reasoning_model("test")]), cx);
+    });
+    cx.simulate_input("/effort x");
+    cx.simulate_keystrokes("tab");
+    assert_eq!(draft(&app, cx), "/effort xhigh");
+    app.update(cx, |app, cx| app.coding.event(test_models(), cx));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(draft(&app, cx), "/effort xhigh");
+    assert!(cx.debug_bounds("code-suggestions").is_some());
+    cx.simulate_keystrokes("escape cmd-a");
+    cx.simulate_input("/model missing");
+    cx.simulate_keystrokes("escape cmd-enter");
+    assert_eq!(draft(&app, cx), "/model missing");
+    app.update(cx, |app, _| {
+        assert!(app.coding.current().options.effort.is_none());
+        assert!(app.coding.commands.is_empty());
+    });
+    session.shutdown();
+}
+
+#[gpui::test]
+fn permissions_command_still_asks_before_granting_full_access(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let (app, cx, session) = open_example(&mut cx, temp.path(), |_| {});
+    cx.simulate_input("/per");
+    cx.simulate_keystrokes("tab down tab");
+    assert_eq!(draft(&app, cx), "/permissions full");
+    assert!(!cx.has_pending_prompt());
+    click(cx, "code-send");
+    assert!(cx.has_pending_prompt());
+    app.update(cx, |app, _| {
+        assert_eq!(app.coding.current().permissions, Permissions::Workspace)
+    });
+    cx.simulate_prompt_answer("Allow full access");
+    cx.run_until_parked();
+    app.update(cx, |app, _| {
+        assert_eq!(app.coding.current().permissions, Permissions::FullAccess)
+    });
+    cx.simulate_input("/permissions default");
+    cx.simulate_keystrokes("enter");
+    app.update(cx, |app, _| {
+        assert_eq!(app.coding.current().permissions, Permissions::Workspace);
+        assert!(app.coding.commands.is_empty());
+    });
+    session.shutdown();
+}
+
+#[gpui::test]
+fn panel_and_compact_commands_wait_for_submit(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let (app, cx, session) = open_example(&mut cx, temp.path(), |_| {});
+    for (prefix, name, panel) in [
+        ("/set", "/settings", Panel::Settings),
+        ("/di", "/diff", Panel::Changes),
+    ] {
+        cx.simulate_input(prefix);
+        cx.simulate_keystrokes("tab");
+        assert_eq!(draft(&app, cx), name);
+        app.update(cx, |app, _| {
+            assert!(app.coding.current().panel == Panel::None)
+        });
+        cx.simulate_keystrokes("enter");
+        assert!(draft(&app, cx).is_empty());
+        app.update(cx, |app, _| assert!(app.coding.current().panel == panel));
+        click(cx, "code-panel-close");
+    }
+    app.update(cx, |app, _| {
+        app.coding.current_mut().id = Some("thread".into());
+    });
+    cx.simulate_input("/comp");
+    cx.simulate_keystrokes("tab");
+    assert_eq!(draft(&app, cx), "/compact");
+    app.update(cx, |app, _| assert!(app.coding.commands.is_empty()));
+    cx.simulate_keystrokes("enter");
+    app.update(cx, |app, _| {
+        assert!(matches!(
+            app.coding.commands.as_slice(),
+            [Action::Compact { .. }]
+        ))
+    });
+    session.shutdown();
+}
+
 #[gpui::test]
 fn review_rechecks_the_chosen_branch_and_never_sends_a_missing_one(cx: &mut gpui::TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
@@ -198,7 +451,7 @@ fn reviewing_with_return_keeps_attachments_out_of_the_request(cx: &mut gpui::Tes
 }
 
 #[gpui::test]
-fn git_commands_cannot_be_queued_or_steered_into_a_running_turn(cx: &mut gpui::TestAppContext) {
+fn slash_commands_cannot_be_queued_or_steered_into_a_running_turn(cx: &mut gpui::TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let mut cx = native_text(cx);
     let (app, cx, session) = open_example(&mut cx, temp.path(), review_repo);
@@ -212,6 +465,14 @@ fn git_commands_cannot_be_queued_or_steered_into_a_running_turn(cx: &mut gpui::T
     cx.simulate_input("/review main");
     click(cx, "code-steer");
     assert_eq!(draft(&app, cx), "/review main");
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("/model test");
+    click(cx, "code-queue");
+    assert_eq!(draft(&app, cx), "/model test");
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("/effort low");
+    cx.simulate_keystrokes("cmd-enter");
+    assert_eq!(draft(&app, cx), "/effort low");
     app.update(cx, |app, _| {
         assert!(app.coding.commands.is_empty());
         assert!(app.coding.current().queue.is_empty());

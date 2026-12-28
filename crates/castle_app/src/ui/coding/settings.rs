@@ -1,5 +1,8 @@
 //! Model choices belong to either the active thread or future threads on this
 //! CLI account. Never copy attachments when saving or applying a preference.
+mod commands;
+pub(super) use commands::{Setting, SettingChoice};
+
 use super::view::{agent_icon, caption, column, row, thread_item};
 use super::*;
 use crate::{
@@ -15,7 +18,7 @@ use gpui_kit::component::{
     menu::{DropdownMenu, PopupMenuItem},
 };
 
-#[derive(Clone, Default, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Default, PartialEq, serde::Deserialize, serde::Serialize)]
 pub(super) struct Selection {
     model: Option<String>,
     effort: Option<String>,
@@ -42,6 +45,41 @@ impl Selection {
         Self {
             model: t.options.model.clone(),
             effort: t.options.effort.clone(),
+        }
+    }
+
+    fn current(t: &Thread) -> Self {
+        let mut choice = Self::from_thread(t);
+        if choice.model.is_none() && !t.model.is_empty() {
+            choice.model = Some(t.model.clone());
+        }
+        choice
+    }
+
+    fn model<'a>(&self, backend: &'a Backend) -> Option<&'a Model> {
+        let id = self.model.as_ref()?;
+        backend.models.iter().find(|m| m.id == *id)
+    }
+
+    fn with_effort(id: &str, effort: &str) -> Self {
+        Self {
+            model: Some(id.into()),
+            effort: Some(effort.into()),
+        }
+    }
+
+    /// Keep a valid effort when reselecting a model. A different model
+    /// starts with its own supported default.
+    fn for_model(&self, model: &Model) -> Self {
+        if self.model.as_ref() == Some(&model.id)
+            && self
+                .effort
+                .as_ref()
+                .is_none_or(|e| model.efforts.contains(e))
+        {
+            self.clone()
+        } else {
+            Self::of(model)
         }
     }
 }
@@ -171,7 +209,6 @@ impl Backend {
     }
 }
 
-/// Choosing another agent's model for a thread also hands it to that agent.
 fn choice_item(
     app: &gpui::WeakEntity<CastleApp>,
     key: Key,
@@ -181,14 +218,28 @@ fn choice_item(
     choice: Selection,
 ) -> PopupMenuItem {
     thread_item(app, key, label, move |app, window, cx| {
+        app.choose_code_model(scope, agent, &choice, window, cx);
+    })
+}
+
+impl CastleApp {
+    /// Choosing another agent's model for a thread also hands it to that agent.
+    fn choose_code_model(
+        &mut self,
+        scope: Scope,
+        agent: Agent,
+        choice: &Selection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if scope == Scope::Defaults {
-            app.coding.backend_mut(agent).preferences.defaults = choice.clone();
+            self.coding.backend_mut(agent).preferences.defaults = choice.clone();
         } else {
-            if app.coding.current().busy() {
+            if self.coding.current().busy() {
                 return;
             }
-            app.choose_agent(agent, window, cx);
-            let coding = &mut app.coding;
+            self.choose_agent(agent, window, cx);
+            let coding = &mut self.coding;
             let t = coding.current_mut();
             if t.agent != agent {
                 return;
@@ -200,9 +251,9 @@ fn choice_item(
             }
             coding.remember_settings(coding.selected);
         }
-        app.coding.dirty = true;
+        self.coding.dirty = true;
         cx.notify();
-    })
+    }
 }
 
 fn choice_label(value: &str) -> String {
@@ -249,19 +300,13 @@ impl CastleApp {
             Scope::Thread => ("code-thread-model", "code-thread-effort"),
             Scope::Defaults => ("code-default-model", "code-default-effort"),
         };
-        let mut current = if defaults {
+        let current = if defaults {
             backend.default_choice()
         } else {
-            Selection::from_thread(t)
+            Selection::current(t)
         };
-        if !defaults && current.model.is_none() && !t.model.is_empty() {
-            current.model = Some(t.model.clone());
-        }
         let selection_id = current.model.clone();
-        let model = backend
-            .models
-            .iter()
-            .find(|m| Some(&m.id) == current.model.as_ref());
+        let model = current.model(backend);
         let invalid_effort = current
             .effort
             .as_ref()
@@ -342,14 +387,7 @@ impl CastleApp {
                     backend.default_choice()
                 };
                 for m in &backend.models {
-                    let listed = |effort: &String| m.efforts.contains(effort);
-                    let choice = if current.model.as_ref() == Some(&m.id)
-                        && current.effort.as_ref().is_none_or(listed)
-                    {
-                        current.clone()
-                    } else {
-                        Selection::of(m)
-                    };
+                    let choice = current.for_model(m);
                     let checked = agent == selected && choice.model == current.model;
                     if m.is_obsolete {
                         obsolete.push((agent, m.id.clone(), choice, checked));
@@ -404,10 +442,7 @@ impl CastleApp {
                     .dropdown_menu_with_anchor(anchor, move |menu, _, _| {
                         let mut menu = menu.min_w(px(175.)).label("Reasoning effort");
                         for effort in &efforts {
-                            let choice = Selection {
-                                model: Some(id.clone()),
-                                effort: Some(effort.clone()),
-                            };
+                            let choice = Selection::with_effort(&id, effort);
                             menu = menu.item(
                                 choice_item(
                                     &app,

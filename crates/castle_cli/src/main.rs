@@ -228,7 +228,7 @@ fn main() -> Result<()> {
             ProjectCommand::Import {
                 source,
                 destination,
-            } => castle_project::Project::import(&source, &destination),
+            } => castle_core::import_project(&source, &destination),
             ProjectCommand::Export {
                 project,
                 destination,
@@ -1244,7 +1244,7 @@ fn run(paths: Paths, snapshot: Option<SnapshotOptions>) -> Result<()> {
     if let Some(options) = &snapshot {
         write_snapshot(&compilation, options)?;
     }
-    for diagnostic in &compilation.diagnostics.obsidian {
+    for diagnostic in &compilation.diagnostics.wiki_links {
         let target = diagnostic["target"].as_str().unwrap_or("");
         eprintln!(
             "- {}:{}:{} [{}] {} Target: \"{}\".",
@@ -1259,9 +1259,12 @@ fn run(paths: Paths, snapshot: Option<SnapshotOptions>) -> Result<()> {
     for warning in &compilation.diagnostics.record_warnings {
         eprintln!("Castle Record warning: {warning}");
     }
+    for warning in &compilation.diagnostics.route_warnings {
+        eprintln!("Castle link warning: {warning}");
+    }
     let stats = compilation.stats;
     println!(
-        "{} {} notes across {} sections, {} records, {} tasks, {} relationship nodes, and {} calendar events; converted {} Obsidian links and embeds.",
+        "{} {} notes across {} sections, {} records, {} tasks, {} relationship nodes, and {} calendar events; converted {} wiki links and embeds.",
         if snapshot.is_some() {
             "Generated"
         } else {
@@ -1273,7 +1276,7 @@ fn run(paths: Paths, snapshot: Option<SnapshotOptions>) -> Result<()> {
         stats.task_count,
         stats.relationship_node_count,
         stats.calendar_event_count,
-        stats.obsidian_replacement_count,
+        stats.wiki_link_replacement_count,
     );
     Ok(())
 }

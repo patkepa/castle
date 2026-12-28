@@ -33,7 +33,7 @@ refreshes credentials. Signing in affects the shared CLI account.
 [ChatGPT plan usage](https://developers.openai.com/codex/auth/) is subject
 to the account’s limits.
 
-Use the permissions menu in the composer or **Agent settings → Permissions**
+Use `/permissions`, the permissions menu in the composer or **Agent settings → Permissions**
 to choose how much access to give Codex or Claude. Change it while the thread
 is idle. The choice applies when you send a message, including a queued
 follow-up. Castle remembers it for that thread, project folder and agent
@@ -82,9 +82,20 @@ forms are declined. Unsupported callbacks return an error.
   a line with Return and send with **⌘Return** while idle. During a
   turn, **Queue** schedules a follow-up and **⌘Return** steers the
   current turn with either setting.
-- Type `/` at the start of the message to see **/review** and **/commit**.
-  Type to filter, use ↑ or ↓ to choose, **Tab** to complete, and **Escape**
-  to close the list. Tab never sends a request.
+- Type `/` at the start of the message to see commands. Type to filter,
+  use ↑ or ↓ to choose, **Tab** to complete, and **Escape** to close the
+  list. Tab never sends a request or applies a setting.
+  - Type `/eff` and press **Tab** to see the current model’s reasoning
+    options. Press **Return** or click a value to apply it. You can also
+    enter a whole command such as `/effort high` if the model supports it.
+  - **/model** lists both agents’ models in a new chat. If an ID appears
+    twice, the other agent’s entry includes its name. After the first
+    message, you can only choose models from the thread’s agent.
+  - **/permissions full** asks for confirmation. **/permissions default**
+    restores the usual restrictions. Like the model and effort, this
+    choice applies to the current thread. Change it while the thread is idle.
+  - **/settings** opens Agent settings, **/diff** shows Changes and
+    **/compact** asks the agent to compact the current conversation.
   - **/review** opens the base branch picker. Filter by name and press
     **Return** or click a branch to start the review in this chat. The list
     includes local and remote-tracking branches already on disk. Codex uses
@@ -96,8 +107,7 @@ forms are declined. Unsupported callbacks return an error.
     stage only the task’s changes. It should ask if the scope is unclear
     and leave unrelated edits alone. The instructions exclude pushing and
     amending. **Draft commit** in Changes still only asks for a message.
-  - Both commands wait for an explicit send or selection while the agent
-    is idle. Attachments and unsent diff comments stay in the composer.
+  - Commands leave attachments and unsent diff comments in the composer.
 - While an agent works, the end of the conversation names the current step and
   counts the time. Finished steps fold into one line, such as “Edited 3 files,
   ran 2 commands”. Select it to see each step and its output. The agent’s

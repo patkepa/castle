@@ -7,8 +7,8 @@ use std::{
 };
 
 use castle_runtime::{
-    AppSnapshot, CatalogNote, DrawingChange, DrawingFile, DrawingPage, LibraryClient, NoteDocument,
-    NoteForm, SaveSourceInput, SessionEpoch, SourceConflict, SourceDocument,
+    AppSnapshot, CatalogNote, DrawingChange, DrawingFile, DrawingPage, EditorState, LibraryClient,
+    NoteDocument, NoteForm, SaveSourceInput, SessionEpoch, SourceConflict, SourceDocument,
 };
 use gpui::{
     AnyElement, App, Context, Entity, EntityId, Subscription, Task, Window, div, prelude::*, rgb,
@@ -185,7 +185,9 @@ impl OpenNote {
             editor.update(cx, |editor, cx| {
                 if editor.connections_below {
                     let end = editor.list.item_count();
-                    editor.list.remeasure_items(end.saturating_sub(1)..end);
+                    editor
+                        .list
+                        .remeasure_items(super::HEADER_ROWS + editor.rows.len()..end);
                     cx.notify();
                 }
             });
@@ -320,8 +322,7 @@ impl CastleApp {
                     let below = !beside && !self.on_phone();
                     if editor.connections_below != below {
                         editor.connections_below = below;
-                        let footer = editor.list.item_count() - 1;
-                        editor.list.remeasure_items(footer..footer + 1);
+                        editor.sync_footer_rows();
                         cx.notify();
                     }
                     if let Some(anchor) = heading {
@@ -558,7 +559,9 @@ impl CastleApp {
             let source = background
                 .spawn(async move {
                     let source = client.read_source(id.clone())?;
-                    anyhow::Ok((source, client.drawings(DrawingPage::Note(id))))
+                    let ink = client.drawings(DrawingPage::Note(id));
+                    let state = EditorState::for_note(&source.markdown, &source.source_file);
+                    anyhow::Ok((source, state, ink))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -569,12 +572,12 @@ impl CastleApp {
                 });
                 if is_waiting {
                     let state = match source {
-                        Ok((source, ink)) => {
+                        Ok((source, state, ink)) => {
                             let ink = ink.unwrap_or_else(|reason| {
                                 this.show_context_feedback(format!("{reason:#}"), cx);
                                 DrawingFile::default()
                             });
-                            this.show_note(&source, &ink, created, cx)
+                            this.show_note(&source, state, &ink, created, cx)
                         }
                         Err(reason) => State::Unreadable(format!("{reason:#}")),
                     };
@@ -593,6 +596,7 @@ impl CastleApp {
     fn show_note(
         &mut self,
         source: &SourceDocument,
+        state: EditorState,
         ink: &DrawingFile,
         created: bool,
         cx: &mut Context<Self>,
@@ -604,7 +608,7 @@ impl CastleApp {
             self.library_state.snapshot().cloned(),
         );
         let editor = cx.new(|cx| {
-            let mut editor = NoteEditor::new(&source.markdown, host, cx);
+            let mut editor = NoteEditor::from_state(state, host, cx);
             editor.show_ink(ink, cx);
             if !self.on_phone() {
                 editor.pen.borrow(self.brick.clone());

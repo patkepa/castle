@@ -3,7 +3,8 @@ mod picker;
 use super::*;
 use super::{
     actions::attachment_label,
-    commands::{self, COMMIT, REVIEW},
+    commands::{self, REVIEW},
+    settings::{Setting, SettingChoice},
     view::{caption, column, row},
 };
 use crate::{
@@ -60,6 +61,7 @@ pub(super) enum Choice {
     Attach(Attachment),
     Folder(PathBuf),
     Command(&'static str, &'static str),
+    Setting(SettingChoice),
     Base(String),
 }
 
@@ -113,20 +115,24 @@ impl Thread {
         let input = self.draft.read(cx);
         let text = input.value();
         // Only offer commands for the entire draft, never for a path in prose.
-        if input.cursor() == text.len()
-            && let Some(query) = commands::branch_query(&text)
-        {
-            return self.bases(query);
-        }
-        if input.cursor() == text.len()
-            && text.starts_with('/')
-            && !text.contains(char::is_whitespace)
-        {
-            return commands::COMMANDS
-                .iter()
-                .filter(|(name, _)| name.starts_with(text.as_ref()))
-                .map(|&(name, help)| Choice::Command(name, help))
-                .collect();
+        if input.cursor() == text.len() && text.starts_with('/') {
+            if !text.contains(char::is_whitespace) {
+                return commands::COMMANDS
+                    .iter()
+                    .filter(|(name, _)| name.starts_with(text.as_ref()))
+                    .map(|&(name, help)| Choice::Command(name, help))
+                    .collect();
+            }
+            if let Some(query) = commands::branch_query(&text) {
+                return self.bases(query);
+            }
+            if let Some((setting, query)) = Setting::parse(&text) {
+                return setting
+                    .choices(&app.coding, query)
+                    .into_iter()
+                    .map(Choice::Setting)
+                    .collect();
+            }
         }
         if let Some(picker) = self.picker(cx) {
             return app.code_picker_choices(self, picker, cx);
@@ -148,11 +154,14 @@ impl Thread {
             .collect()
     }
 
-    fn empty_bases(&self, cx: &App) -> Option<&'static str> {
+    fn empty_command(&self, coding: &Coding, cx: &App) -> Option<&'static str> {
         let input = self.draft.read(cx);
         let text = input.value();
         if !self.suggestions.open || input.cursor() != text.len() {
             return None;
+        }
+        if let Some((setting, _)) = Setting::parse(&text) {
+            return Some(setting.empty_message(coding));
         }
         let query = commands::branch_query(&text)?;
         Some(if self.place()?.git_root.is_none() {
@@ -197,8 +206,8 @@ impl CastleApp {
         true
     }
 
-    /// Tab only completes text. Return on a base starts the review. A commit
-    /// requires submitting the complete command with the normal send key.
+    /// Tab only completes command text. Return or a click accepts a value.
+    /// Commands without arguments still require the normal send key.
     pub(super) fn accept_suggestion(
         &mut self,
         clicked: Option<(usize, &Choice)>,
@@ -236,11 +245,26 @@ impl CastleApp {
             Choice::Attach(attachment) => t.attach_choice(attachment, window, cx),
             Choice::Folder(path) => t.attach_choice(Attachment::Path(path), window, cx),
             Choice::Command(REVIEW, _) => t.choose_base(window, cx),
+            Choice::Command(name, _) if Setting::parse(name).is_some() => {
+                t.set_draft(format!("{name} "), window, cx);
+                t.suggestions.reset();
+            }
             Choice::Command(name, _) => {
-                if submit && clicked.is_none() && t.draft.read(cx).value() == COMMIT {
+                if submit && clicked.is_none() && t.draft.read(cx).value() == name {
                     return false;
                 }
                 t.set_draft(name.into(), window, cx);
+            }
+            Choice::Setting(choice) => {
+                t.set_draft(
+                    format!("{} {}", choice.setting.name(), choice.value),
+                    window,
+                    cx,
+                );
+                if submit {
+                    self.send_code(window, cx);
+                    return true;
+                }
             }
             Choice::Base(branch) => {
                 t.set_draft(format!("{REVIEW} {branch}"), window, cx);
@@ -278,7 +302,7 @@ impl CastleApp {
             }
         } else if t.preview.is_some() {
             self.coding.current_mut().preview = None;
-        } else if !t.suggested(self, cx).is_empty() || t.empty_bases(cx).is_some() {
+        } else if !t.suggested(self, cx).is_empty() || t.empty_command(&self.coding, cx).is_some() {
             self.coding.current_mut().suggestions.close();
         } else {
             return false;
@@ -314,7 +338,9 @@ impl CastleApp {
         }
         let Some(first) = choices.first() else {
             if picker.is_none() {
-                return t.empty_bases(cx).map(caption);
+                return t
+                    .empty_command(&self.coding, cx)
+                    .map(|message| view.child(caption(message).px_2()));
             }
             let status = match category {
                 None => "No matching attachment types.",
@@ -353,9 +379,16 @@ impl CastleApp {
             Choice::Base(_) => {
                 "Base branch   ·   ↑↓ Choose    Tab Complete    Return Review    Esc Close"
             }
+            Choice::Setting(_) => "↑↓ Choose    Tab Complete    Return Apply    Esc Close",
             Choice::Command(..) => "↑↓ Choose    Tab Complete    Return Select    Esc Close",
         };
-        let height = px(28. * choices.len().min(if picker.is_some() { 6 } else { 4 }) as f32);
+        let rows = if picker.is_some() || matches!(first, Choice::Command(..) | Choice::Setting(_))
+        {
+            6
+        } else {
+            4
+        };
+        let height = px(28. * choices.len().min(rows) as f32);
         let key = t.key();
         let list = uniform_list(
             "code-suggestions",
@@ -369,6 +402,10 @@ impl CastleApp {
                                 (title.clone(), Some(detail.as_str()))
                             }
                             Choice::Command(name, help) => (name.to_string(), Some(*help)),
+                            Choice::Setting(choice) => (
+                                choice.value.clone(),
+                                (!choice.detail.is_empty()).then_some(choice.detail.as_str()),
+                            ),
                             Choice::Base(name) => (
                                 name.clone(),
                                 (current.as_ref() == Some(name)).then_some("Current"),
@@ -412,7 +449,7 @@ impl CastleApp {
                                             .min_w_0()
                                             .truncate()
                                             .when(matches!(choices[i], Choice::Command(..)), |d| {
-                                                d.w(px(72.)).flex_none()
+                                                d.w(px(104.)).flex_none()
                                             })
                                             .when(picker.is_some(), |d| d.flex_1())
                                             .child(label),

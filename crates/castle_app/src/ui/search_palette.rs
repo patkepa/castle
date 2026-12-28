@@ -159,6 +159,18 @@ impl CastleApp {
     }
 
     pub(super) fn refresh_palette_search(&mut self, cx: &mut Context<Self>) {
+        self.run_palette_search(true, cx);
+    }
+
+    pub(super) fn rank_palette_results(&mut self, cx: &mut Context<Self>) {
+        if self.search_palette.as_ref().is_some_and(|palette| {
+            !palette.query.is_empty() && (palette.pending || palette.backend.is_some())
+        }) {
+            self.run_palette_search(false, cx);
+        }
+    }
+
+    fn run_palette_search(&mut self, debounce: bool, cx: &mut Context<Self>) {
         let Some(palette) = &mut self.search_palette else {
             return;
         };
@@ -231,7 +243,7 @@ impl CastleApp {
         .detach();
         let background = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
-            if !query.is_empty() {
+            if debounce && !query.is_empty() {
                 background.timer(Duration::from_millis(140)).await;
             }
             let current = this

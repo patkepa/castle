@@ -997,7 +997,7 @@ fn an_edit_keeps_the_address_of_every_link() {
         "Source: [https://e.com/a](https://e.com/a?token=1) x\n",
         "[https://a.com](https://b.com/real) x\n",
         "| [www.a.com](https://b.com) | x |\n|-|-|\n",
-        "See <obsidian://open?vault=q> and [Garden](notes/garden_plan.md) x\n",
+        "See <castle://app/notes?q=q> and [Garden](notes/garden_plan.md) x\n",
         "<tel:+123> <https://e.com> <me@e.com> you@e.com www.e.com x\n",
         "[the docs][d] and [d] and ![pic][d] x\n\n[d]: https://e.com/docs 'T'\n",
         "[d][] x\n\n[d]: https://e.com/docs\n",

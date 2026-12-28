@@ -135,23 +135,46 @@ impl NoteEditor {
         None
     }
 
-    pub(super) fn footer(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mut footer = div().min_h(px(160.));
+    /// On narrow windows the connections share the editor's scroll surface.
+    /// Keep a trailing blank row for clicks below the document.
+    pub(super) fn sync_footer_rows(&self) {
+        let groups = self
+            .host
+            .snapshot
+            .as_ref()
+            .filter(|_| self.connections_below)
+            .and_then(|library| library.note_content(&self.host.note_id))
+            .map_or(0, |content| content.backlinks.len());
+        let start = super::HEADER_ROWS + self.rows.len();
+        let count = groups + usize::from(groups > 0) + 1;
+        let end = self.list.item_count();
+        if end != start + count {
+            self.list.splice(start..end, count);
+        }
+    }
+
+    pub(super) fn footer(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         if self.connections_below
             && let Some(library) = &self.host.snapshot
             && let Some(content) = library.note_content(&self.host.note_id)
-            && let Ok(Some(notes)) = self
-                .host
-                .app
-                .update(cx, |app, cx| app.note_backlinks(library, content, cx))
+            && !content.backlinks.is_empty()
+            && index <= content.backlinks.len()
+            && let Ok(row) = self.host.app.update(cx, |app, cx| {
+                app.connection_row(library, content, index, cx)
+            })
         {
-            footer = footer.child(
-                notes
-                    .mt(px(32.))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
-            );
+            return div()
+                .when(index == 0, |row| row.pt_8())
+                .child(
+                    div()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(row),
+                )
+                .into_any_element();
         }
-        footer.into_any_element()
+        div()
+            .h(px(if index == 0 { 160. } else { 32. }))
+            .into_any_element()
     }
 }
 

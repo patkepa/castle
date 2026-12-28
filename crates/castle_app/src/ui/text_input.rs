@@ -8,7 +8,7 @@ use gpui::{
     UniformListScrollHandle, Window, actions, div, fill, point, prelude::*, px, relative, rgb,
     rgba, size, uniform_list,
 };
-use unicode_segmentation::UnicodeSegmentation;
+use unicode_segmentation::GraphemeCursor;
 
 use super::form_factor::FormFactor;
 use crate::theme::{ACCENT, FIELD, MUTED, PANEL, TEXT, UI_SIZE};
@@ -486,17 +486,16 @@ impl TextInput {
     }
 
     fn previous_boundary(&self, offset: usize) -> usize {
-        self.content
-            .grapheme_indices(true)
-            .rev()
-            .find_map(|(index, _)| (index < offset).then_some(index))
+        GraphemeCursor::new(offset, self.content.len(), true)
+            .prev_boundary(&self.content, 0)
+            .expect("the cursor has the entire document")
             .unwrap_or(0)
     }
 
     fn next_boundary(&self, offset: usize) -> usize {
-        self.content
-            .grapheme_indices(true)
-            .find_map(|(index, _)| (index > offset).then_some(index))
+        GraphemeCursor::new(offset, self.content.len(), true)
+            .next_boundary(&self.content, 0)
+            .expect("the cursor has the entire document")
             .unwrap_or(self.content.len())
     }
 
@@ -1307,6 +1306,28 @@ mod tests {
                 assert_eq!(input.selected_range, 5.."walk 🏰".len());
             });
         });
+    }
+
+    #[gpui::test]
+    fn cursor_moves_by_extended_graphemes(cx: &mut gpui::TestAppContext) {
+        use super::{TextInput, TextInputKind};
+        use unicode_segmentation::UnicodeSegmentation;
+
+        let (input, cx) = cx.add_window_view(|_, cx| TextInput::new(cx, TextInputKind::Editor, ""));
+        for text in ["", "e\u{301}日👩🏽‍💻🇵🇱🇫🇷\r\nZ"] {
+            input.update(cx, |input, cx| {
+                input.set_text(text, cx);
+                let mut offset = 0;
+                assert_eq!(input.previous_boundary(0), 0);
+                for grapheme in text.graphemes(true) {
+                    let end = offset + grapheme.len();
+                    assert_eq!(input.next_boundary(offset), end);
+                    assert_eq!(input.previous_boundary(end), offset);
+                    offset = end;
+                }
+                assert_eq!(input.next_boundary(text.len()), text.len());
+            });
+        }
     }
 
     #[test]

@@ -153,24 +153,42 @@ fn pair(source: &str, open: &Range<usize>, close: &Range<usize>) -> bool {
     }
 }
 
-/// LaTeX is opaque to the compiler's link scanning.
-pub(crate) fn math_ranges(source: &str) -> Vec<Range<usize>> {
-    let mut ranges = Vec::new();
-    if source.contains('$')
-        && let Some(root) = parse_markdown_ast(source)
+/// Ordered, non-overlapping byte ranges in the original Markdown. Wiki
+/// expansion also leaves the contents of existing links and images alone.
+pub(crate) fn literal_ranges(source: &str, include_links: bool) -> Vec<Range<usize>> {
+    if !source.contains(['$', '`', '\t'])
+        && !source.contains("~~~")
+        && !source.contains("    ")
+        && !(include_links && source.contains("]("))
     {
-        let mut stack = vec![&root];
-        while let Some(node) = stack.pop() {
-            if matches!(node, Node::Math(_) | Node::InlineMath(_))
-                && let Some(pos) = node.position()
-            {
-                ranges.push(pos.start.offset..pos.end.offset);
-            } else if let Some(children) = node.children() {
-                stack.extend(children.iter().rev());
-            }
+        return Vec::new();
+    }
+    let Some(root) = parse_markdown_ast(source) else {
+        // If the parser rejects a document, don't rewrite its examples.
+        return std::iter::once(0..source.len()).collect();
+    };
+    let mut ranges = Vec::new();
+    let mut stack = vec![&root];
+    while let Some(node) = stack.pop() {
+        let literal = matches!(
+            node,
+            Node::Code(_) | Node::InlineCode(_) | Node::Math(_) | Node::InlineMath(_)
+        );
+        if (literal || include_links && matches!(node, Node::Link(_) | Node::Image(_)))
+            && let Some(pos) = node.position()
+        {
+            ranges.push(pos.start.offset..pos.end.offset);
+        } else if let Some(children) = node.children() {
+            stack.extend(children.iter().rev());
         }
     }
     ranges
+}
+
+pub(crate) fn contains_offset(ranges: &[Range<usize>], offset: usize) -> bool {
+    ranges
+        .get(ranges.partition_point(|range| range.end <= offset))
+        .is_some_and(|range| range.contains(&offset))
 }
 
 #[cfg(test)]
@@ -181,11 +199,11 @@ mod tests {
     fn only_paired_math_in_prose_produces_ranges() {
         let source =
             "Cost $5, $10, $15, $20–$30. See $x$2, `$code$` and $y^2$.\\$5\n\n$$\n\\sum_i x_i\n$$";
-        let spans = math_ranges(source)
+        let spans = literal_ranges(source, false)
             .into_iter()
             .map(|span| &source[span])
             .collect::<Vec<_>>();
-        assert_eq!(spans, ["$x$", "$y^2$", "$$\n\\sum_i x_i\n$$"]);
+        assert_eq!(spans, ["$x$", "`$code$`", "$y^2$", "$$\n\\sum_i x_i\n$$"]);
     }
 
     #[test]
@@ -198,7 +216,7 @@ mod tests {
                 .iter()
                 .any(|node| matches!(node, Node::Heading(_)))
         );
-        let ranges = math_ranges(source);
+        let ranges = literal_ranges(source, false);
         assert_eq!(ranges.len(), 1);
         assert_eq!(&source[ranges[0].clone()], "$y$");
     }

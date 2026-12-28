@@ -4,7 +4,7 @@ use gpui_kit::component::menu::ContextMenuExt;
 use super::{CastleApp, Kind};
 use crate::{
     route::Route,
-    ui::library_context::{castle_link, obsidian_link, popup_copy, popup_item},
+    ui::library_context::{castle_link, popup_copy, popup_item, wiki_link},
 };
 
 impl CastleApp {
@@ -61,9 +61,9 @@ impl CastleApp {
                         menu = menu.item(popup_copy(
                             &app,
                             cx,
-                            "Copy Obsidian link",
-                            obsidian_link(&note.source_file, &node.label),
-                            "Obsidian link copied",
+                            "Copy wiki link",
+                            wiki_link(&note.source_file, &node.label),
+                            "Wiki link copied",
                         ));
                     }
                 }

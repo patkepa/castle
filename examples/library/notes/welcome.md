@@ -60,7 +60,7 @@ which observations should shape the next public draft.
 ```ts
 const castle = {
   sourceOfTruth: "Markdown",
-  connections: "Obsidian-style links",
+  connections: "Wiki links",
   storage: "local-first",
 };
 ```

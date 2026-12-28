@@ -72,7 +72,6 @@ fn a_side_can_be_taken_anywhere_along_it(cx: &mut TestAppContext) {
 #[gpui::test]
 fn resizing_a_low_card_sideways_keeps_its_height(cx: &mut TestAppContext) {
     let (app, cx, _fixture) = canvas_window(cx);
-    // The size of a new text card in Obsidian.
     select_first(&app, cx, (250, 60), 1.);
     let corner = position(&app, cx, 250, 60) - point(px(6.), px(6.));
     drag(cx, corner, (40., 0.), Modifiers::default());

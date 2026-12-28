@@ -3,8 +3,8 @@ use std::{cell::Cell, rc::Rc, time::Instant};
 use castle_runtime::{Task, TaskDropEdge, TaskMoveTarget, TaskStatus, TaskViewMode};
 use chrono::{Local, NaiveDate};
 use gpui::{
-    AnimationExt, App, AvailableSpace, Bounds, BoxShadow, Context, Div, DragMoveEvent, Pixels,
-    Point, ScrollHandle, SpringAnimation, Stateful, Window, canvas, div, hsla, prelude::*, px, rgb,
+    AnimationExt, App, AvailableSpace, Bounds, BoxShadow, Context, Div, DragMoveEvent, ListState,
+    Pixels, Point, SpringAnimation, Stateful, Window, canvas, div, hsla, prelude::*, px, rgb,
 };
 
 use super::{CastleApp, ordering::DraggedTask};
@@ -118,7 +118,7 @@ impl CardDrag {
 /// between cards and the blank area at the end, even in an empty column.
 #[derive(Clone)]
 struct Column {
-    scroll: ScrollHandle,
+    scroll: ListState,
     status: TaskStatus,
     len: usize,
     shown: Option<Slot>,
@@ -128,15 +128,21 @@ impl Column {
     fn slot_at(&self, y: Pixels, drag: &CardDrag) -> Slot {
         // The first movement can arrive before the first drag frame.
         let shown = self.shown.unwrap_or(drag.source);
-        let y = y - self.scroll.offset().y;
-        let index = (0..self.len)
-            .filter(|&i| self.status != shown.status || i != shown.index)
-            .take_while(|&i| {
-                self.scroll
-                    .bounds_for_item(i)
-                    .is_some_and(|b| b.center().y <= y)
-            })
-            .count();
+        // ListState reports window coordinates for mounted slots only.
+        // Count unmounted cards above the viewport without measuring them.
+        // The measured list row includes the gap below the card.
+        let y = y + (drag.stride - drag.height) * 0.5;
+        let first = self.scroll.logical_scroll_top().item_ix.min(self.len);
+        let before = first - usize::from(self.status == shown.status && shown.index < first);
+        let index = before
+            + (first..self.len)
+                .filter(|&i| self.status != shown.status || i != shown.index)
+                .take_while(|&i| {
+                    self.scroll
+                        .bounds_for_item(i)
+                        .is_some_and(|b| b.center().y <= y)
+                })
+                .count();
         Slot {
             status: self.status,
             index,
@@ -149,7 +155,7 @@ impl CastleApp {
         &self,
         list: Stateful<Div>,
         status: TaskStatus,
-        scroll: &ScrollHandle,
+        scroll: &ListState,
         len: usize,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -279,7 +285,6 @@ impl CastleApp {
         let slot = div()
             .debug_selector(|| "task-card-destination".into())
             .h(drag.height)
-            .mb(px(GAP))
             .rounded(CORNER)
             .bg(rgb(NAV));
         let Some(landing) = &drag.landing else {

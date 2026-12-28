@@ -1533,6 +1533,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "castle-sync",
+ "libc",
  "percent-encoding",
  "rustix 1.1.6",
  "serde",

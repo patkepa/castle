@@ -774,3 +774,109 @@ fn add_and_context_menus_create_folders_in_the_target_directory(cx: &mut gpui::T
     }
     session.shutdown();
 }
+
+fn scroll_to_bottom(cx: &mut VisualTestContext, selector: &'static str) {
+    let position = cx.debug_bounds(selector).unwrap().center();
+    // GPUI measures variable-height rows as the viewport advances. A
+    // single large wheel delta is clamped to the rows measured so far.
+    for _ in 0..40 {
+        cx.simulate_event(gpui::ScrollEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-240.))),
+            ..Default::default()
+        });
+        cx.update(|window, cx| window.render_frame(cx));
+    }
+}
+
+#[gpui::test]
+fn virtual_task_rows_reveal_the_last_task_and_scroll_the_board(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let tasks = temp.path().join("library/tasks");
+    fs::create_dir_all(&tasks).unwrap();
+    for index in 1..=96 {
+        fs::write(
+            tasks.join(format!("{index}.md")),
+            format!("---\ntype: task\nschema_version: 1\nid: task_{index}\ntitle: Task {index}\nstatus: todo\nsort_order: {index}\n---\n\n# Task {index}\n"),
+        ).unwrap();
+    }
+    let (app, cx, session) = open(cx, temp.path());
+    cx.update(|window, cx| {
+        cx.set_reduce_motion(true);
+        app.update(cx, |app, cx| {
+            app.navigate(Route::Tasks, cx);
+            app.task_list_focus.focus(window, cx);
+        });
+        window.render_frame(cx);
+    });
+    assert!(cx.debug_bounds("task-list-task_1").is_some());
+    assert!(cx.debug_bounds("task-list-task_96").is_none());
+    cx.simulate_keystrokes("end");
+    cx.update(|window, cx| window.render_frame(cx));
+    assert!(cx.debug_bounds("task-list-task_96").is_some());
+    cx.simulate_keystrokes("home");
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            let mut preferences = app.library_state.preferences().clone();
+            preferences.task_view_mode = castle_runtime::TaskViewMode::Kanban;
+            app.library_state
+                .apply(RuntimeEvent::ViewPreferencesChanged {
+                    epoch: session.epoch(),
+                    preferences: Ok(preferences),
+                });
+            cx.notify();
+        });
+        window.render_frame(cx);
+    });
+    assert!(cx.debug_bounds("task-card-task_1").is_some());
+    assert!(cx.debug_bounds("task-card-task_96").is_none());
+    let column = cx.debug_bounds("task-column-todo").unwrap();
+    scroll_to_bottom(cx, "task-column-todo");
+    assert_eq!(
+        cx.debug_bounds("task-column-todo").unwrap().left(),
+        column.left()
+    );
+    let last = cx
+        .debug_bounds("task-card-task_96")
+        .expect("last card is mounted");
+    assert!(column.contains(&last.center()));
+    session.shutdown();
+}
+
+#[gpui::test]
+fn virtual_connections_reach_and_expand_the_last_backlink(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let notes = temp.path().join("library/notes");
+    fs::create_dir_all(&notes).unwrap();
+    fs::write(notes.join("hub.md"), "# Hub\n\n## Plan\n").unwrap();
+    for index in 0..96 {
+        fs::write(
+            notes.join(format!("note-{index}.md")),
+            format!("# Note {index}\n\nFirst [[Hub]] and second [[Hub]].\n"),
+        )
+        .unwrap();
+    }
+    let (app, cx, session) = open(cx, temp.path());
+    let last = app.update(cx, |app, cx| {
+        app.navigate(Route::Note("notes/hub".into()), cx);
+        let content = app
+            .library_state
+            .snapshot()
+            .unwrap()
+            .note_content("notes/hub")
+            .unwrap();
+        assert_eq!(content.backlinks.len(), 96);
+        content.backlinks.last().unwrap().source_note_id.clone()
+    });
+    cx.run_until_parked();
+    let toggle = gpui::SharedString::from(format!("mentions-{last}"));
+    cx.update(|window, _| assert!(window.try_find(toggle.clone()).is_none()));
+    scroll_to_bottom(cx, "note-outline");
+    cx.update(|window, cx| {
+        window.click(toggle.clone(), cx);
+        assert_eq!(app.read(cx).expanded_backlink.as_ref(), Some(&last));
+        window.click(toggle, cx);
+        assert!(app.read(cx).expanded_backlink.is_none());
+    });
+    session.shutdown();
+}

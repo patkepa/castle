@@ -8,7 +8,9 @@ use anyhow::{Result, bail};
 use regex::Regex;
 use serde_json::Value;
 
-use crate::{model::SourceNote, normalization::first_string};
+use crate::{
+    model::SourceNote, normalization::first_string, source_storage::without_markdown_extension,
+};
 
 static STABLE_ID: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[\p{L}\p{N}]+(?:_[\p{L}\p{N}]+)*$").unwrap());
@@ -49,10 +51,15 @@ pub(crate) fn validate_records(
 ) -> Result<(usize, Vec<String>)> {
     let notes_by_source = notes
         .iter()
-        .map(|note| (without_extension(&note.source_file), note.as_ref()))
+        .map(|note| {
+            (
+                without_markdown_extension(&note.source_file).to_owned(),
+                note.as_ref(),
+            )
+        })
         .collect::<HashMap<_, _>>();
     validate_required_locations(&notes_by_source)?;
-    let mut ids = HashMap::<String, String>::new();
+    let mut count = 0;
     let mut warnings = Vec::new();
     for note in notes {
         let record_type = first_string(note.frontmatter.get("type"));
@@ -92,14 +99,7 @@ pub(crate) fn validate_records(
                 prefix
             );
         }
-        if let Some(previous) = ids.insert(note.id.clone(), note.source_file.clone()) {
-            bail!(
-                "{}: duplicate record id \"{}\" already used by {}",
-                note.source_file,
-                note.id,
-                previous
-            );
-        }
+        count += 1;
         validate_links(
             &note.frontmatter,
             &note.source_file,
@@ -119,7 +119,7 @@ pub(crate) fn validate_records(
         }
         collect_empty_warnings(&note.frontmatter, &note.source_file, "", &mut warnings);
     }
-    Ok((ids.len(), warnings))
+    Ok((count, warnings))
 }
 
 pub(crate) fn validate_record_frontmatter(
@@ -220,7 +220,7 @@ impl NoteForm {
 }
 
 pub(crate) fn required_record_type(source_file: &str) -> Option<&'static str> {
-    let source = without_extension(source_file);
+    let source = without_markdown_extension(source_file);
     let segments = source.split('/').collect::<Vec<_>>();
     match segments.as_slice() {
         ["people", _] => Some("person"),
@@ -337,7 +337,7 @@ fn link_target(
     field: &str,
 ) -> Result<(String, bool)> {
     let Some(capture) = WIKI_LINK.captures(value) else {
-        bail!("{source}: {field} has an invalid Obsidian link");
+        bail!("{source}: {field} has an invalid wiki link");
     };
     let target = capture[1]
         .replace('\\', "/")
@@ -346,7 +346,8 @@ fn link_target(
         .to_owned();
     let exists = notes.contains_key(&target)
         || library_root.join(&target).exists()
-        || library_root.join(format!("{target}.md")).exists();
+        || library_root.join(format!("{target}.md")).exists()
+        || library_root.join(format!("{target}.mdx")).exists();
     Ok((target, exists))
 }
 
@@ -444,12 +445,4 @@ fn collect_empty_warnings(value: &Value, source: &str, field: &str, warnings: &m
         }
         _ => {}
     }
-}
-
-fn without_extension(value: &str) -> String {
-    value
-        .strip_suffix(".mdx")
-        .or_else(|| value.strip_suffix(".md"))
-        .unwrap_or(value)
-        .to_owned()
 }

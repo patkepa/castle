@@ -3,9 +3,9 @@ use std::{fs::Metadata, path::Path};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub(super) struct Identity {
-    volume: u64,
-    file: u64,
-    birth: Option<std::time::SystemTime>,
+    pub(super) volume: u64,
+    pub(super) file: u64,
+    pub(super) birth: Option<std::time::SystemTime>,
 }
 #[cfg(unix)]
 pub(super) fn read(_: &Path, metadata: &Metadata) -> Result<Option<Identity>> {

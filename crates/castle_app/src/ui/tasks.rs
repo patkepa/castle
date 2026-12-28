@@ -39,6 +39,64 @@ pub(super) use presentation::{deadline_date, task_date};
 
 const INSPECTOR_WIDTH: f32 = 339.;
 
+/// Keep the keyboard target mounted when it scrolls out of view. Rows
+/// outside the viewport otherwise need only a height estimate.
+struct TaskViewport {
+    state: gpui::ListState,
+    focused: std::cell::Cell<Option<usize>>,
+}
+
+impl Default for TaskViewport {
+    fn default() -> Self {
+        Self {
+            state: gpui::ListState::new(0, gpui::ListAlignment::Top, px(180.)),
+            focused: Default::default(),
+        }
+    }
+}
+
+impl TaskViewport {
+    fn prepare(
+        &self,
+        count: usize,
+        height: f32,
+        selected: Option<usize>,
+        focus: &gpui::FocusHandle,
+        reveal: bool,
+    ) {
+        let state = &self.state;
+        if state.item_count() != count {
+            let top = state.logical_scroll_top();
+            state.reset_with_uniform_height(count, px(height));
+            state.scroll_to(top);
+            self.focused.set(None);
+        }
+        if reveal && let Some(ix) = selected {
+            if state.bounds_for_item(ix).is_some() {
+                state.scroll_to_reveal_item(ix);
+            } else {
+                // Home/End and column changes can target a row never laid out.
+                state.scroll_to(gpui::ListOffset {
+                    item_ix: ix,
+                    offset_in_item: px(0.),
+                });
+            }
+        }
+        let previous = self.focused.replace(selected);
+        if previous != selected {
+            // Splicing the first visible item also resets its pixel offset.
+            let anchor = state.logical_scroll_top();
+            if let Some(ix) = previous {
+                state.splice(ix..ix + 1, 1);
+            }
+            if let Some(ix) = selected {
+                state.splice_focusable(ix..ix + 1, [Some(focus.clone())]);
+            }
+            state.scroll_to(anchor);
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct TasksState {
     filter: Option<TaskStatus>,
@@ -49,7 +107,7 @@ pub(super) struct TasksState {
     keyboard_landing: Option<(String, std::time::Instant)>,
     card_drag: Option<card_drag::CardDrag>,
     board_horizontal_scroll: ScrollHandle,
-    board_scroll: [ScrollHandle; TASK_STATUSES.len()],
+    board_scroll: [TaskViewport; TASK_STATUSES.len()],
     /// Whether the phone list shows its completed tasks, or only a row
     /// counting them.
     completed_open: bool,
@@ -158,12 +216,13 @@ impl CastleApp {
                 self.render_task_list(visible, today, reveal, covered, window, cx)
             }
             TaskViewMode::Kanban => {
-                // Keep the focused card visible while the inspector slides into the board.
+                // The inspector changes column visibility horizontally. Repeatedly
+                // revealing the selected row here would fight vertical wheel input.
                 let narrowing = !compact
                     && self.task_list_focus.is_focused(window)
                     && self.tasks.board_horizontal_scroll.bounds().size.width
                         > px(content_width - INSPECTOR_WIDTH);
-                self.render_task_board(&visible, today, reveal || narrowing, cx)
+                self.render_task_board(&visible, today, reveal, narrowing, cx)
             }
         };
         let panel = if compact && !covered {

@@ -125,7 +125,7 @@ impl CastleApp {
         // The phone shows neither.
         let beside = !self.on_phone() && self.page_width(window) >= PANEL_MIN_WIDTH;
         let panel = beside
-            .then(|| self.note_panel(library, note_id, content, cx))
+            .then(|| self.note_panel(library, note_id, content, window, cx))
             .flatten();
         if let Some(editor) = self.render_open_note(library, note, heading, beside, cx) {
             return self.note_page(editor, panel, window, cx);

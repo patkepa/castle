@@ -249,6 +249,7 @@ pub(super) struct NoteEditor {
 }
 
 impl NoteEditor {
+    #[cfg(test)]
     fn new(source: &str, host: Host, cx: &mut Context<Self>) -> Self {
         let state = EditorState::for_note(source, &host.source_file);
         Self::from_state(state, host, cx)
@@ -698,6 +699,7 @@ impl Render for NoteEditor {
             self.refresh_field_links(cx);
         } else {
             self.prepare_header(window, cx);
+            self.sync_footer_rows();
             self.activation.get_or_insert_with(|| {
                 cx.observe_window_activation(window, |_, window, cx| {
                     cx.emit(if window.is_window_active() {
@@ -740,7 +742,7 @@ impl Render for NoteEditor {
                         None => editor.render_header(window, cx),
                         Some(block) if block < blocks => editor.row(block, window, cx),
                         Some(_) if embedded => div().h(vertical).into_any_element(),
-                        Some(_) => editor.footer(cx),
+                        Some(row) => editor.footer(row - blocks, cx),
                     }
                 });
                 let page = div()

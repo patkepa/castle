@@ -2,7 +2,7 @@
 //! that link to it.
 
 use castle_runtime::{AppSnapshot, CatalogNote, NoteContent};
-use gpui::{Context, Div, SharedString, div, prelude::*, px, rgb};
+use gpui::{AnyElement, Context, Div, SharedString, Window, div, prelude::*, px, rgb};
 
 use crate::{
     route::Route,
@@ -38,24 +38,109 @@ impl CastleApp {
         library: &AppSnapshot,
         note_id: &str,
         content: &NoteContent,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let headings = self.note_headings(note_id, content, cx);
-        let links = self.note_links(library, content, cx);
-        let backlinks = self.note_backlinks(library, content, cx);
-        let parts = [headings, links, backlinks];
-        if parts.iter().all(Option::is_none) {
+        let headings = if content.headings.len() > 1 {
+            1 + content.headings.len()
+        } else {
+            0
+        };
+        let outgoing: Vec<_> = content
+            .outgoing_note_ids
+            .iter()
+            .filter_map(|id| library.note_index_by_id(id))
+            .collect();
+        let links = outgoing.len() + usize::from(!outgoing.is_empty());
+        let count =
+            headings + links + content.backlinks.len() + usize::from(!content.backlinks.is_empty());
+        if count == 0 {
             return None;
         }
-        let list = div()
-            .id("editor-outline")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .px(px(PANEL_INSET))
-            .pt(px(8.))
-            .pb(px(PANEL_INSET))
-            .children(parts.into_iter().flatten());
+        let here = self.open_note_heading(cx);
+        let top = content
+            .headings
+            .iter()
+            .map(|heading| heading.depth)
+            .min()
+            .unwrap_or_default();
+        let state = window.use_keyed_state(
+            SharedString::from(format!("editor-outline-{note_id}")),
+            cx,
+            |_, _| {
+                gpui::ListState::new(count, gpui::ListAlignment::Top, px(120.))
+                    .with_uniform_item_height(px(30.))
+            },
+        );
+        let state = state.read(cx).clone();
+        if state.item_count() != count {
+            let anchor = state.logical_scroll_top();
+            state.reset_with_uniform_height(count, px(30.));
+            state.scroll_to(anchor);
+        }
+        let library = self.library_state.snapshot()?.clone();
+        let id = note_id.to_owned();
+        let list = gpui::list(
+            state,
+            cx.processor(move |this, index: usize, _, cx| {
+                let content = if id == super::markdown_help::NOTE_ID {
+                    &super::markdown_help::DOCUMENT.1
+                } else if let Some(content) = library.note_content(&id) {
+                    content
+                } else {
+                    return div().into_any_element();
+                };
+                let row = if index < headings {
+                    if index == 0 {
+                        section_heading("On this page").into_any_element()
+                    } else {
+                        let heading = &content.headings[index - 1];
+                        let route = Route::Note(id.clone());
+                        let anchor = heading.id.clone();
+                        let color = if here == Some(index - 1) { TEXT } else { MUTED };
+                        this.detail_row(format!("outline-{}", heading.id))
+                            .tab_index(0)
+                            .cursor_pointer()
+                            .text_color(rgb(color))
+                            .focus_visible(|row| row.bg(rgb(RAISED)).text_color(rgb(TEXT)))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.follow_reader_route(
+                                    route.clone(),
+                                    Some(anchor.clone()),
+                                    window,
+                                    cx,
+                                );
+                            }))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .pl(px(((heading.depth - top) * LEVEL_INDENT) as f32))
+                                    .line_clamp(2)
+                                    .text_ellipsis()
+                                    .child(heading.label.clone()),
+                            )
+                            .into_any_element()
+                    }
+                } else if index < headings + links {
+                    if index == headings {
+                        section_heading("Links to").into_any_element()
+                    } else {
+                        let note = &library.notes[outgoing[index - headings - 1]];
+                        this.note_row_beside("links-to", &library, note, cx)
+                            .into_any_element()
+                    }
+                } else {
+                    this.connection_row(&library, content, index - headings - links, cx)
+                };
+                div()
+                    .px(px(PANEL_INSET))
+                    .when(index == 0, |row| row.pt(px(8.)))
+                    .when(index + 1 == count, |row| row.pb(px(PANEL_INSET)))
+                    .child(row)
+                    .into_any_element()
+            }),
+        )
+        .size_full();
         Some(
             self.side_panel()
                 .debug_selector(|| "note-outline".into())
@@ -65,59 +150,6 @@ impl CastleApp {
         )
     }
 
-    fn note_headings(
-        &self,
-        note_id: &str,
-        content: &NoteContent,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
-        if content.headings.len() < 2 {
-            return None;
-        }
-        let here = self.open_note_heading(cx);
-        let top = content.headings.iter().map(|heading| heading.depth).min()?;
-        let mut list = div().child(section_heading("On this page"));
-        for (index, heading) in content.headings.iter().enumerate() {
-            let route = Route::Note(note_id.to_owned());
-            let anchor = heading.id.clone();
-            let color = if here == Some(index) { TEXT } else { MUTED };
-            list = list.child(
-                self.detail_row(format!("outline-{}", heading.id))
-                    .tab_index(0)
-                    .cursor_pointer()
-                    .text_color(rgb(color))
-                    .focus_visible(|row| row.bg(rgb(RAISED)).text_color(rgb(TEXT)))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.follow_reader_route(route.clone(), Some(anchor.clone()), window, cx);
-                    }))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .pl(px(((heading.depth - top) * LEVEL_INDENT) as f32))
-                            .line_clamp(2)
-                            .text_ellipsis()
-                            .child(heading.label.clone()),
-                    ),
-            );
-        }
-        Some(list)
-    }
-
-    fn note_links(
-        &self,
-        library: &AppSnapshot,
-        content: &NoteContent,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
-        let notes = content.outgoing_note_ids.iter();
-        let notes = notes.filter_map(|id| library.note_by_id(id));
-        let mut rows = notes
-            .map(|note| self.note_row_beside("links-to", library, note, cx))
-            .peekable();
-        rows.peek()?;
-        Some(div().child(section_heading("Links to")).children(rows))
-    }
-
     /// The notes that link to this one. Each can show where it does.
     pub(in crate::ui) fn note_backlinks(
         &self,
@@ -125,51 +157,69 @@ impl CastleApp {
         content: &NoteContent,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let mut list = div().child(section_heading("Linked from"));
-        let mut shown = 0;
-        for backlink in &content.backlinks {
-            let Some(note) = library.note_by_id(&backlink.source_note_id) else {
-                continue;
-            };
-            shown += 1;
-            let expanded = self.expanded_backlink.as_ref() == Some(&note.id);
-            let mut row = self
-                .note_row_beside("backlink", library, note, cx)
-                .relative();
-            if !backlink.occurrences.is_empty() {
-                row = row.child(self.mentions_button(note, expanded, cx));
-            }
-            list = list.child(row);
-            if !expanded {
-                continue;
-            }
-            for (index, occurrence) in backlink.occurrences.iter().enumerate() {
-                let excerpt = plain_preview(&occurrence.context);
-                let excerpt = if excerpt.is_empty() {
-                    format!("Mention {}", index + 1)
-                } else {
-                    excerpt
-                };
-                let anchor = occurrence.anchor_id.clone();
-                let route = Route::Note(note.id.clone());
-                list = list.child(
-                    self.detail_row(format!("mention-{}-{anchor}", note.id))
-                        .tab_index(0)
-                        .cursor_pointer()
-                        .py(px(6.))
-                        .text_size(px(12.5))
-                        .line_height(px(18.))
-                        .text_color(rgb(MUTED))
-                        .focus_visible(|row| row.bg(rgb(RAISED)))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            let anchor = Some(anchor.clone());
-                            this.follow_reader_route(route.clone(), anchor, window, cx);
-                        }))
-                        .child(div().min_w_0().line_clamp(4).text_ellipsis().child(excerpt)),
-                );
-            }
+        if content.backlinks.is_empty() {
+            return None;
         }
-        (shown > 0).then_some(list)
+        Some(
+            div().children(
+                (0..=content.backlinks.len())
+                    .map(|index| self.connection_row(library, content, index, cx)),
+            ),
+        )
+    }
+
+    /// The narrow editor and wide panel render the same backlink groups on demand.
+    pub(in crate::ui) fn connection_row(
+        &self,
+        library: &AppSnapshot,
+        content: &NoteContent,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if index == 0 {
+            return section_heading("Linked from").into_any_element();
+        }
+        let backlink = &content.backlinks[index - 1];
+        let Some(note) = library.note_by_id(&backlink.source_note_id) else {
+            return div().into_any_element();
+        };
+        let expanded = self.expanded_backlink.as_ref() == Some(&note.id);
+        let mut row = self
+            .note_row_beside("backlink", library, note, cx)
+            .relative();
+        if !backlink.occurrences.is_empty() {
+            row = row.child(self.mentions_button(note, expanded, cx));
+        }
+        if !expanded {
+            return row.into_any_element();
+        }
+        let mut list = div().child(row);
+        for (index, occurrence) in backlink.occurrences.iter().enumerate() {
+            let excerpt = plain_preview(&occurrence.context);
+            let excerpt = if excerpt.is_empty() {
+                format!("Mention {}", index + 1)
+            } else {
+                excerpt
+            };
+            let anchor = occurrence.anchor_id.clone();
+            let route = Route::Note(note.id.clone());
+            list = list.child(
+                self.detail_row(format!("mention-{}-{anchor}", note.id))
+                    .tab_index(0)
+                    .cursor_pointer()
+                    .py(px(6.))
+                    .text_size(px(12.5))
+                    .line_height(px(18.))
+                    .text_color(rgb(MUTED))
+                    .focus_visible(|row| row.bg(rgb(RAISED)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let anchor = Some(anchor.clone());
+                        this.follow_reader_route(route.clone(), anchor, window, cx);
+                    }))
+                    .child(div().min_w_0().line_clamp(4).text_ellipsis().child(excerpt)),
+            );
+        }
+        list.into_any_element()
     }
 
     pub(in crate::ui) fn note_row_beside(
