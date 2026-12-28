@@ -38,6 +38,7 @@ use crate::source_storage::{
     source_revision, source_route, sync_directory, temporary_sibling, validate_markdown,
     validate_new_source_file, validate_note_id, validate_revision, validate_source_directory,
     validate_source_file_metadata, validate_source_identity, validate_trash_id,
+    without_markdown_extension,
 };
 use crate::structured_mutations::{
     ResolvedTaskFields, append_task_checklist, create_task_markdown, read_task_relation,
@@ -296,8 +297,14 @@ impl CastleService {
             });
         }
 
+        validate_source_identity(
+            &input.note_id,
+            &source_file,
+            &input.markdown,
+            &self.library_root,
+        )?;
         let compilation_started = Instant::now();
-        let compilation =
+        let mut compilation =
             compile_source_override(&self.compilation, &source_path, input.markdown.clone())?;
         log_mutation_phase("compile_source_override", compilation_started);
         assert_revision(&fs::read_to_string(&source_path)?, &input.expected_revision)?;
@@ -308,6 +315,7 @@ impl CastleService {
         log_mutation_phase("atomic_replace", replace_started);
         let install_started = Instant::now();
         let metadata = source_path.metadata()?;
+        compilation.record_saved_metadata(&input.note_id, &metadata)?;
         self.publish(compilation)?;
         self.fingerprint.record(source_path, &metadata);
         log_mutation_phase("install", install_started);
@@ -460,11 +468,22 @@ impl CastleService {
             );
         }
         self.record_rename(&source_path, &destination_path);
+        let base = source_route(&destination_source_file);
+        let route = if base.ends_with('/')
+            || self
+                .source_files_by_note_id
+                .values()
+                .any(|file| file != &destination_source_file && source_route(file) == base)
+        {
+            crate::source_storage::distinct_route(&base, &destination_source_file)
+        } else {
+            base
+        };
         Ok(MoveSourceResult {
             note_id: input.note_id,
             previous_source_file: source_file,
             source_file: destination_source_file,
-            route: source_route(&input.destination_source_file),
+            route,
             revision,
             generated_at: self.compilation.knowledge_base.generated_at.clone(),
             source_generation: None,
@@ -518,7 +537,11 @@ impl CastleService {
                 return Err(error).with_context(|| format!("could not read {}", path.display()));
             }
         };
-        let Some(changed) = replace_canvas_address(&text, old, new) else {
+        let markdown = matches!(
+            path.extension().and_then(|ext| ext.to_str()),
+            Some("md" | "mdx")
+        );
+        let Some(changed) = replace_canvas_address(&text, old, new, markdown) else {
             return Ok(false);
         };
         atomic_replace(&path, changed.as_bytes())?;
@@ -812,8 +835,17 @@ impl CastleService {
         })
     }
 
+    // The daemon can receive another command before the catalog is recompiled.
+    fn check_new_id(&self, id: &str, file: &str) -> Result<()> {
+        if let Some(existing) = self.source_files_by_note_id.get(id) {
+            bail!("{file}: duplicate note id \"{id}\" already used by {existing}");
+        }
+        Ok(())
+    }
+
     pub fn commit_create_source(&mut self, input: CreateSourceInput) -> Result<SaveSourceResult> {
         validate_note_id(&input.note_id)?;
+        self.check_new_id(&input.note_id, &input.source_file)?;
         validate_markdown(&input.markdown)?;
         let (source_path, source_file) = self.resolve_new_source(&input.source_file)?;
         validate_source_identity(
@@ -1025,6 +1057,7 @@ impl CastleService {
 
     pub fn commit_restore_source(&mut self, input: RestoreSourceInput) -> Result<SaveSourceResult> {
         validate_note_id(&input.note_id)?;
+        self.check_new_id(&input.note_id, &input.source_file)?;
         validate_source_file_metadata(&input.source_file)?;
         validate_trash_id(&input.trash_id)?;
         let (source_path, source_file) = self.resolve_restore_source(&input.source_file)?;
@@ -1425,10 +1458,7 @@ impl CastleService {
             .iter()
             .find(|note| note.id == note_id)
             .ok_or_else(|| anyhow!("Castle could not resolve a task note reference."))?;
-        let target = note
-            .route
-            .trim_start_matches("/note/")
-            .trim_end_matches('/');
+        let target = without_markdown_extension(&note.source_file);
         Ok(format!("[[{target}|{}]]", note.title))
     }
 
@@ -1626,6 +1656,104 @@ mod tests {
         })
         .unwrap();
         (root, service)
+    }
+
+    #[test]
+    fn saves_and_deferred_creations_cannot_change_existing_note_ids() -> Result<()> {
+        let (_root, mut service) = service_fixture();
+        let note = service.read_source("notes/hello")?;
+        let before = service.index_projection().source_fingerprint;
+        for id in ["different", "task_dependent"] {
+            let input = SaveSourceInput {
+                note_id: note.note_id.clone(),
+                source_file: note.source_file.clone(),
+                markdown: format!("---\nid: {id}\n---\n# Changed"),
+                expected_revision: note.revision.clone(),
+            };
+            assert!(
+                service
+                    .commit_write(|s| s.save_source(input.clone()))
+                    .is_err()
+            );
+            assert!(
+                service
+                    .commit_write(|s| s.commit_save_source(input))
+                    .is_err()
+            );
+        }
+        let duplicate = CreateSourceInput {
+            note_id: note.note_id.clone(),
+            source_file: "notes/second.md".into(),
+            markdown: "---\nid: notes/hello\n---\n# Other".into(),
+        };
+        assert!(
+            service
+                .commit_write(|s| s.commit_create_source(duplicate))
+                .is_err()
+        );
+        assert!(
+            !service
+                .project_library
+                .root()
+                .join("notes/second.md")
+                .exists()
+        );
+        assert_eq!(service.read_source("notes/hello")?, note);
+        assert_eq!(service.index_projection().source_fingerprint, before);
+        Ok(())
+    }
+
+    #[test]
+    fn moving_imported_notes_keeps_their_header_and_line_endings() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let library = root.path().join("input");
+        fs::create_dir_all(library.join("notes"))?;
+        let project = root.path().join("move.castle");
+        let variants = [
+            ("", "\n"),
+            ("\u{feff}", "\n"),
+            ("", "\r\n"),
+            ("\u{feff}", "\r\n"),
+        ];
+        let mut expected = Vec::new();
+        for (i, (bom, eol)) in variants.into_iter().enumerate() {
+            let body =
+                "title: Old title\ntags: [places, travel]\n---\n\nBody.\n".replace('\n', eol);
+            fs::write(
+                library.join(format!("notes/n{i}.md")),
+                format!("{bom}---{eol}{body}"),
+            )?;
+            expected.push(format!("{bom}---{eol}id: \"notes/n{i}\"{eol}{body}"));
+        }
+        crate::import_project(&library, &project)?;
+        let options = ServiceOptions {
+            library_root: project,
+            repository_root: root.path().to_owned(),
+            daemon_cache: None,
+        };
+        let mut service = CastleService::open(options.clone())?;
+        for i in 0..variants.len() {
+            let original = service.read_source(&format!("notes/n{i}"))?;
+            service.commit_write(|s| {
+                s.move_source(MoveSourceInput {
+                    note_id: original.note_id,
+                    source_file: original.source_file,
+                    expected_revision: original.revision,
+                    destination_source_file: format!("notes/moved{i}.md"),
+                })
+            })?;
+        }
+        drop(service);
+        let reopened = CastleService::open(options)?;
+        for (i, markdown) in expected.iter().enumerate() {
+            let note = reopened.read_source(&format!("notes/n{i}"))?;
+            assert_eq!(note.source_file, format!("notes/moved{i}.md"));
+            assert_eq!(&note.markdown, markdown);
+            let catalog = &reopened.compilation.knowledge_base.notes[i];
+            assert_eq!(catalog.title, "Old title");
+            assert_eq!(catalog.tags, ["places", "travel"]);
+        }
+        Ok(())
     }
 
     #[test]

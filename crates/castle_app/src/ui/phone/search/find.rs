@@ -4,8 +4,8 @@
 use std::{cmp::Reverse, ops::Range, path::PathBuf};
 
 use castle_runtime::{
-    AppSnapshot, CalendarEvent, CatalogNote, LibraryClient, SearchRequest, Task, TaskStatus,
-    is_library_section, locale_compare, normalize_search_text,
+    AppSnapshot, CalendarEvent, CatalogNote, LibraryClient, MAXIMUM_SEARCH_RESULTS, SearchRequest,
+    Task, TaskStatus, locale_compare, normalize_search_text,
 };
 use chrono::{Datelike, Local, NaiveDate};
 
@@ -19,7 +19,7 @@ use crate::{
 };
 
 /// The most of one kind a search keeps.
-const KIND_LIMIT: usize = 50;
+const KIND_LIMIT: usize = MAXIMUM_SEARCH_RESULTS;
 /// How many recently edited notes an empty search suggests.
 const RECENT_NOTES: usize = 8;
 
@@ -327,19 +327,19 @@ fn event_detail(event: &CalendarEvent, date: Option<NaiveDate>, today: NaiveDate
 
 fn notes(client: Option<&LibraryClient>, library: &AppSnapshot, query: &Query) -> Vec<Hit> {
     let text = query.whole;
-    // Ask for more than are kept: people, tasks and events are notes too,
-    // and they are listed under their own kinds.
-    let wanted = KIND_LIMIT * 2;
     let indexed = client.and_then(|client| {
         let response = client
-            .search(
+            .search_library_notes(
                 library,
                 SearchRequest {
                     query: text.to_owned(),
-                    limit: Some(wanted),
+                    limit: Some(KIND_LIMIT),
                     ..Default::default()
                 },
             )
+            .inspect_err(|error| {
+                eprintln!("Castle phone note search fell back to basic results: {error:#}")
+            })
             .ok()?;
         Some(
             response
@@ -354,15 +354,13 @@ fn notes(client: Option<&LibraryClient>, library: &AppSnapshot, query: &Query) -
     });
     let matched = indexed.unwrap_or_else(|| {
         library
-            .fallback_search(text, wanted)
+            .fallback_library_search(text, KIND_LIMIT)
             .into_iter()
             .map(|note| (note, note.excerpt.clone()))
             .collect()
     });
     matched
         .into_iter()
-        .filter(|(note, _)| is_library_section(&note.section))
-        .take(KIND_LIMIT)
         .map(|(note, excerpt)| note_hit(note, marks(&note.title, &query.tokens), excerpt))
         .collect()
 }
@@ -495,6 +493,60 @@ mod tests {
             whole,
             tokens: whole.split_whitespace().collect(),
         }
+    }
+
+    #[test]
+    fn indexed_notes_show_matching_passages_even_when_many_tasks_rank_first() {
+        use castle_runtime::{LibrarySession, LibrarySessionOptions, RuntimeEvent};
+        use std::{fs, time::Duration};
+
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("library");
+        fs::create_dir_all(library.join("tasks")).unwrap();
+        fs::create_dir_all(library.join("notes")).unwrap();
+        for i in 0..=KIND_LIMIT {
+            fs::write(
+                library.join(format!("tasks/t{i}.md")),
+                format!("---\ntype: task\nschema_version: 1\nid: task_t{i}\ntitle: Cobalt\nstatus: todo\n---\n# Cobalt"),
+            ).unwrap();
+        }
+        fs::write(
+            library.join("notes/northern_route.md"),
+            "# Itinerary\n\nThe opening summary is long enough to be the default excerpt.\n\n## Earlier\n\nSilver key.\n\n## Later\n\nCobalt river.",
+        ).unwrap();
+        let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
+            crate::ui::import_test_project(&library),
+            temp.path(),
+            temp.path().join("cache"),
+        ));
+        let snapshot = loop {
+            if let RuntimeEvent::LibraryReady { snapshot, .. } =
+                events.recv_timeout(Duration::from_secs(10)).unwrap()
+            {
+                break snapshot;
+            }
+        };
+        let client = session.client();
+        let results = find(Some(&client), &snapshot, "cobalt");
+        assert_eq!(results.count(Kind::Tasks), KIND_LIMIT);
+        let hit = results.of(Kind::Notes).next().unwrap();
+        assert!(hit.detail.contains("Cobalt river"), "{}", hit.detail);
+        for text in [
+            "cobalt",
+            "northern_route",
+            "cobalt silver",
+            "itinerary",
+            "missing",
+        ] {
+            let ids = |client| {
+                find(client, &snapshot, text)
+                    .of(Kind::Notes)
+                    .map(|hit| hit.target.clone())
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(ids(Some(&client)), ids(None), "{text}");
+        }
+        session.shutdown();
     }
 
     #[test]

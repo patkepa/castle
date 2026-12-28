@@ -128,6 +128,8 @@ pub struct CompilationDiagnostics {
     #[serde(default)]
     pub wiki_links: Vec<Value>,
     pub record_warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub route_warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone)]

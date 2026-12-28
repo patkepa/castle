@@ -66,8 +66,8 @@ pub use castle_core::{
     folder_label, is_custom_collection, is_library_section, locale_compare, normalize_search_text,
     read_person_fields,
 };
-use castle_index::KnowledgeIndex;
-pub use castle_index::{SearchRequest, SearchResponse};
+use castle_index::SearchScope;
+pub use castle_index::{MAXIMUM_SEARCH_RESULTS, SearchRequest, SearchResponse};
 pub use library_registry::{LibraryRegistry, RecentLibrary};
 pub use playlist_state::{PlaylistFolderState, PlaylistProgress, PlaylistState, PlaylistStore};
 pub use relationship_views::{
@@ -822,6 +822,7 @@ pub struct LibraryClient {
     commands: SyncSender<LibraryCommand>,
 }
 
+pub use castle_core::import_project;
 pub use castle_project::{
     CloudClient, CloudConflict, CloudContent, CloudDevice, CloudEntry, CloudHistory, CloudMember,
     CloudProjectInfo, CloudRequest, InkKind, LivePeer, LiveStroke, LiveView, NoteCaret,
@@ -829,9 +830,6 @@ pub use castle_project::{
     cloud_response_status, merge_canvas, merge_markdown,
 };
 pub use castle_project::{RecoverySummary, import_recovery, is_project};
-pub fn import_project(source: &Path, destination: &Path) -> Result<()> {
-    castle_project::Project::import(source, destination)
-}
 pub fn install_sample_project(source: &Path, destination: &Path) -> Result<()> {
     open_project_on_thread(|| castle_project::Project::install_sample(source, destination))
 }
@@ -977,8 +975,19 @@ impl LibraryClient {
     }
 
     pub fn search(&self, snapshot: &AppSnapshot, request: SearchRequest) -> Result<SearchResponse> {
-        self.search
-            .with_index(snapshot, |index| index.search(request))
+        self.search.with_index(snapshot, |index| {
+            index.search_in(request, SearchScope::AllNotes)
+        })
+    }
+
+    pub fn search_library_notes(
+        &self,
+        snapshot: &AppSnapshot,
+        request: SearchRequest,
+    ) -> Result<SearchResponse> {
+        self.search.with_index(snapshot, |index| {
+            index.search_in(request, SearchScope::LibraryNotes)
+        })
     }
 
     pub fn prepare_search_index(&self, snapshot: &AppSnapshot) -> Result<()> {
@@ -2406,6 +2415,55 @@ mod tests {
                 .contains("Welcome to the Neighborhood Atlas")
         );
         session.shutdown();
+    }
+
+    #[test]
+    fn a_live_save_updates_recents_and_respects_explicit_dates() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let notes = root.join("source/notes");
+        fs::create_dir_all(&notes)?;
+        fs::write(notes.join("old.md"), "# Old\n\nOriginal.")?;
+        fs::File::open(notes.join("old.md"))?
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(946_684_800))?;
+        fs::write(
+            notes.join("new.md"),
+            "---\nupdated: '2001-01-01'\n---\n# New",
+        )?;
+        let project = import_fixture(&root.join("source"));
+        let start = || {
+            LibrarySession::spawn(LibrarySessionOptions::new(
+                &project,
+                root,
+                root.join("cache"),
+            ))
+        };
+        let (session, events) = start();
+        let initial = receive_ready(&events);
+        assert_eq!(initial.recent_notes(1)[0].id, "notes/new");
+        let client = session.client();
+        let edit = |id: &str| -> Result<_> {
+            let note = client.read_source(id)?;
+            client.save_source(SaveSourceInput {
+                note_id: note.note_id,
+                source_file: note.source_file,
+                expected_revision: note.revision,
+                markdown: format!("{}\n\nRevised.", note.markdown),
+            })
+        };
+        edit("notes/old")?;
+        let saved = receive_change(&session, &events);
+        assert_eq!(saved.recent_notes(1)[0].id, "notes/old");
+        edit("notes/new")?;
+        let dated = receive_change(&session, &events);
+        assert_eq!(dated.recent_notes(1)[0].id, "notes/old");
+        assert_eq!(initial.recent_notes(1)[0].id, "notes/new");
+        session.shutdown();
+        let (reopened, events) = start();
+        let fresh = receive_ready(&events);
+        assert_eq!(dated.notes, fresh.notes);
+        reopened.shutdown();
+        Ok(())
     }
 
     #[test]

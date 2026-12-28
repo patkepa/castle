@@ -1,18 +1,19 @@
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
-    sync::{Arc, LazyLock},
+    sync::Arc,
 };
 
-use regex::Regex;
 use serde_json::{Value, json};
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
-use crate::{model::SourceNote, normalization::github_slug, note_links::note_link_spans};
-
-static MARKDOWN_LINK: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"!?\[[^\]]*\]\([^)]+\)").unwrap());
-static INLINE_CODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"`+[^`\r\n]*`+").unwrap());
+use crate::{
+    markdown_math::{contains_offset, literal_ranges},
+    model::SourceNote,
+    normalization::github_slug,
+    note_links::note_link_spans,
+    source_storage::without_markdown_extension,
+};
 
 #[derive(Debug, Clone)]
 pub(crate) struct IndexedNote {
@@ -58,8 +59,8 @@ pub(crate) fn create_index(
             route: note.route.clone(),
             source_file: note.source_file.clone(),
         });
-        let source = without_extension(&note.source_file);
-        let relative = without_extension(&note.relative_path);
+        let source = without_markdown_extension(&note.source_file);
+        let relative = without_markdown_extension(&note.relative_path);
         // The source is already section/relative, and usually also the ID.
         add(&mut index.canonical, normalize_note(source), note_index);
         add(&mut index.canonical, normalize_note(relative), note_index);
@@ -99,20 +100,18 @@ pub(crate) fn transform(
     index: &WikiLinkIndex,
     line_offset: usize,
 ) -> TransformResult {
-    let protected = protected_ranges(content);
+    let protected = literal_ranges(content, true);
     let mut replacements = Vec::<(usize, usize, String)>::new();
     let mut diagnostics = Vec::new();
 
+    let mut position = crate::note_links::LinkPosition::default();
     for link in note_link_spans(content) {
         let whole = link.span;
-        if protected
-            .iter()
-            .any(|(start, end)| whole.start >= *start && whole.start < *end)
-        {
+        if contains_offset(&protected, whole.start) {
             continue;
         }
         let parsed = parse_target(link.contents);
-        let (line, column) = location(content, whole.start);
+        let (line, column) = position.advance(content, whole.start, |text| text.chars().count());
         let line = line + line_offset;
         let embedded = link.embed;
         if parsed.target.is_empty() && parsed.heading.is_empty() {
@@ -229,11 +228,14 @@ pub(crate) fn transform(
     }
 
     let replacement_count = replacements.len();
-    replacements.sort_by_key(|value| std::cmp::Reverse(value.0));
-    let mut transformed = content.to_owned();
+    let mut transformed = String::with_capacity(content.len());
+    let mut copied = 0;
     for (start, end, value) in replacements {
-        transformed.replace_range(start..end, &value);
+        transformed.push_str(&content[copied..start]);
+        transformed.push_str(&value);
+        copied = end;
     }
+    transformed.push_str(&content[copied..]);
     TransformResult {
         content: transformed,
         diagnostics,
@@ -346,40 +348,6 @@ pub(crate) fn resolve_asset(raw: &str, source: &str, index: &WikiLinkIndex) -> R
     }
 }
 
-pub(crate) fn protected_ranges(content: &str) -> Vec<(usize, usize)> {
-    let mut ranges = Vec::new();
-    if content.contains("[[") {
-        ranges.extend(
-            crate::markdown_math::math_ranges(content)
-                .into_iter()
-                .map(|span| (span.start, span.end)),
-        );
-    }
-    let mut offset = 0;
-    let mut fence_start = None;
-    for line in content.split_inclusive('\n') {
-        if line.trim_start().starts_with("```") {
-            if let Some(start) = fence_start.take() {
-                ranges.push((start, offset + line.len()));
-            } else {
-                fence_start = Some(offset);
-            }
-        } else if fence_start.is_none() {
-            for value in MARKDOWN_LINK
-                .find_iter(line)
-                .chain(INLINE_CODE.find_iter(line))
-            {
-                ranges.push((offset + value.start(), offset + value.end()));
-            }
-        }
-        offset += line.len();
-    }
-    if let Some(start) = fence_start {
-        ranges.push((start, content.len()));
-    }
-    ranges
-}
-
 fn diagnostic(
     kind: &str,
     source: &str,
@@ -396,13 +364,6 @@ fn diagnostic(
         "target": target,
         "message": message,
     })
-}
-
-fn location(content: &str, offset: usize) -> (usize, usize) {
-    let prefix = &content[..offset];
-    let line = prefix.bytes().filter(|value| *value == b'\n').count() + 1;
-    let column = prefix.rsplit('\n').next().unwrap_or("").chars().count() + 1;
-    (line, column)
 }
 
 pub(crate) fn asset_url(source: &str) -> String {
@@ -442,7 +403,7 @@ fn escape_label(value: &str) -> String {
 
 pub(crate) fn normalize_note(value: &str) -> String {
     let mut normalized = normalize_common(value);
-    let base = without_extension(&normalized);
+    let base = without_markdown_extension(&normalized);
     normalized.truncate(base.strip_suffix("/index").unwrap_or(base).len());
     normalized
 }
@@ -479,13 +440,6 @@ fn normalize_path(value: &str) -> String {
         }
     }
     parts.join("/")
-}
-
-fn without_extension(value: &str) -> &str {
-    value
-        .strip_suffix(".mdx")
-        .or_else(|| value.strip_suffix(".md"))
-        .unwrap_or(value)
 }
 
 fn add(map: &mut HashMap<String, Vec<usize>>, key: String, value: usize) {
@@ -544,16 +498,16 @@ mod tests {
     #[test]
     fn protects_inline_and_fenced_code() {
         let source = "`[[inline]]`\n```md\n[[fenced]]\n```\n[[visible]]";
-        let ranges = protected_ranges(source);
+        let ranges = literal_ranges(source, true);
         assert!(
             ranges
                 .iter()
-                .any(|(start, end)| &source[*start..*end] == "`[[inline]]`")
+                .any(|span| &source[span.clone()] == "`[[inline]]`")
         );
         assert!(
             ranges
                 .iter()
-                .any(|(start, end)| source[*start..*end].contains("[[fenced]]"))
+                .any(|span| source[span.clone()].contains("[[fenced]]"))
         );
     }
 }

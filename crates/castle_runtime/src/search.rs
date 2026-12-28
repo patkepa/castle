@@ -23,6 +23,14 @@ pub(super) struct LibrarySearch {
 
 impl AppSnapshot {
     pub fn fallback_search(&self, query: &str, limit: usize) -> Vec<&CatalogNote> {
+        self.fallback_matches(query, limit, false)
+    }
+
+    pub fn fallback_library_search(&self, query: &str, limit: usize) -> Vec<&CatalogNote> {
+        self.fallback_matches(query, limit, true)
+    }
+
+    fn fallback_matches(&self, query: &str, limit: usize, library_only: bool) -> Vec<&CatalogNote> {
         let query = normalize_search_text(query);
         let tokens = query.split_whitespace().collect::<Vec<_>>();
         if tokens.is_empty() || limit == 0 {
@@ -44,6 +52,9 @@ impl AppSnapshot {
                     return None;
                 }
                 let note = self.note_by_id(&entry.id)?;
+                if library_only && !castle_core::is_library_section(&note.section) {
+                    return None;
+                }
                 let title = normalize_search_text(&note.title);
                 let score = if title == query {
                     1000

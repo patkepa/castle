@@ -96,6 +96,22 @@ pub(crate) fn source_document(
     }
 }
 
+pub(crate) fn without_markdown_extension(source_file: &str) -> &str {
+    source_file
+        .strip_suffix(".mdx")
+        .or_else(|| source_file.strip_suffix(".md"))
+        .unwrap_or(source_file)
+}
+
+pub(crate) fn source_note_id(source_file: &str, frontmatter: &serde_json::Value) -> String {
+    let id = first_string(frontmatter.get("id"));
+    if id.is_empty() {
+        without_markdown_extension(source_file).to_owned()
+    } else {
+        id
+    }
+}
+
 pub(crate) fn validate_source_identity(
     note_id: &str,
     source_file: &str,
@@ -104,16 +120,7 @@ pub(crate) fn validate_source_identity(
 ) -> Result<()> {
     let parsed =
         parse_markdown(markdown).with_context(|| format!("could not parse {source_file}"))?;
-    let explicit_id = first_string(parsed.frontmatter.get("id"));
-    let derived_id = if explicit_id.is_empty() {
-        source_file
-            .strip_suffix(".mdx")
-            .or_else(|| source_file.strip_suffix(".md"))
-            .unwrap_or(source_file)
-            .to_owned()
-    } else {
-        explicit_id
-    };
+    let derived_id = source_note_id(source_file, &parsed.frontmatter);
     if derived_id != note_id {
         bail!("{source_file}: note id \"{derived_id}\" does not match \"{note_id}\"");
     }
@@ -125,14 +132,27 @@ pub(crate) fn ensure_explicit_note_id(markdown: &str, note_id: &str) -> Result<S
     if !first_string(parsed.frontmatter.get("id")).is_empty() {
         return Ok(markdown.to_owned());
     }
+    let source = markdown.strip_prefix('\u{feff}').unwrap_or(markdown);
+    let bom = &markdown[..markdown.len() - source.len()];
+    let newline = if source
+        .split_once('\n')
+        .is_some_and(|(first, _)| first.ends_with('\r'))
+    {
+        "\r\n"
+    } else {
+        "\n"
+    };
     let encoded_id = serde_json::to_string(note_id)?;
-    if let Some(rest) = markdown.strip_prefix("---\r\n") {
-        return Ok(format!("---\r\nid: {encoded_id}\r\n{rest}"));
+    if crate::frontmatter::split_frontmatter(source).is_some() {
+        if parsed.frontmatter.get("id").is_some() {
+            return replace_note_id(markdown, note_id);
+        }
+        let (_, rest) = source.split_once('\n').unwrap();
+        return Ok(format!("{bom}---{newline}id: {encoded_id}{newline}{rest}"));
     }
-    if let Some(rest) = markdown.strip_prefix("---\n") {
-        return Ok(format!("---\nid: {encoded_id}\n{rest}"));
-    }
-    Ok(format!("---\nid: {encoded_id}\n---\n\n{markdown}"))
+    Ok(format!(
+        "{bom}---{newline}id: {encoded_id}{newline}---{newline}{newline}{source}"
+    ))
 }
 
 /// Gives a note that names its id another one.
@@ -153,14 +173,17 @@ pub(crate) fn replace_note_id(markdown: &str, note_id: &str) -> Result<String> {
 }
 
 pub(crate) fn source_route(source_file: &str) -> String {
-    let without_extension = source_file
-        .strip_suffix(".mdx")
-        .or_else(|| source_file.strip_suffix(".md"))
-        .unwrap_or(source_file);
-    let mut parts = without_extension.split('/');
+    let mut parts = without_markdown_extension(source_file).split('/');
     let section = parts.next().unwrap_or_default();
     let path = parts.map(github_slug).collect::<Vec<_>>().join("/");
     format!("/note/{section}/{path}")
+}
+
+/// Slugs never contain '~'. Use the full path, including the extension, so
+/// the same pair of files gets the same URLs regardless of discovery order.
+pub(crate) fn distinct_route(base: &str, source_file: &str) -> String {
+    let key = format!("{:x}", Sha256::digest(source_file.as_bytes()));
+    format!("{base}~{}", &key[..16])
 }
 
 pub fn source_revision(markdown: &str) -> String {

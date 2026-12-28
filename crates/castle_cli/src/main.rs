@@ -228,7 +228,7 @@ fn main() -> Result<()> {
             ProjectCommand::Import {
                 source,
                 destination,
-            } => castle_project::Project::import(&source, &destination),
+            } => castle_core::import_project(&source, &destination),
             ProjectCommand::Export {
                 project,
                 destination,
@@ -1258,6 +1258,9 @@ fn run(paths: Paths, snapshot: Option<SnapshotOptions>) -> Result<()> {
     }
     for warning in &compilation.diagnostics.record_warnings {
         eprintln!("Castle Record warning: {warning}");
+    }
+    for warning in &compilation.diagnostics.route_warnings {
+        eprintln!("Castle link warning: {warning}");
     }
     let stats = compilation.stats;
     println!(

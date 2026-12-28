@@ -85,6 +85,26 @@ fn live_libraries_require_a_project_file_even_for_test_fixtures() -> Result<()> 
 }
 
 #[test]
+fn import_detects_sources_changed_during_validation() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("source");
+    fs::create_dir(&root)?;
+    fs::write(root.join("note.md"), "original")?;
+    let destination = dir.path().join("library.castle");
+    let result = Project::import_with_validation(&root, &destination, |source| {
+        fs::write(source.join("note.md"), "edited during import")?;
+        Ok(())
+    });
+    assert!(result.is_err());
+    assert!(!destination.exists());
+    assert_eq!(
+        fs::read_to_string(root.join("note.md"))?,
+        "edited during import"
+    );
+    Ok(())
+}
+
+#[test]
 fn round_trip_preserves_documents_empty_folders_and_shared_payloads() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("source");

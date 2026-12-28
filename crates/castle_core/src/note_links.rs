@@ -22,6 +22,29 @@ pub(crate) struct NoteLinkSpan<'a> {
     pub contents: &'a str,
 }
 
+/// Matches arrive in byte order. Diagnostics count Unicode scalars, while
+/// the editor addresses backlink columns in UTF-16 code units.
+#[derive(Default)]
+pub(crate) struct LinkPosition {
+    offset: usize,
+    line: usize,
+    column: usize,
+}
+
+impl LinkPosition {
+    pub fn advance(&mut self, source: &str, at: usize, width: fn(&str) -> usize) -> (usize, usize) {
+        let skipped = &source[self.offset..at];
+        if let Some((_, tail)) = skipped.rsplit_once('\n') {
+            self.line += skipped.matches('\n').count();
+            self.column = width(tail);
+        } else {
+            self.column += width(skipped);
+        }
+        self.offset = at;
+        (self.line + 1, self.column + 1)
+    }
+}
+
 pub(crate) fn note_link_spans(source: &str) -> impl Iterator<Item = NoteLinkSpan<'_>> {
     let mut from = 0;
     std::iter::from_fn(move || {
@@ -84,14 +107,13 @@ impl NoteLinkIndex {
                 if !other.content.contains("[[") {
                     return false;
                 }
-                let protected = LazyCell::new(|| wiki_links::protected_ranges(&other.content));
+                let protected =
+                    LazyCell::new(|| crate::markdown_math::literal_ranges(&other.content, true));
                 note_link_spans(&other.content).any(|link| {
                     let target = wiki_links::parse_target(link.contents).target;
                     !target.is_empty()
                         && wiki_links::normalize_note(&target) == title
-                        && !protected
-                            .iter()
-                            .any(|&(from, to)| (from..to).contains(&link.span.start))
+                        && !crate::markdown_math::contains_offset(&protected, link.span.start)
                         && matches!(self.resolve(link.contents, link.embed, &other.source_file),
                         Some(ResolvedNoteLink::Note { route, .. }) if route == note.route)
                 })

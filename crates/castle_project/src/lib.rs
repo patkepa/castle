@@ -260,6 +260,16 @@ impl Project {
     }
 
     pub fn import(root: &Path, dest: &Path) -> Result<()> {
+        Self::import_with_validation(root, dest, |_| Ok(()))
+    }
+
+    /// Validate the sources between the two import scans so a concurrent
+    /// edit cannot replace an already checked document before it is stored.
+    pub fn import_with_validation(
+        root: &Path,
+        dest: &Path,
+        validate: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<()> {
         ensure!(root.is_dir(), "Choose a library directory");
         let root = root.canonicalize()?;
         let parent = destination_parent(dest)?;
@@ -272,6 +282,7 @@ impl Project {
         let path = output.path().to_owned();
         let project = Self::connect(&path, true)?;
         let before = scan(&root)?;
+        validate(&root)?;
         project.apply(&root, &BTreeMap::new(), &before, &HashMap::new())?;
         ensure!(
             before == scan(&root)?,
