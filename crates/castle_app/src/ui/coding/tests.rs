@@ -1158,7 +1158,10 @@ fn canceling_auto_resume_keeps_the_chat_idle(cx: &mut gpui::TestAppContext) {
                 }),
                 cx,
             );
-            for error in ["Connection lost", "You’ve hit your limit"] {
+            for error in [
+                "Connection lost",
+                "You've hit your 5-hour limit · resets 5am (Europe/Warsaw)",
+            ] {
                 let t = app.coding.current_mut();
                 let key = t.key();
                 t.id = Some("original".into());

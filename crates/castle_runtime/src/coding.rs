@@ -27,6 +27,22 @@ pub use crate::ai::cli::{
 
 pub type Key = u64;
 
+/// Only apply to a failed turn's provider error, never to assistant text.
+pub fn is_usage_limit(error: &str) -> bool {
+    let error = error.to_ascii_lowercase();
+    [
+        "usage limit",
+        "hit your limit",
+        "hit your 5-hour limit",
+        "hit your weekly limit",
+        "rate limit",
+        "rate_limit",
+        "usage_limit",
+    ]
+    .iter()
+    .any(|phrase| error.contains(phrase))
+}
+
 #[derive(Clone, Debug)]
 pub struct Workspace {
     path: PathBuf,

@@ -48,17 +48,7 @@ impl Thread {
         if self.activity != Activity::Working || self.id.is_none() {
             return false;
         }
-        let error = error.to_ascii_lowercase();
-        if ![
-            "usage limit",
-            "hit your limit",
-            "rate limit",
-            "rate_limit",
-            "usage_limit",
-        ]
-        .iter()
-        .any(|phrase| error.contains(phrase))
-        {
+        if !castle_runtime::coding::is_usage_limit(error) {
             return false;
         }
         let now = Local::now().timestamp();

@@ -509,7 +509,11 @@ impl<'a> Host<'a> {
         };
         let mut after = None;
         if let Some(child) = self.children.get(&key) {
-            let same = launch.as_ref().is_none_or(|launch| *launch == child.launch);
+            // After a quota failure the long-lived CLI can fail its next init.
+            // Reopen the stored conversation before sending the next prompt once.
+            let same = launch
+                .as_ref()
+                .is_none_or(|launch| !child.session.limited && *launch == child.launch);
             if same || child.session.busy() {
                 return self.children.get_mut(&key).map(|c| &mut c.session);
             }

@@ -63,6 +63,7 @@ pub(super) struct Session<'a> {
     ready: bool,
     /// The CLI reported another account. Nothing was sent with it.
     pub(super) account_changed: bool,
+    pub(super) limited: bool,
     sequence: u64,
     pending: HashMap<String, Pending>,
     // Requests made before the CLI is ready.
@@ -169,6 +170,7 @@ impl<'a> Session<'a> {
             started: Instant::now(),
             ready: false,
             account_changed: false,
+            limited: false,
             sequence: 0,
             pending: HashMap::new(),
             later: vec![],
@@ -410,6 +412,7 @@ impl<'a> Session<'a> {
                 self.update(Update::TurnId(last));
             }
         }
+        self.limited = error.as_deref().is_some_and(crate::coding::is_usage_limit);
         self.update(Update::Finished(error));
     }
 
