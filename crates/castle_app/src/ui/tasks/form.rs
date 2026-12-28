@@ -34,6 +34,7 @@ use crate::{
     },
 };
 
+mod entry;
 mod inspector;
 mod recovery;
 mod summary;
@@ -111,7 +112,7 @@ impl TaskForm {
         fields: TaskFields,
         editing: Option<(String, String)>,
         mode: FormMode,
-        library: Option<&AppSnapshot>,
+        app: &CastleApp,
         window: &mut Window,
         cx: &mut Context<CastleApp>,
     ) -> Self {
@@ -139,20 +140,31 @@ impl TaskForm {
         let inputs = std::array::from_fn(|index| {
             let (id, label, placeholder) = FIELDS[index];
             if id == "task-description" {
-                let task = editing
-                    .as_ref()
-                    .and_then(|(id, _)| library?.tasks.iter().find(|task| task.id == *id));
+                let task = editing.as_ref().and_then(|(id, _)| {
+                    app.library_state
+                        .snapshot()?
+                        .tasks
+                        .iter()
+                        .find(|task| task.id == *id)
+                });
                 let note_id = task.map_or("", |task| task.note_id.as_str());
                 return FieldInput::markdown(&original[index], label, note_id, cx);
             }
             let input = cx.new(|cx| {
-                let placeholder = quick
-                    .then(|| quick::placeholder(index))
-                    .flatten()
-                    .unwrap_or(placeholder);
-                let mut input =
-                    TextInput::new(cx, TextInputKind::FormField(id), placeholder).label(label);
-                input.set_plain(quick && quick::PLAIN.contains(&index));
+                let placeholder = if mode == FormMode::QuickAdd && index == 0 {
+                    "Book venue tomorrow 9am #event"
+                } else if quick {
+                    quick::placeholder(index).unwrap_or(placeholder)
+                } else {
+                    placeholder
+                };
+                let mut input = TextInput::new(cx, TextInputKind::FormField(id), placeholder)
+                    .label(label)
+                    .with_cursor((!app.on_phone()).then(|| app.brick.clone()));
+                input.set_plain(
+                    (quick && quick::PLAIN.contains(&index))
+                        || (mode == FormMode::QuickAdd && index == 0),
+                );
                 input.set_text(&original[index], cx);
                 input
             });
@@ -478,14 +490,7 @@ impl CastleApp {
                 None,
             )
         };
-        let form = TaskForm::new(
-            fields,
-            editing,
-            mode,
-            self.library_state.snapshot().map(AsRef::as_ref),
-            window,
-            cx,
-        );
+        let form = TaskForm::new(fields, editing, mode, self, window, cx);
         let focus = match mode {
             FormMode::Inline(InspectorField::Schedule) => 2,
             FormMode::Inline(InspectorField::Estimate) => 5,
@@ -633,23 +638,12 @@ impl CastleApp {
         layout: super::PanelLayout,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let compact = form.mode == FormMode::QuickAdd;
         let desktop = layout == super::PanelLayout::Sidebar;
-        let today = Local::now().date_naive();
-        let parsed = compact.then(|| parse::parse_quick(form.inputs[0].text(cx), today));
-        let schedule = parsed
-            .as_ref()
-            .and_then(|typed| quick::suggested_schedule(form, typed, today, cx));
-        let show_time = schedule.is_none() && !form.inputs[3].text(cx).is_empty();
-        let fields = form
-            .inputs
+        let fields = FIELDS
             .iter()
             .enumerate()
-            .filter(|(index, _)| {
-                !compact || matches!(index, 0 | 2 | 7) || (*index == 3 && show_time)
-            })
-            .map(|(index, input)| {
-                let mut field = div()
+            .map(|(index, (_, label, _))| {
+                div()
                     .flex_none()
                     .flex()
                     .flex_col()
@@ -658,138 +652,43 @@ impl CastleApp {
                         div()
                             .text_xs()
                             .text_color(rgb(TEXT_SECONDARY))
-                            .child(FIELDS[index].1),
+                            .child(*label),
                     )
                     .child(
-                        if index == 2
-                            && let Some(label) = &schedule
-                        {
-                            Button::new("edit-parsed-date")
-                                .small()
-                                .w_full()
-                                .label(label.clone())
-                                .accessibility_label(format!("Edit due date, {label}"))
-                                .tooltip("Edit due date")
-                                .disabled(form.busy)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    if let Some(form) = this.editable_task_form() {
-                                        quick::apply_typed_details(form, cx);
-                                        form.inputs[2].focus_handle(cx).focus(window, cx);
-                                    }
-                                }))
-                                .into_any_element()
-                        } else {
-                            div()
-                                .h(px(if index == 1 { 95. } else { 28. }))
-                                .child(form.input(index, self, cx))
-                                .into_any_element()
-                        },
-                    );
-                if index == 0
-                    && let Some(typed) = &parsed
-                {
-                    let tags = quick::tag_preview(typed, form, cx);
-                    if !tags.is_empty() {
-                        field = field.child(
-                            Button::new("edit-parsed-tags")
-                                .debug_selector(|| "task-tag-preview".into())
-                                .ghost()
-                                .xsmall()
-                                .accessibility_label(format!("Edit tags, {tags}"))
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .text_xs()
-                                        .text_color(rgb(ACCENT_HOVER))
-                                        .child(tags),
-                                )
-                                .disabled(form.busy)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    if let Some(form) = this.editable_task_form() {
-                                        quick::apply_typed_details(form, cx);
-                                        form.mode = FormMode::Full;
-                                        form.inputs[6].focus_handle(cx).focus(window, cx);
-                                        cx.notify();
-                                    }
-                                })),
-                        );
-                    } else if input.text(cx).is_empty() {
-                        field = field.child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(MUTED))
-                                .child("Try “Book venue tomorrow 9am #event”"),
-                        );
-                    }
-                }
-                if compact && index == 2 {
-                    field = field.child(self.task_date_choices(cx));
-                }
-                if compact && index == 7 {
-                    let names = self.task_group_names();
-                    if !names.is_empty() {
-                        let group = input.clone();
-                        field = field.child(
-                            Button::new("pick-task-group")
-                                .small()
-                                .ghost()
-                                .disabled(form.busy)
-                                .label("Choose group")
-                                .dropdown_caret(true)
-                                .dropdown_menu(move |menu, _, _| {
-                                    std::iter::once(String::new())
-                                        .chain(names.iter().cloned())
-                                        .fold(menu, |menu, name| {
-                                            let group = group.clone();
-                                            menu.item(
-                                                PopupMenuItem::new(if name.is_empty() {
-                                                    "Inbox".to_owned()
-                                                } else {
-                                                    name.clone()
-                                                })
-                                                .on_click(move |_, _, cx| {
-                                                    group.set_text(&name, cx)
-                                                }),
-                                            )
-                                        })
-                                }),
-                        );
-                    }
-                }
-                field
+                        div()
+                            .h(px(if index == 1 { 95. } else { 28. }))
+                            .child(form.input(index, self, cx)),
+                    )
             })
             .collect::<Vec<_>>();
         let body = div()
             .id("task-form-fields")
             .min_h_0()
             .flex_1()
-            .when(compact && desktop, |fields| fields.flex_initial())
             .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap_3()
             .pr_1()
             .children(fields)
-            .when(!compact, |body| {
-                body.child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(TEXT_SECONDARY))
-                        .child("Status"),
-                )
-                .child(
-                    div().h(px(32.)).flex_none().child(
-                        Select::new(&form.status_picker)
-                            .id("task-status")
-                            .accessibility_label("Task status")
-                            .small()
-                            .w_full()
-                            .disabled(form.busy),
-                    ),
-                )
-                .child(self.task_schedule_choices(form, cx))
-                .child(self.render_task_relations(form, library, cx))
-            });
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(TEXT_SECONDARY))
+                    .child("Status"),
+            )
+            .child(
+                div().h(px(32.)).flex_none().child(
+                    Select::new(&form.status_picker)
+                        .id("task-status")
+                        .accessibility_label("Task status")
+                        .small()
+                        .w_full()
+                        .disabled(form.busy),
+                ),
+            )
+            .child(self.task_schedule_choices(form, cx))
+            .child(self.render_task_relations(form, library, cx));
         self.task_panel("task-form-panel", layout)
             .p(px(PANEL_INSET))
             .gap_3()
@@ -815,12 +714,16 @@ impl CastleApp {
             })
     }
 
-    fn task_date_choices(&self, cx: &mut Context<Self>) -> Div {
+    fn task_date_choices(&self, busy: bool, cx: &mut Context<Self>) -> Div {
         div().flex().flex_wrap().gap_1().children(
             quick::date_choices(Local::now().date_naive()).map(|(label, date)| {
                 Button::new(label)
+                    .disabled(busy)
                     .ghost()
                     .xsmall()
+                    .when(self.on_tablet(), |action| {
+                        action.h(self.metrics().course).text_size(px(UI_SIZE))
+                    })
                     .label(label)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(form) = this.editable_task_form() {
@@ -842,17 +745,17 @@ impl CastleApp {
             .flex()
             .items_center()
             .gap_2()
-            .when(form.mode == FormMode::QuickAdd, |actions| {
+            .when(form.is_entry(), |actions| {
                 actions.child(
                     Button::new("expand-task-form")
                         .small()
                         .ghost()
                         .label("More")
+                        .h(self.metrics().course)
                         .disabled(form.busy)
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(form) = this.editable_task_form() {
-                                quick::apply_typed_details(form, cx);
-                                form.mode = FormMode::Full;
+                                form.expand(cx);
                                 cx.notify();
                             }
                         })),
@@ -864,6 +767,7 @@ impl CastleApp {
                     .small()
                     .ghost()
                     .label("Cancel")
+                    .when(form.is_entry(), |action| action.h(self.metrics().course))
                     .disabled(form.busy)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.close_task_overlays(cx);
@@ -882,6 +786,7 @@ impl CastleApp {
                     },
                     cx,
                 )
+                .when(form.is_entry(), |action| action.h(self.metrics().course))
                 .disabled(form.busy)
                 .on_click(cx.listener(|this, _, window, cx| this.submit_task_form(window, cx))),
             )

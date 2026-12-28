@@ -10,7 +10,10 @@ use gpui::{
 };
 use unicode_segmentation::GraphemeCursor;
 
-use super::form_factor::FormFactor;
+use super::{
+    brick::{Brick, Place},
+    form_factor::FormFactor,
+};
 use crate::theme::{ACCENT, FIELD, MUTED, PANEL, TEXT, UI_SIZE};
 
 const EDITOR_LINE_HEIGHT: f32 = 22.0;
@@ -120,6 +123,7 @@ pub(crate) struct TextInput {
     fill_width: bool,
     /// Draws a single-line input as bare text, without a field's frame.
     plain: bool,
+    brick: Option<Brick>,
 }
 
 impl TextInput {
@@ -138,6 +142,7 @@ impl TextInput {
             selection_reversed: false,
             fill_width: false,
             plain: false,
+            brick: None,
             marked_range: None,
             kind,
             line_starts: vec![0],
@@ -154,6 +159,12 @@ impl TextInput {
 
     pub(super) fn set_placeholder(&mut self, text: &'static str) {
         self.placeholder = text.into();
+    }
+
+    /// Let a field on the page take the white when it gains focus.
+    pub(super) fn with_cursor(mut self, brick: Option<Brick>) -> Self {
+        self.brick = brick;
+        self
     }
 
     pub(crate) fn label(mut self, label: impl Into<SharedString>) -> Self {
@@ -1171,11 +1182,29 @@ impl Element for TextLineElement {
                             bounds.left() + shaped.x_for_index(local_cursor),
                             bounds.top(),
                         ),
-                        size(px(1.5), bounds.size.height),
+                        size(
+                            px(
+                                if input.brick.is_some() && local_cursor == shaped.text.len() {
+                                    9.
+                                } else {
+                                    1.5
+                                },
+                            ),
+                            bounds.size.height,
+                        ),
                     ),
                     rgb(ACCENT),
                 )
             });
+        if let (Some(brick), Some(caret)) = (&input.brick, &cursor)
+            && input.focus_handle.is_focused(window)
+        {
+            brick.offer(
+                Place::Caret(self.input.entity_id().as_u64()),
+                caret.bounds,
+                window,
+            );
+        }
         let selection = intersect_range(&input.selected_range, &byte_range).map(|selected| {
             fill(
                 Bounds::from_corners(
@@ -1188,7 +1217,7 @@ impl Element for TextLineElement {
                         bounds.bottom(),
                     ),
                 ),
-                rgba(0x3d7dba55),
+                rgba((ACCENT << 8) | 0x55),
             )
         });
         let matches = input
@@ -1207,7 +1236,7 @@ impl Element for TextLineElement {
                             bounds.bottom(),
                         ),
                     ),
-                    rgba(0xd29b3855),
+                    rgba((TEXT << 8) | 0x44),
                 )
             })
             .collect();
@@ -1232,6 +1261,7 @@ impl Element for TextLineElement {
     ) {
         let input = self.input.read(cx);
         let focus_handle = input.focus_handle.clone();
+        let brick = input.brick.clone();
         let is_cursor_line = input.line_for_offset(input.cursor_offset()) == self.line;
         if is_cursor_line {
             window.handle_input(
@@ -1259,7 +1289,16 @@ impl Element for TextLineElement {
         if focus_handle.is_focused(window)
             && let Some(cursor) = prepaint.cursor.take()
         {
-            window.paint_quad(cursor);
+            if let Some(brick) = brick {
+                brick.paint_at(
+                    &Place::Caret(self.input.entity_id().as_u64()),
+                    cursor.bounds,
+                    px(2.),
+                    window,
+                );
+            } else {
+                window.paint_quad(cursor);
+            }
         }
         let byte_range = prepaint.byte_range.clone();
         self.input.update(cx, |input, _| {

@@ -49,6 +49,14 @@ Green and magenta appear only on moving edges. **Glitch Off** moves one piece.
 **Reduce Motion** skips the trip. Inactive windows outline the selection.
 Offline sync dims the light. Stop requesting frames when movement ends.
 
+Use [`brick::heading`](crates/castle_app/src/ui/brick/flick.rs) for changing
+inspector titles. Letters change weight briefly while keeping their positions
+and line breaks. When a task becomes unblocked, its crack closes and the title
+regains that space. Skip both effects with Glitch Off or Reduce Motion.
+
+A [new task](crates/castle_app/src/ui/tasks/form/entry.rs) starts above the list
+or board. Its caret takes the white. More opens the full editor on the same draft.
+
 Mac and iPad share the top bar and sidebar. [iPhone](crates/castle_app/src/ui/phone/mod.rs)
 uses the same theme with bottom tabs and per-tab history. Use
 [`self.metrics()` and `self.policy()`](crates/castle_app/src/ui/form_factor.rs)

@@ -73,10 +73,7 @@ use gpui::{
     Window, div, prelude::*, px, rgb,
 };
 
-use gpui_kit::component::{
-    Disableable,
-    button::{Button, ButtonVariants},
-};
+use gpui_kit::component::button::{Button, ButtonVariants};
 
 use crate::{library_state::LibraryState, route::Route, theme::*};
 use actions::FocusSearch;
@@ -985,7 +982,7 @@ impl CastleApp {
                 main.child(self.render_tasks_toolbar(window, cx))
             })
             .when(show_project, |main| {
-                main.children(self.library_entry_form(cx))
+                main.children(self.library_entry_form(window, cx))
             })
             .when_some(self.library_state.preferences_error(), |main, error| {
                 main.child(
@@ -1089,7 +1086,6 @@ impl CastleApp {
     fn render_note_toolbar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let editing = self.editor.is_some();
         let bundled_help = self.showing_bundled_help();
-        let dirty = self.has_dirty_editor(cx);
         let toolbar = self
             .page_toolbar(window, cx)
             .id("note-toolbar")
@@ -1107,35 +1103,8 @@ impl CastleApp {
                     ),
                 )
             });
+        // Source mode keeps Read and Save with the draft status, on every device.
         self.document_drag_source(toolbar, cx)
-            .when(editing, |toolbar| {
-                toolbar.child(
-                    self.on_stone(
-                        controls::choice_button("note-read-mode", "Read", true, cx)
-                            .on_click(cx.listener(|this, _, _, cx| this.request_close_editor(cx))),
-                    ),
-                )
-            })
-            .when(editing, |toolbar| {
-                toolbar.child(
-                    self.on_stone(
-                        controls::choice_button(
-                            "save-note",
-                            if dirty { "Save" } else { "Saved" },
-                            dirty,
-                            cx,
-                        )
-                        .disabled(
-                            !dirty
-                                || !self
-                                    .editor
-                                    .as_ref()
-                                    .is_some_and(editor::NoteEditor::can_save),
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.save_editor(cx))),
-                    ),
-                )
-            })
             .when(!editing && bundled_help, |toolbar| {
                 toolbar.child(self.on_stone(
                     controls::choice_button("customize-help", "Customize", true, cx).on_click(
@@ -1170,9 +1139,9 @@ impl CastleApp {
                 .render_library(library, &self.route, &self.library_scroll, window, cx)
                 .into_any_element(),
             Route::Note(note_id) => self.render_note(library, note_id, heading, window, cx),
-            Route::Code if self.policy().remote_agents => {
-                self.render_remote_agents(false, cx).into_any_element()
-            }
+            Route::Code if self.policy().remote_agents => self
+                .render_remote_agents(false, window, cx)
+                .into_any_element(),
             Route::Code => self.render_code(window, cx).into_any_element(),
             Route::Tasks => self.render_tasks(window, cx),
             Route::Canvas => self.render_canvas(library, window, cx).into_any_element(),

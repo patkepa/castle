@@ -227,7 +227,11 @@ impl CastleApp {
         let place = Place::Task(id.clone().into());
         let on_white = self.brick.is_on(&place);
         let selected = self.task_selected(&id);
-        let stone = self.brick.stone(selected.then_some(place)).base(CARD);
+        let composing = self.tasks.form.as_ref().is_some_and(|form| form.is_entry());
+        let stone = self
+            .brick
+            .stone((selected && !composing).then_some(place))
+            .base(CARD);
         let card = self
             .task_card_face(task, today, Some(stone), on_white)
             .id(card_id.clone())
@@ -335,7 +339,7 @@ impl CastleApp {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child(stone::steps(task, on_white).ml_0())
+                            .child(stone::steps(task, on_white))
                             .child(stone::due_tag(task, today, on_white)),
                     )
                 },

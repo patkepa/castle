@@ -12,6 +12,37 @@ use crate::{
 const TYPING: f32 = 12.;
 
 impl CastleApp {
+    /// A self-contained action in a wrapping toolbar. The whole stone is the
+    /// hit target, including the padding around its label.
+    pub(in crate::ui) fn page_button(
+        &self,
+        id: impl Into<gpui::SharedString>,
+        label: impl Into<gpui::SharedString>,
+        prominent: bool,
+        cx: &App,
+    ) -> gpui_kit::component::button::Button {
+        let id = id.into();
+        let label = label.into();
+        let face = self
+            .brick
+            .stone(None)
+            .base(if prominent { SELECTED } else { 4. });
+        crate::ui::controls::stone_button(id.clone(), cx)
+            .debug_selector(move || id.to_string())
+            .accessibility_label(label.clone())
+            .relative()
+            .px_0()
+            .h(self.metrics().course)
+            .child(face)
+            .child(
+                crate::ui::controls::words(label)
+                    .px(px(15.))
+                    .min_w_0()
+                    .truncate()
+                    .text_color(rgb(if prominent { TEXT } else { QUIET })),
+            )
+    }
+
     /// Holds a row of stones. When they don't fit, they start another row.
     pub(in crate::ui) fn course(&self) -> Div {
         div().w_full().flex_none().flex().flex_wrap().gap(px(GAP))

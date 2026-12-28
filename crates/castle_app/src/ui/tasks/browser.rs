@@ -348,7 +348,7 @@ impl CastleApp {
         today: NaiveDate,
         reveal: bool,
         covered: bool,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let rows = list_rows(tasks, today, &self.tasks);
@@ -419,6 +419,7 @@ impl CastleApp {
                         let on_white = self.brick.is_on(&place);
                         let completing = self.tasks.completing.get(&id);
                         let remaining = completing.map_or(1., |completion| completion.remaining);
+                        let crack = stone::Crack::animated(task, window, cx);
                         let row = task_row_frame()
                             .when(completing.is_some(), |row| {
                                 row.h(px(ROW_HEIGHT * remaining))
@@ -443,10 +444,10 @@ impl CastleApp {
                                         stone.bg(rgba(brick::POINTED))
                                     }),
                             )
-                            .child(stone::cuts(task))
+                            .child(stone::cuts(task, crack))
                             .child(self.task_checkbox(task, on_white, cx))
                             .child(
-                                self.task_row_content(task, today, on_white)
+                                self.task_row_content(task, today, on_white, crack)
                                     .id(SharedString::from(format!("open-task-{id}")))
                                     .tab_index(0)
                                     .cursor_pointer()
@@ -501,11 +502,17 @@ impl CastleApp {
             .bg(rgb(brick::HELD))
             .rounded(brick::CORNER)
             .child(stone::task_mark(task, false))
-            .child(self.task_row_content(task, today, false))
+            .child(self.task_row_content(task, today, false, stone::Crack::for_task(task)))
     }
 
     /// Everything in a list row after its checkbox.
-    fn task_row_content(&self, task: &Task, today: NaiveDate, on_white: bool) -> Div {
+    fn task_row_content(
+        &self,
+        task: &Task,
+        today: NaiveDate,
+        on_white: bool,
+        crack: stone::Crack,
+    ) -> Div {
         let all = self
             .library_state
             .snapshot()
@@ -546,7 +553,7 @@ impl CastleApp {
                     .text_color(rgb(if on_white { FADED_INK } else { MUTED }))
                     .children(next),
             )
-            .child(stone::steps(task, on_white))
+            .child(stone::steps(task, on_white).ml(px(crack.room)))
             .child(stone::due_column(task, today, on_white).ml(px(2.)))
     }
 

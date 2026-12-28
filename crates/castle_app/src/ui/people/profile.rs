@@ -254,7 +254,7 @@ impl CastleApp {
                     .font_family(HEAD_FONT)
                     .text_size(px(21.))
                     .line_height(px(27.))
-                    .child(node.label.clone()),
+                    .child(crate::ui::brick::heading(node.label.clone())),
             )
             .child(
                 div()

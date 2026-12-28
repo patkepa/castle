@@ -162,7 +162,9 @@ impl CastleApp {
                 PhoneTab::Documents => self
                     .render_phone_documents(library, heading, window, cx)
                     .into_any_element(),
-                PhoneTab::Agents => self.render_remote_agents(beneath, cx).into_any_element(),
+                PhoneTab::Agents => self
+                    .render_remote_agents(beneath, window, cx)
+                    .into_any_element(),
                 PhoneTab::People => self
                     .render_phone_people(library, beneath, cx)
                     .into_any_element(),

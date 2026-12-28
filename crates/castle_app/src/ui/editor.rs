@@ -4,11 +4,12 @@ use gpui::{AnyElement, Context, Entity, Focusable, FontWeight, Window, div, prel
 use super::{
     CastleApp, Navigation,
     actions::{Cancel, FindNext, FindPrevious, SaveNote, ToggleEdit},
-    markdown_help,
+    brick, markdown_help,
     note_editor::session::{Leave, OpenNote, editable_in_place},
     text_input::{TextInput, TextInputKind},
 };
 use crate::{route::Route, theme::*};
+use gpui_kit::component::Disableable;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EditorPhase {
@@ -186,8 +187,17 @@ impl CastleApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let buffer = cx.new(|cx| TextInput::new(cx, TextInputKind::Editor, "Markdown source"));
-        let find_input = cx.new(|cx| TextInput::new(cx, TextInputKind::Find, "Find in source…"));
+        let cursor = (!self.on_phone()).then(|| self.brick.clone());
+        let buffer = cx.new(|cx| {
+            TextInput::new(cx, TextInputKind::Editor, "Markdown source").with_cursor(cursor.clone())
+        });
+        let find_input = cx.new(|cx| {
+            let mut field = TextInput::new(cx, TextInputKind::Find, "Find in source…")
+                .with_cursor(cursor)
+                .fill_width();
+            field.set_plain(true);
+            field
+        });
         buffer.update(cx, |buffer, cx| {
             buffer.set_text(document.markdown.clone(), cx)
         });
@@ -335,12 +345,12 @@ impl CastleApp {
             .filter(|editor| editor.note_id == note_id)?;
         let dirty = editor.dirty(cx);
         let phase_label = match editor.phase {
-            EditorPhase::Loading => "LOADING SOURCE",
-            EditorPhase::Ready if dirty => "UNSAVED CHANGES",
-            EditorPhase::Ready => "SOURCE IS SAVED",
-            EditorPhase::Saving => "SAVING",
-            EditorPhase::Conflict => "SAVE CONFLICT",
-            EditorPhase::Failed => "EDITOR ERROR",
+            EditorPhase::Loading => "Loading source…",
+            EditorPhase::Ready if dirty => "Unsaved changes",
+            EditorPhase::Ready => "Source saved",
+            EditorPhase::Saving => "Saving…",
+            EditorPhase::Conflict => "Save conflict",
+            EditorPhase::Failed => "Editor error",
         };
         let mut page = div()
             .id("source-editor")
@@ -355,37 +365,46 @@ impl CastleApp {
                 div()
                     .max_w(px(960.0))
                     .mx_auto()
-                    .when(self.metrics().controls_fill_width, |bar| bar.w_full())
+                    .w_full()
                     .px(self.metrics().editor_bar_inset_x)
                     .pt(self.metrics().editor_bar_top)
-                    .pb_4()
+                    .pb(px(brick::GAP))
                     .child(
-                        div()
-                            .flex()
+                        self.course()
                             .items_center()
-                            .gap_3()
                             .child(
-                                div()
-                                    .text_size(px(9.0))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(rgb(if editor.phase == EditorPhase::Conflict {
-                                        0xd28c55
-                                    } else {
-                                        ACCENT_HOVER
-                                    }))
-                                    .child(phase_label),
+                                self.on_stone(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(UI_SIZE))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(
+                                            if matches!(
+                                                editor.phase,
+                                                EditorPhase::Failed | EditorPhase::Conflict
+                                            ) {
+                                                DANGER
+                                            } else {
+                                                QUIET
+                                            },
+                                        ))
+                                        .child(phase_label),
+                                )
+                                .px(px(14.))
+                                .flex_1()
+                                .min_w(px(95.)),
                             )
-                            .child(div().flex_1())
                             .child(self.editor_button(
                                 "editor-save",
-                                "SAVE",
+                                "Save",
                                 dirty && editor.can_save(),
                                 |this, cx| this.save_editor(cx),
                                 cx,
                             ))
                             .child(self.editor_button(
                                 "editor-close",
-                                "READ",
+                                "Read",
                                 true,
                                 |this, cx| this.request_close_editor(cx),
                                 cx,
@@ -393,37 +412,30 @@ impl CastleApp {
                     )
                     .when_some(editor.message.clone(), |page, message| {
                         page.child(
-                            div()
-                                .mt_3()
-                                .p_3()
-                                .border_1()
-                                .border_color(rgb(if editor.phase == EditorPhase::Conflict {
-                                    0x73482c
-                                } else {
-                                    LINE
-                                }))
-                                .bg(rgb(PANEL))
-                                .text_xs()
-                                .text_color(rgb(TEXT_SECONDARY))
+                            self.brick
+                                .slab()
+                                .mt(px(brick::GAP))
+                                .p(px(14.))
+                                .text_size(px(UI_SIZE))
+                                .line_height(px(UI_LINE))
+                                .text_color(rgb(TEXT))
                                 .child(message),
                         )
                     })
                     .when(editor.confirm_discard, |page| {
                         page.child(
-                            div()
-                                .mt_3()
-                                .flex()
-                                .gap_2()
+                            self.course()
+                                .mt(px(brick::GAP))
                                 .child(self.editor_button(
                                     "discard-draft",
-                                    "DISCARD DRAFT",
+                                    "Discard draft",
                                     true,
                                     |this, cx| this.discard_editor(cx),
                                     cx,
                                 ))
                                 .child(self.editor_button(
                                     "keep-draft",
-                                    "KEEP EDITING",
+                                    "Keep editing",
                                     true,
                                     |this, cx| {
                                         if let Some(editor) = this.editor.as_mut() {
@@ -455,25 +467,26 @@ impl CastleApp {
                     .flex_col()
                     .when_some(editor.find_input.clone(), |editor, find_input| {
                         editor.child(
-                            div()
-                                .flex_none()
-                                .flex()
+                            self.course()
                                 .items_center()
-                                .gap_2()
-                                .pb_3()
-                                .child(find_input)
-                                .child(div().text_xs().text_color(rgb(MUTED)).child(find_summary))
-                                .child(div().flex_1())
+                                .pb(px(brick::GAP))
+                                .child(
+                                    self.on_stone(find_input)
+                                        .px(px(12.))
+                                        .flex_1()
+                                        .min_w(px(108.)),
+                                )
+                                .child(self.on_stone(brick::aside(find_summary)).px(px(10.)))
                                 .child(self.editor_button(
                                     "find-previous",
-                                    "PREVIOUS",
+                                    "Previous",
                                     true,
                                     |this, cx| this.find_editor_match(true, cx),
                                     cx,
                                 ))
                                 .child(self.editor_button(
                                     "find-next",
-                                    "NEXT",
+                                    "Next",
                                     true,
                                     |this, cx| this.find_editor_match(false, cx),
                                     cx,
@@ -494,25 +507,10 @@ impl CastleApp {
         handler: impl Fn(&mut Self, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        div()
-            .id(id)
-            .h(px(28.0))
-            .flex()
-            .items_center()
-            .px_3()
-            .border_1()
-            .border_color(rgb(LINE))
-            .bg(rgb(if enabled { PANEL } else { NAV }))
-            .text_size(px(9.0))
-            .font_weight(FontWeight::BOLD)
-            .text_color(rgb(if enabled { TEXT } else { MUTED }))
-            .when(enabled, |button| {
-                button
-                    .cursor_pointer()
-                    .hover(|style| style.bg(rgb(HOVER)))
-                    .on_click(cx.listener(move |this, _, _, cx| handler(this, cx)))
-            })
-            .child(label)
+        self.page_button(id, label, enabled && id == "editor-save", cx)
+            .disabled(!enabled)
+            .when(!enabled, |button| button.opacity(0.55))
+            .on_click(cx.listener(move |this, _, _, cx| handler(this, cx)))
     }
 
     pub(super) fn toggle_edit(

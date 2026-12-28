@@ -125,6 +125,32 @@ fn the_white_follows_the_group_and_then_the_selected_card(cx: &mut gpui::TestApp
 }
 
 #[gpui::test]
+fn the_draft_caret_takes_the_white_from_a_selected_card(cx: &mut gpui::TestAppContext) {
+    exercise_tasks(cx, |app, cx, session| {
+        show_board(&app, cx, session);
+        settle(cx);
+        assert!(!white(cx).is_empty());
+        cx.update(|window, cx| window.click("new-task", cx));
+        cx.simulate_input("Review");
+        settle(cx);
+        let row = stone(cx, "task-entry-row");
+        assert!(white(cx).is_empty());
+        cx.update(|window, cx| {
+            let form = app.read(cx).tasks.form.as_ref().unwrap();
+            let FieldInput::Plain(input) = &form.inputs[0] else {
+                panic!("title field")
+            };
+            assert!(
+                app.read(cx)
+                    .brick
+                    .is_on(&crate::ui::brick::Place::Caret(input.entity_id().as_u64()))
+            );
+            assert!(row.contains(&window.find("submit-task-form").bounds().center()));
+        });
+    });
+}
+
+#[gpui::test]
 fn reduced_motion_moves_the_white_at_once(cx: &mut gpui::TestAppContext) {
     exercise_tasks(cx, |_, cx, _| {
         cx.update(|_, cx| cx.set_reduce_motion(true));

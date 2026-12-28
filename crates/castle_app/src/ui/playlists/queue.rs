@@ -6,12 +6,11 @@ use gpui::{
     rgb,
 };
 
-use super::{
-    CastleApp, Entry, PlaylistFolder, playlist_control, progress_indicator, queue_with_active,
-};
+use super::{CastleApp, Entry, PlaylistFolder, progress_indicator, queue_with_active};
 use crate::{
     theme::MUTED,
     ui::actions::{LibraryDown, LibraryUp, PlaylistQueueFirst, PlaylistQueueLast},
+    ui::brick::{self, Place},
 };
 
 #[derive(Default)]
@@ -130,13 +129,18 @@ impl CastleApp {
         div()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap(px(brick::GAP))
             .min_h_0()
             .w(px(275.))
+            .max_w(gpui::relative(0.46))
             .flex_none()
             .child(
                 div()
-                    .text_sm()
+                    .relative()
+                    .child(self.brick.stone(None))
+                    .px(px(14.))
+                    .py(px(12.))
+                    .text_size(px(crate::theme::UI_SIZE))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(format!("Queue · {}", matching.len())),
             )
@@ -158,7 +162,7 @@ impl CastleApp {
                     .min_h_0()
                     .flex()
                     .flex_col()
-                    .gap_2()
+                    .gap(px(brick::GAP))
                     .on_action(cx.listener(|this, _: &LibraryUp, window, cx| {
                         this.move_playlist_queue_focus(Move::Previous, window, cx);
                     }))
@@ -177,26 +181,35 @@ impl CastleApp {
                         let video = entry.video.clone();
                         let poster =
                             self.render_playlist_poster(&entry.video, Some(px(72.)), 42., cx);
-                        let row = playlist_control(
-                            SharedString::from(format!("playlist-entry-{id}")),
-                            &library.notes[entry.note].title,
-                            id == active.id,
-                        )
-                        .track_focus(focus)
-                        .flex_none()
-                        .child(
-                            div().flex().items_center().gap_2().child(poster).child(
-                                div()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .line_clamp(2)
-                                    .child(library.notes[entry.note].title.clone()),
-                            ),
-                        )
-                        .children(self.playlists.state.videos.get(&id).map(progress_indicator))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.select_playlist_video(&folder, &id, &video, cx);
-                        }));
+                        let place = (id == active.id).then(|| Place::Video(id.clone().into()));
+                        let lit = place.as_ref().is_some_and(|place| self.brick.is_on(place));
+                        let row = self
+                            .playlist_control(
+                                SharedString::from(format!("playlist-entry-{id}")),
+                                &library.notes[entry.note].title,
+                                place,
+                            )
+                            .track_focus(focus)
+                            .flex_none()
+                            .child(
+                                div().flex().items_center().gap_2().child(poster).child(
+                                    div()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .line_clamp(2)
+                                        .child(library.notes[entry.note].title.clone()),
+                                ),
+                            )
+                            .children(
+                                self.playlists
+                                    .state
+                                    .videos
+                                    .get(&id)
+                                    .map(|progress| progress_indicator(progress, lit)),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.select_playlist_video(&folder, &id, &video, cx);
+                            }));
                         self.playlist_note_context(row, &library.notes[entry.note].id, cx)
                     })),
             )

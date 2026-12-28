@@ -147,7 +147,7 @@ impl CastleApp {
                     .font_family(HEAD_FONT)
                     .text_size(px(21.))
                     .line_height(px(27.))
-                    .child(task.title.clone()),
+                    .child(crate::ui::brick::heading(task.title.clone())),
             )
             .when(editable, |title| {
                 title
@@ -209,7 +209,7 @@ impl CastleApp {
                 .child(property_label(FIELDS[index].1))
                 .child(form.input(index, self, cx))
                 .when(field == InspectorField::Schedule, |row| {
-                    row.child(self.task_date_choices(cx))
+                    row.child(self.task_date_choices(form.busy, cx))
                         .child(property_label("Due time"))
                         .child(form.input(3, self, cx))
                 })

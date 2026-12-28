@@ -462,6 +462,37 @@ fn quick_add_saves_on_return_and_more_keeps_the_draft(cx: &mut gpui::TestAppCont
 }
 
 #[gpui::test]
+fn task_entry_stays_above_the_list_and_releases_it_on_cancel(cx: &mut gpui::TestAppContext) {
+    exercise_tasks(cx, |app, cx, _| {
+        for width in [1120., 840.] {
+            cx.simulate_resize(gpui::size(px(width), px(660.)));
+            cx.update(|window, cx| {
+                window.render_frame(cx);
+                window.click("new-task", cx);
+                window.input("Check the draft", cx);
+                window.render_frame(cx);
+                assert!(
+                    app.read(cx).tasks.form.as_ref().unwrap().inputs[0]
+                        .focus_handle(cx)
+                        .is_focused(window)
+                );
+            });
+            let row = cx.debug_bounds("task-entry-row").unwrap();
+            let task = cx.debug_bounds("task-list-task_explore_castle").unwrap();
+            assert!(row.bottom() <= task.top());
+            assert_eq!(row.left(), task.left());
+            assert_eq!(row.right(), task.right());
+            cx.update(|window, cx| {
+                assert!(row.contains(&window.find("submit-task-form").bounds().center()));
+                window.click("cancel-task-form", cx);
+                window.render_frame(cx);
+            });
+            assert!(cx.debug_bounds("task-entry-row").is_none());
+        }
+    });
+}
+
+#[gpui::test]
 fn returning_to_tasks_keeps_the_selected_row(cx: &mut gpui::TestAppContext) {
     exercise_tasks(cx, |app, cx, _| {
         cx.update(|window, cx| {

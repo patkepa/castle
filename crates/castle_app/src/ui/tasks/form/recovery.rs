@@ -48,12 +48,7 @@ impl Draft {
         })
     }
 
-    fn resume(
-        self,
-        library: Option<&AppSnapshot>,
-        window: &mut Window,
-        cx: &mut Context<CastleApp>,
-    ) -> TaskForm {
+    fn resume(self, app: &CastleApp, window: &mut Window, cx: &mut Context<CastleApp>) -> TaskForm {
         // Restore inline edits in a full form even when that task is no
         // longer selected. Retain the original revision for conflict checks.
         let mode = if matches!(self.mode, FormMode::Inline(_)) {
@@ -63,7 +58,7 @@ impl Draft {
         };
         let mut initial = self.original.clone();
         initial.status = self.status;
-        let mut form = TaskForm::new(initial, self.editing, mode, library, window, cx);
+        let mut form = TaskForm::new(initial, self.editing, mode, app, window, cx);
         form.original_fields = self.original;
         form.recurrence = self.recurrence;
         form.reminder_minutes = self.reminder;
@@ -185,7 +180,7 @@ impl CastleApp {
         let Some(draft) = self.tasks.forms.offered.pop() else {
             return;
         };
-        let form = draft.resume(self.library_state.snapshot().map(AsRef::as_ref), window, cx);
+        let form = draft.resume(self, window, cx);
         window.focus(&form.inputs[0].focus_handle(cx), cx);
         self.tasks.form = Some(form);
         self.journal_task_form(cx);

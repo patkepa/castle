@@ -10,7 +10,7 @@ use crate::{
     route::Route,
     theme::*,
     ui::{
-        controls::compact_button,
+        brick,
         file_dialog::{downloads_directory, same_file},
         text_input::{TextInput, TextInputKind},
     },
@@ -97,7 +97,9 @@ impl CastleApp {
             .map_or_else(String::new, |cell| cell.input().to_owned());
         let value = original.clone();
         let input = cx.new(|cx| {
-            let mut input = TextInput::new(cx, TextInputKind::SheetCell, "Cell value or formula");
+            let mut input = TextInput::new(cx, TextInputKind::SheetCell, "Cell value or formula")
+                .with_cursor(Some(self.brick.clone()));
+            input.set_plain(true);
             input.set_text(value, cx);
             input
         });
@@ -163,31 +165,27 @@ impl CastleApp {
                     .calculation_error
             })
             .filter(|_| !edit.dirty(cx));
-        div()
-            .flex()
-            .gap_2()
+        self.course()
             .items_center()
-            .p_2()
-            .border_b_1()
-            .border_color(rgb(LINE))
-            .child(div().text_sm().text_color(rgb(MUTED)).child(format!(
-                "{}{}",
-                spreadsheet_column_label(edit.column),
-                edit.row + 1
-            )))
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h(px(28.))
-                    .child(edit.input.clone()),
+                self.on_stone(brick::aside(format!(
+                    "{}{}",
+                    spreadsheet_column_label(edit.column),
+                    edit.row + 1
+                )))
+                .px(px(12.)),
             )
             .child(
-                compact_button("apply-sheet-cell", "Apply", false).on_click(cx.listener(
-                    |this, _, _, cx| {
+                self.on_stone(edit.input.clone())
+                    .flex_1()
+                    .min_w(px(100.))
+                    .px(px(8.)),
+            )
+            .child(
+                self.page_button("apply-sheet-cell", "Apply", true, cx)
+                    .on_click(cx.listener(|this, _, _, cx| {
                         this.apply_sheet_cell(cx);
-                    },
-                )),
+                    })),
             )
             .when_some(error, |bar, error| {
                 bar.child(
@@ -200,11 +198,10 @@ impl CastleApp {
             })
             .when(edit.dirty(cx), |bar| {
                 bar.child(
-                    compact_button("revert-sheet-field", "Revert cell", false).on_click(
-                        cx.listener(|this, _, _, cx| {
+                    self.page_button("revert-sheet-field", "Revert cell", false, cx)
+                        .on_click(cx.listener(|this, _, _, cx| {
                             this.revert_sheet_field(cx);
-                        }),
-                    ),
+                        })),
                 )
             })
     }

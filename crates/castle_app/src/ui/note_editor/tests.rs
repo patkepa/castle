@@ -494,6 +494,28 @@ fn customizing_help_opens_the_project_copy_in_place(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn source_toolbar_keeps_or_discards_only_the_unsaved_draft(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app("Saved text.\n", cx);
+    cx.simulate_keystrokes("cmd-shift-e");
+    library.settle(cx);
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("Work in progress");
+    let press = |selector, cx: &mut VisualTestContext| {
+        let bounds = cx.debug_bounds(selector).unwrap();
+        cx.simulate_click(bounds.center(), Default::default());
+        library.settle(cx);
+    };
+    press("editor-close", cx);
+    press("keep-draft", cx);
+    assert!(cx.debug_bounds("source-editor").is_some());
+    assert!(cx.debug_bounds("discard-draft").is_none());
+    press("editor-close", cx);
+    press("discard-draft", cx);
+    assert!(cx.debug_bounds("source-editor").is_none());
+    assert_eq!(library.read("notes/walk.md", cx), "Saved text.\n");
+}
+
+#[gpui::test]
 fn edit_source_saves_the_inline_draft_and_reopens_the_saved_markdown(cx: &mut TestAppContext) {
     use gpui::Focusable;
 

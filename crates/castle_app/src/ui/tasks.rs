@@ -210,11 +210,17 @@ impl CastleApp {
         let reveal = self.tasks.reveal_selection.take();
         // On a narrow page the details lie over the list.
         let automatic = self.tasks.selected.as_ref().is_none_or(|s| s.automatic);
-        let covered = compact && (self.tasks.form.is_some() || !automatic);
+        let draft = self.tasks.form.as_ref().filter(|form| form.is_entry());
+        let covered = draft.is_none() && compact && (self.tasks.form.is_some() || !automatic);
         let browser = match mode {
-            TaskViewMode::List => {
-                self.render_task_list(visible, today, reveal, covered, window, cx)
-            }
+            TaskViewMode::List => self.render_task_list(
+                visible,
+                today,
+                reveal,
+                covered || draft.is_some(),
+                window,
+                cx,
+            ),
             TaskViewMode::Kanban => {
                 // The inspector changes column visibility horizontally. Repeatedly
                 // revealing the selected row here would fight vertical wheel input.
@@ -225,7 +231,7 @@ impl CastleApp {
                 self.render_task_board(&visible, today, reveal, narrowing, cx)
             }
         };
-        let panel = if compact && !covered {
+        let panel = if draft.is_some() || (compact && !covered) {
             None
         } else {
             self.render_task_panel(library, cx)
@@ -341,7 +347,18 @@ impl CastleApp {
                     .flex()
                     .min_w_0()
                     .relative()
-                    .child(browser)
+                    .child(
+                        div()
+                            .min_h_0()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .when_some(draft, |column, form| {
+                                column.child(self.task_entry_row(form, cx))
+                            })
+                            .child(browser),
+                    )
                     .map(|row| {
                         if compact {
                             row.child(div().absolute().inset_0().flex().justify_end().child(

@@ -4,8 +4,8 @@
 use castle_runtime::{Task, TaskStatus};
 use chrono::{Datelike, NaiveDate};
 use gpui::{
-    Bounds, Div, FontWeight, IntoElement, PathBuilder, Pixels, canvas, div, fill, point,
-    prelude::*, px, rgb,
+    App, Bounds, Div, FontWeight, IntoElement, PathBuilder, Pixels, SharedString, Window, canvas,
+    div, fill, point, prelude::*, px, rgb,
 };
 use gpui_kit::base::CheckboxIndicator;
 
@@ -13,7 +13,7 @@ use super::{presentation::DateGroup, task_date};
 use crate::{
     theme::*,
     ui::{
-        brick::{CORNER, GROUND, INK, SOFT_INK, WHITE},
+        brick::{CORNER, GROUND, Glitch, INK, SOFT_INK, WHITE},
         icons::{motion, shape},
     },
 };
@@ -119,11 +119,8 @@ fn steps_width(task: &Task) -> f32 {
 /// A small square for every step, lit once it is done.
 pub(super) fn steps(task: &Task, on_white: bool) -> Div {
     let count = task.subtasks.len();
-    // A crack runs down between these and the words.
-    let room = crack(task).map_or(0., |(room, _)| room);
     let row = div()
         .flex_none()
-        .ml(px(room))
         .w(px(steps_width(task)))
         .flex()
         .justify_end()
@@ -263,23 +260,59 @@ pub(super) fn due_column(task: &Task, today: NaiveDate, on_white: bool) -> Div {
     )
 }
 
-/// How far left of the steps the crack in a stuck task's stone is, and how
-/// far it leans. Neighbors don't crack in the same place.
-fn crack(task: &Task) -> Option<(f32, f32)> {
-    let odd = task
-        .id
-        .bytes()
-        .fold(0_u32, |sum, byte| sum + u32::from(byte))
-        % 2
-        == 1;
-    stuck(task).then_some(if odd { (86., -LEAN) } else { (44., LEAN) })
+/// The space before the steps, the tilt and the opening shrink together
+/// so the task title never sits under a closing crack.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Crack {
+    pub(super) room: f32,
+    lean: f32,
+    width: f32,
+}
+
+impl Crack {
+    pub(super) fn for_task(task: &Task) -> Self {
+        Self::at(task, if stuck(task) { 1. } else { 0. })
+    }
+
+    fn at(task: &Task, fraction: f32) -> Self {
+        if fraction == 0. {
+            return Self::default();
+        }
+        let odd = task
+            .id
+            .bytes()
+            .fold(0_u32, |sum, byte| sum + u32::from(byte))
+            % 2
+            == 1;
+        let (room, lean) = if odd { (86., -LEAN) } else { (44., LEAN) };
+        Self {
+            room: room * fraction,
+            lean: lean * fraction,
+            width: CRACK * fraction,
+        }
+    }
+
+    pub(super) fn animated(task: &Task, window: &mut Window, cx: &mut App) -> Self {
+        if !window.is_window_active() || Glitch::current(cx) == Glitch::Off {
+            return Self::for_task(task);
+        }
+        let blocked = stuck(task);
+        let change = window.with_id(
+            SharedString::from(format!("task-crack-{}", task.id)),
+            |window| crate::ui::motion::change(blocked, crate::ui::motion::TRAVEL, window, cx),
+        );
+        if let Some((_, t)) = change {
+            let open = gpui::ease_in_out(t);
+            return Self::at(task, if blocked { open } else { 1. - open });
+        }
+        Self::for_task(task)
+    }
 }
 
 /// What is cut out of a task's stone: the joint before its date, and a crack
 /// while it is stuck.
-pub(super) fn cuts(task: &Task) -> impl IntoElement {
+pub(super) fn cuts(task: &Task, crack: Crack) -> impl IntoElement {
     let from_date = GAP + steps_width(task);
-    let crack = crack(task).map(|(room, lean)| (from_date + room, lean));
     canvas(
         |_, _, _| (),
         move |bounds: Bounds<Pixels>, _, window, _| {
@@ -291,18 +324,19 @@ pub(super) fn cuts(task: &Task) -> impl IntoElement {
                 ),
                 rgb(GROUND),
             ));
-            let Some((from_joint, lean)) = crack else {
+            if crack.width <= 0. {
                 return;
-            };
-            let x = joint - px(from_joint);
+            }
+            let lean = crack.lean;
+            let x = joint - px(from_date + crack.room);
             if x < bounds.center().x {
                 return;
             }
             let (top, bottom) = (x + px(lean / 2.), x - px(lean / 2.));
             let mut path = PathBuilder::fill();
             path.move_to(point(top, bounds.top()));
-            path.line_to(point(top + px(CRACK), bounds.top()));
-            path.line_to(point(bottom + px(CRACK), bounds.bottom()));
+            path.line_to(point(top + px(crack.width), bounds.top()));
+            path.line_to(point(bottom + px(crack.width), bounds.bottom()));
             path.line_to(point(bottom, bounds.bottom()));
             path.close();
             if let Ok(path) = path.build() {
@@ -317,6 +351,22 @@ pub(super) fn cuts(task: &Task) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_a_crack_releases_title_space_and_straightens_the_cut() {
+        let task = Task {
+            status: TaskStatus::Blocked,
+            ..Default::default()
+        };
+        let open = Crack::for_task(&task);
+        let half = Crack::at(&task, 0.5);
+        let shut = Crack::at(&task, 0.);
+        assert_eq!(open.width, CRACK);
+        assert_eq!(half.width, open.width / 2.);
+        assert_eq!(half.lean, open.lean / 2.);
+        assert_eq!(half.room, open.room / 2.);
+        assert_eq!((shut.width, shut.lean, shut.room), (0., 0., 0.));
+    }
 
     fn due(date: &str, time: &str) -> String {
         let today = NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();

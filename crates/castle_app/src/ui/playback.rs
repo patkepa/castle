@@ -10,10 +10,10 @@ use gpui::{
     AnyElement, Context, Div, ObjectFit, RenderImage, StyledImage, Task, div, img, prelude::*, px,
     rgb,
 };
-use gpui_kit::component::{Sizable, button::Button};
+
 use url::Url;
 
-use super::{CastleApp, controls::outlined_button, playlists::PlaylistFolder};
+use super::{CastleApp, brick, playlists::PlaylistFolder};
 use crate::theme::*;
 use platform::{Player, Snapshot};
 
@@ -293,28 +293,36 @@ impl CastleApp {
                     .flex_col()
                     .min_w_0()
                     .child(self.render_playback(session, false, cx))
-                    .child(div().child(
-                        player_button("media-open-system", "Open in system player").on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                if let Some(path) = this
-                                    .library_state
-                                    .snapshot()
-                                    .and_then(|library| library.asset_path(&asset))
-                                {
-                                    this.stop_playback(cx);
-                                    if let Some(url) = this
-                                        .note_attachment_url(&path)
-                                        .filter(|u| u.scheme() == "http")
+                    .child(
+                        div().child(
+                            self.page_button(
+                                "media-open-system",
+                                "Open in system player",
+                                false,
+                                cx,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    if let Some(path) = this
+                                        .library_state
+                                        .snapshot()
+                                        .and_then(|library| library.asset_path(&asset))
                                     {
-                                        cx.open_url(url.as_str());
-                                    } else {
-                                        cx.open_with_system(&path);
+                                        this.stop_playback(cx);
+                                        if let Some(url) = this
+                                            .note_attachment_url(&path)
+                                            .filter(|u| u.scheme() == "http")
+                                        {
+                                            cx.open_url(url.as_str());
+                                        } else {
+                                            cx.open_with_system(&path);
+                                        }
+                                        cx.notify();
                                     }
-                                    cx.notify();
-                                }
-                            }),
+                                },
+                            )),
                         ),
-                    ))
+                    )
                     .into_any_element(),
             );
         }
@@ -361,27 +369,32 @@ impl CastleApp {
         let transport = div()
             .flex()
             .flex_wrap()
-            .gap_2()
+            .gap(px(brick::GAP))
             .items_center()
             .when(active, |row| {
                 row.child(
-                    player_button("media-play-pause", if in_motion { "Pause" } else { "Play" })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(session) = this.playback.session.as_mut() {
-                                if session.state.playing == 0 || session.state.ended != 0 {
-                                    if session.state.ended != 0 {
-                                        session.player.seek(0.);
-                                    }
-                                    session.player.play(true);
-                                    session.state.playing = 1;
-                                    session.state.ended = 0;
-                                } else {
-                                    session.player.play(false);
-                                    session.state.playing = 0;
+                    self.page_button(
+                        "media-play-pause",
+                        if in_motion { "Pause" } else { "Play" },
+                        false,
+                        cx,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(session) = this.playback.session.as_mut() {
+                            if session.state.playing == 0 || session.state.ended != 0 {
+                                if session.state.ended != 0 {
+                                    session.player.seek(0.);
                                 }
-                                cx.notify();
+                                session.player.play(true);
+                                session.state.playing = 1;
+                                session.state.ended = 0;
+                            } else {
+                                session.player.play(false);
+                                session.state.playing = 0;
                             }
-                        })),
+                            cx.notify();
+                        }
+                    })),
                 )
                 .when(state.duration > 0., |row| {
                     row.children(
@@ -390,37 +403,43 @@ impl CastleApp {
                             ("media-forward", "Forward 10s", 10.),
                         ]
                         .map(|(id, label, offset)| {
-                            player_button(id, label).on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(session) = this.playback.session.as_mut() {
-                                    let position = (session.state.position + offset)
-                                        .clamp(0., session.state.duration);
-                                    session.player.seek(position);
-                                    session.state.position = position;
-                                    session.state.ended = 0;
-                                    cx.notify();
-                                }
-                            }))
+                            self.page_button(id, label, false, cx).on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    if let Some(session) = this.playback.session.as_mut() {
+                                        let position = (session.state.position + offset)
+                                            .clamp(0., session.state.duration);
+                                        session.player.seek(position);
+                                        session.state.position = position;
+                                        session.state.ended = 0;
+                                        cx.notify();
+                                    }
+                                },
+                            ))
                         }),
                     )
                 })
                 .child(
-                    player_button("media-mute", if session.muted { "Unmute" } else { "Mute" })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(session) = this.playback.session.as_mut() {
-                                session.muted = !session.muted;
-                                session.player.mute(session.muted);
-                                cx.notify();
-                            }
-                        })),
+                    self.page_button(
+                        "media-mute",
+                        if session.muted { "Unmute" } else { "Mute" },
+                        false,
+                        cx,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(session) = this.playback.session.as_mut() {
+                            session.muted = !session.muted;
+                            session.player.mute(session.muted);
+                            cx.notify();
+                        }
+                    })),
                 )
             })
             .child(
-                player_button("media-close", "Close player").on_click(cx.listener(
-                    |this, _, _, cx| {
+                self.page_button("media-close", "Close player", false, cx)
+                    .on_click(cx.listener(|this, _, _, cx| {
                         this.stop_playback(cx);
                         cx.notify();
-                    },
-                )),
+                    })),
             )
             .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
                 "{} / {}",
@@ -431,12 +450,11 @@ impl CastleApp {
             .id("inline-media-player")
             .flex()
             .flex_col()
-            .gap_2()
+            .gap(px(brick::GAP))
             .my_2()
-            .p_3()
-            .border_1()
-            .border_color(rgb(LINE))
-            .bg(rgb(NAV))
+            .flex_none()
+            .relative()
+            .child(self.brick.stone(None).back())
             .when(fullscreen, |player| player.flex_1().min_h_0().my_0())
             .when(session.video, |player| {
                 player.child(media_surface(fullscreen).when_some(
@@ -504,15 +522,6 @@ pub(super) fn playback_time(seconds: f64) -> String {
     } else {
         format!("{minutes}:{rest:02}")
     }
-}
-
-fn player_button(id: &'static str, text: &'static str) -> Button {
-    outlined_button(id, false)
-        .xsmall()
-        .h(px(26.))
-        .px_2()
-        .bg(rgb(PANEL))
-        .label(text)
 }
 
 #[cfg(test)]

@@ -8,6 +8,7 @@ mod block;
 mod castle;
 mod course;
 mod cursor;
+mod flick;
 mod frames;
 mod glitch;
 mod guest;
@@ -32,6 +33,7 @@ use super::motion;
 use crate::theme::{LINE, MUTED, QUIET, TEXT};
 use block::Block;
 pub(super) use course::aside;
+pub(super) use flick::heading;
 use frames::FrameTimes;
 pub(super) use glitch::Glitch;
 pub(super) use guest::{GUEST, Tail, paint_guest, paint_name};
@@ -111,6 +113,8 @@ pub(super) enum Place {
     Day(NaiveDate),
     /// A card on a canvas.
     Card(SharedString),
+    SheetCell(usize, usize, usize),
+    Video(SharedString),
     /// An answer that Return would give.
     Choice(SharedString),
     /// What an agent is doing now.
