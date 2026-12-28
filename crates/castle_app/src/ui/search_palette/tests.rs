@@ -374,3 +374,146 @@ fn every_row_has_its_own_artwork(cx: &mut TestAppContext) {
     enter_projects(cx);
     check(cx);
 }
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+mod controller {
+    use super::*;
+    use crate::ui::dictation::TestEvent;
+    use castle_controller::{Reading, listen};
+
+    fn gamepad(
+        cx: &mut VisualTestContext,
+    ) -> impl Fn(Option<Reading>, &mut VisualTestContext) + use<> {
+        let (send, receive) = async_channel::unbounded();
+        cx.update(|window, cx| {
+            window.activate_window();
+            listen::<CastleApp>(receive, cx);
+        });
+        cx.run_until_parked();
+        move |sample, cx| {
+            send.try_send(sample).unwrap();
+            cx.run_until_parked();
+            cx.executor().advance_clock(Duration::from_millis(20));
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui::test]
+    fn dictates_a_query_and_opens_the_selected_note(cx: &mut TestAppContext) {
+        let (fixture, cx) = open(&["Cobalt blue", "Cobalt green"], cx);
+        let input = gamepad(cx);
+        let talk = Some(Reading {
+            north: true,
+            ..Default::default()
+        });
+        let neutral = Some(Reading::default());
+        input(talk, cx);
+        let old = fixture.app.read_with(cx, |app, _| app.speech_events());
+        input(None, cx);
+        let _ = old.try_send(TestEvent::Final("discard".into()));
+        cx.run_until_parked();
+        assert!(fixture.palette(cx, |palette| palette.query.is_empty()));
+
+        input(talk, cx);
+        let speech = fixture.app.read_with(cx, |app, _| app.speech_events());
+        input(neutral, cx);
+        speech.try_send(TestEvent::Final("Cobalt".into())).unwrap();
+        finish_search(cx);
+        assert_eq!(
+            fixture.palette(cx, |palette| palette.query.clone()),
+            "Cobalt"
+        );
+        input(
+            Some(Reading {
+                left: [0., -1.],
+                ..Default::default()
+            }),
+            cx,
+        );
+        assert_eq!(fixture.palette(cx, |palette| palette.selection), 1);
+        input(
+            Some(Reading {
+                dpad: [0., 1.],
+                ..Default::default()
+            }),
+            cx,
+        );
+        assert_eq!(fixture.palette(cx, |palette| palette.selection), 0);
+        let PaletteTarget::Route(expected) =
+            fixture.palette(cx, |palette| palette.selected_target().unwrap())
+        else {
+            panic!("expected a note");
+        };
+        input(
+            Some(Reading {
+                south: true,
+                ..Default::default()
+            }),
+            cx,
+        );
+        assert_eq!(
+            fixture.app.read_with(cx, |app, _| app.route.clone()),
+            expected
+        );
+        assert!(!fixture.is_open(cx));
+        input(
+            Some(Reading {
+                r1: true,
+                ..Default::default()
+            }),
+            cx,
+        );
+        assert_eq!(
+            fixture.app.read_with(cx, |app, _| app.route.clone()),
+            Route::RelationshipGraph
+        );
+    }
+
+    #[gpui::test]
+    fn respects_window_focus_and_keyboard_dictation(cx: &mut TestAppContext) {
+        let (fixture, cx) = open(&["Harbor"], cx);
+        let input = gamepad(cx);
+        let talk = Some(Reading {
+            north: true,
+            ..Default::default()
+        });
+        let search = Some(Reading {
+            west: true,
+            ..Default::default()
+        });
+        let neutral = Some(Reading::default());
+        input(talk, cx);
+        cx.deactivate_window();
+        input(neutral, cx);
+        input(search, cx);
+        assert!(fixture.is_open(cx));
+        assert!(cx.debug_bounds("dictation-preview").is_none());
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+
+        cx.simulate_keystrokes("ctrl-shift-d");
+        let speech = fixture.app.read_with(cx, |app, _| app.speech_events());
+        input(talk, cx);
+        input(neutral, cx);
+        input(None, cx);
+        speech
+            .try_send(TestEvent::Preview("Harbor".into()))
+            .unwrap();
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("dictation-preview").is_some());
+        input(
+            Some(Reading {
+                east: true,
+                ..Default::default()
+            }),
+            cx,
+        );
+        assert!(fixture.is_open(cx));
+        assert!(cx.debug_bounds("dictation-preview").is_none());
+        input(search, cx);
+        assert!(!fixture.is_open(cx));
+        input(neutral, cx);
+        input(search, cx);
+        assert!(fixture.is_open(cx));
+    }
+}
