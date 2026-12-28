@@ -170,9 +170,39 @@ impl CastleApp {
         let open = self.view_settings.narrow && self.sidebar_visible();
         if open {
             self.view_settings.sidebar_revealed = false;
+            self.view_settings.sidebar_return_focus = None;
             cx.notify();
         }
         open
+    }
+
+    /// Only a dismissal returns focus. Following a sidebar link leaves it
+    /// with the newly opened content instead.
+    pub(super) fn dismiss_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let previous = self.view_settings.sidebar_return_focus.take();
+        if !self.close_sidebar_overlay(cx) {
+            return false;
+        }
+        if let Some(focus) = previous {
+            window.focus(&focus, cx);
+        } else {
+            self.focus_shell(window, cx);
+        }
+        true
+    }
+
+    pub(super) fn toggle_sidebar_from_window(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.on_tablet() && self.view_settings.narrow {
+            if self.dismiss_sidebar(window, cx) {
+                return;
+            }
+            self.view_settings.sidebar_return_focus = window.focused(cx);
+        }
+        self.toggle_sidebar(cx);
     }
 
     pub(super) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
@@ -219,7 +249,9 @@ impl CastleApp {
                 glyph::sidebar(self.view_settings.sidebar_motion.shown(), MUTED)
                     .when(!available, |glyph| glyph.opacity(0.4)),
             )
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
+            .on_click(
+                cx.listener(|this, _, window, cx| this.toggle_sidebar_from_window(window, cx)),
+            )
     }
 
     /// The sidebar beside the page. It slides off the left edge as the page
@@ -265,8 +297,8 @@ impl CastleApp {
                             backdrop
                                 .occlude()
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    this.close_sidebar_overlay(cx);
-                                    this.focus_shell(window, cx);
+                                    this.dismiss_sidebar(window, cx);
+                                    cx.stop_propagation();
                                 }))
                         }),
                 )

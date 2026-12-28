@@ -76,6 +76,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
 pub(crate) enum TextInputKind {
     Search,
     Palette,
+    ProjectSearch,
     Find,
     TaskSearch,
     PeopleSearch,
@@ -272,7 +273,10 @@ impl TextInput {
     }
 
     fn up(&mut self, _: &Up, window: &mut Window, cx: &mut Context<Self>) {
-        if self.kind == TextInputKind::Palette {
+        if matches!(
+            self.kind,
+            TextInputKind::Palette | TextInputKind::ProjectSearch
+        ) {
             window.dispatch_action(Box::new(super::actions::SearchPrevious), cx);
         } else {
             self.move_vertical(-1, false, cx);
@@ -280,7 +284,10 @@ impl TextInput {
     }
 
     fn down(&mut self, _: &Down, window: &mut Window, cx: &mut Context<Self>) {
-        if self.kind == TextInputKind::Palette {
+        if matches!(
+            self.kind,
+            TextInputKind::Palette | TextInputKind::ProjectSearch
+        ) {
             window.dispatch_action(Box::new(super::actions::SearchNext), cx);
         } else {
             self.move_vertical(1, false, cx);
@@ -343,7 +350,10 @@ impl TextInput {
     fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {
         if self.kind == TextInputKind::Editor {
             self.replace_text_in_range(None, "\n", window, cx);
-        } else if self.kind == TextInputKind::Palette {
+        } else if matches!(
+            self.kind,
+            TextInputKind::Palette | TextInputKind::ProjectSearch
+        ) {
             window.dispatch_action(Box::new(super::actions::OpenSearchResult), cx);
         } else if self.kind == TextInputKind::PeopleSearch {
             window.dispatch_action(Box::new(super::actions::OpenSelected), cx);
@@ -861,6 +871,7 @@ impl gpui::Render for TextInput {
         let base = div()
             .id(match self.kind {
                 TextInputKind::Search => "library-search-input",
+                TextInputKind::ProjectSearch => "project-search-input",
                 TextInputKind::Palette => "search-palette-input",
                 TextInputKind::Find => "editor-find-input",
                 TextInputKind::TaskSearch => "task-search-input",
@@ -873,6 +884,7 @@ impl gpui::Render for TextInput {
                 let role = match self.kind {
                     TextInputKind::Editor => gpui::Role::MultilineTextInput,
                     TextInputKind::Search
+                    | TextInputKind::ProjectSearch
                     | TextInputKind::TaskSearch
                     | TextInputKind::PeopleSearch
                     | TextInputKind::Find => gpui::Role::SearchInput,
@@ -918,6 +930,7 @@ impl gpui::Render for TextInput {
         match self.kind {
             TextInputKind::Search
             | TextInputKind::Palette
+            | TextInputKind::ProjectSearch
             | TextInputKind::Find
             | TextInputKind::PeopleSearch
             | TextInputKind::TaskSearch
@@ -928,11 +941,16 @@ impl gpui::Render for TextInput {
                     matches!(self.kind, TextInputKind::Search | TextInputKind::TaskSearch);
                 base.flex()
                     .items_center()
-                    .h(px(if self.kind == TextInputKind::Palette {
-                        40.0
-                    } else {
-                        28.0
-                    }))
+                    .h(px(
+                        if matches!(
+                            self.kind,
+                            TextInputKind::Palette | TextInputKind::ProjectSearch
+                        ) {
+                            40.0
+                        } else {
+                            28.0
+                        },
+                    ))
                     .when(
                         self.fill_width
                             || matches!(

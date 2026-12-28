@@ -739,18 +739,6 @@ pub(super) fn status_icon(status: TaskStatus) -> &'static str {
     }
 }
 
-pub(super) fn status_color(status: TaskStatus) -> u32 {
-    match status {
-        TaskStatus::Todo => TEXT_SECONDARY,
-        TaskStatus::InProgress => ACCENT_HOVER,
-        TaskStatus::InReview => 0xb69aee,
-        TaskStatus::Blocked => 0xd28c55,
-        TaskStatus::Done => 0x6faa87,
-        TaskStatus::Failed => DANGER,
-        TaskStatus::Cancelled => MUTED,
-    }
-}
-
 impl CastleApp {
     pub(super) fn clear_restored_task(&mut self, id: &str) {
         if self

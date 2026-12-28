@@ -158,7 +158,7 @@ impl CastleApp {
     pub(super) fn swipe_sidebar(
         &mut self,
         event: &ScrollEvent,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(dx) = horizontal(&mut self.tablet.sidebar, event) else {
@@ -166,7 +166,7 @@ impl CastleApp {
         };
         cx.stop_propagation();
         if event.touch_phase == TouchPhase::Ended && dx <= -64. && self.sidebar_visible() {
-            self.toggle_sidebar(cx);
+            self.toggle_sidebar_from_window(window, cx);
         }
         cx.notify();
     }
@@ -197,7 +197,7 @@ impl CastleApp {
                     if self.sidebar_visible() {
                         self.traverse_route_history(HistoryDirection::Back, window, cx);
                     } else {
-                        self.toggle_sidebar(cx);
+                        self.toggle_sidebar_from_window(window, cx);
                     }
                 }
             }

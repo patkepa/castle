@@ -1,70 +1,88 @@
-//! Every iPhone screen shares this top bar. The leading button opens the
-//! navigation menu on a root screen or goes back on a pushed screen.
-//! Screen actions such as "Edit" share the trailing edge.
-//!
-//! A screen's "add" action floats above the tab bar instead, as an
-//! [`super::orb::ActionOrb`].
-
-use crate::{theme::*, ui::actions::ToggleSidebar, ui::icons::icon};
+//! One fixed row of named stones on every iPhone page.
+use crate::{
+    theme::*,
+    ui::{
+        CastleApp,
+        actions::ToggleSidebar,
+        brick::{self, Brick},
+        icons::icon,
+    },
+};
 use gpui::{
     Action, AnyElement, App, ClickEvent, Div, ElementId, SharedString, Window, div, prelude::*, px,
-    rgba,
 };
-use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
+use gpui_kit::component::button::{Button, ButtonVariants};
 
-pub(in crate::ui) const TOP_BAR_HEIGHT: f32 = 56.;
-/// Apple's minimum comfortable touch target.
-const TARGET: f32 = 44.;
-const ICON: u32 = 20;
-/// Translucent, so content beneath shows through, like the tab bar.
-const GLASS: u32 = 0x1c1c1ed0;
-const GLASS_EDGE: u32 = 0xffffff1a;
-
+pub(in crate::ui) const TOP_BAR_HEIGHT: f32 = 44.;
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
-#[derive(IntoElement, Default)]
+#[derive(IntoElement)]
 pub(in crate::ui) struct TopBar {
+    brick: Brick,
+    title: SharedString,
     back: Option<(SharedString, ClickHandler)>,
     actions: Vec<AnyElement>,
+    compact: Option<Div>,
+}
+
+impl CastleApp {
+    pub(in crate::ui) fn phone_bar(
+        &self,
+        title: impl Into<SharedString>,
+        cx: &mut gpui::Context<Self>,
+    ) -> TopBar {
+        let compact = self
+            .phone
+            .as_ref()
+            .filter(|_| super::dock().is_side())
+            .and_then(|phone| self.phone_actions(phone.active, true, cx));
+        let bar = TopBar {
+            brick: self.brick.clone(),
+            title: title.into(),
+            back: None,
+            actions: Vec::new(),
+            compact,
+        };
+        let destination = self
+            .phone_search_origin()
+            .map(|tab| tab.label())
+            .or_else(|| self.returning_to_results().then_some("Results"));
+        bar.when_some(destination, |bar, label| {
+            bar.back(
+                label,
+                cx.listener(|this, _, window, cx| this.phone_pop(window, cx)),
+            )
+        })
+    }
 }
 
 impl TopBar {
-    pub(in crate::ui) fn new() -> Self {
-        Self::default()
-    }
-
-    /// Paint the controls above a scroll view whose initial inset clears them.
     pub(in crate::ui) fn over(self, content: impl IntoElement) -> Div {
         div()
-            .relative()
             .min_h_0()
             .flex_1()
             .flex()
             .flex_col()
+            .child(self)
             .child(content)
-            .child(div().absolute().top_0().left_0().right_0().child(self))
     }
-
-    /// Replaces the menu orb with a back orb. `label` names the screen it
-    /// returns to, for VoiceOver.
     pub(in crate::ui) fn back(
         mut self,
         label: impl Into<SharedString>,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
+        if self.back.is_some() {
+            return self;
+        }
         self.back = Some((label.into(), Box::new(on_click)));
         self
     }
-
-    /// Appends a trailing action. Build it with [`icon_action`] or
-    /// [`text_action`] so every screen's controls look alike.
     pub(in crate::ui) fn action(mut self, action: impl IntoElement) -> Self {
         self.actions.push(action.into_any_element());
         self
     }
 }
 
-/// A round icon-only button for the top bar. `label` is read by VoiceOver.
 pub(in crate::ui) fn icon_action(
     id: impl Into<ElementId>,
     name: &'static str,
@@ -73,13 +91,12 @@ pub(in crate::ui) fn icon_action(
     Button::new(id)
         .ghost()
         .accessibility_label(label)
-        .w(px(TARGET))
-        .h(px(TARGET))
-        .rounded_full()
-        .child(icon(name, ICON, TEXT))
+        .w(px(44.))
+        .h(px(44.))
+        .rounded(brick::CORNER)
+        .child(icon(name, 19, TEXT))
 }
 
-/// A text button for the top bar, such as "Edit" or "Save".
 pub(in crate::ui) fn text_action(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -87,81 +104,68 @@ pub(in crate::ui) fn text_action(
     Button::new(id)
         .ghost()
         .label(label)
-        .h(px(TARGET))
+        .h(px(44.))
         .px_3()
-        .rounded_full()
-}
-
-/// A floating glass surface for the bar's controls.
-fn glass() -> Div {
-    div()
-        .flex_none()
-        .rounded_full()
-        .bg(rgba(GLASS))
-        .border_1()
-        .border_color(rgba(GLASS_EDGE))
-        .shadow_md()
-}
-
-fn orb(
-    id: &'static str,
-    name: &'static str,
-    label: SharedString,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    cx: &App,
-) -> Div {
-    glass().child(
-        Button::new(id)
-            .custom(
-                ButtonCustomVariant::new(cx)
-                    .hover(rgba(0xffffff14).into())
-                    .active(rgba(0xffffff24).into()),
-            )
-            .accessibility_label(label)
-            .w(px(TARGET))
-            .h(px(TARGET))
-            .rounded_full()
-            .child(icon(name, ICON, TEXT))
-            .on_click(on_click),
-    )
+        .rounded(brick::CORNER)
 }
 
 impl RenderOnce for TopBar {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
         let leading = match self.back {
             Some((label, on_click)) => {
-                let spoken = if label.is_empty() || label == "Back" {
-                    "Back".into()
+                let plain = label.is_empty() || label == "Back";
+                let spoken = if plain {
+                    "Back".to_owned()
                 } else {
-                    format!("Back to {label}").into()
+                    format!("Back to {label}")
                 };
-                orb("phone-top-bar-back", "chevron-left", spoken, on_click, cx)
+                Button::new("phone-top-bar-back")
+                    .ghost()
+                    .h(px(44.))
+                    .rounded(brick::CORNER)
+                    .accessibility_label(spoken)
+                    .max_w(px(116.))
+                    .px_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(icon("chevron-left", 14, QUIET))
+                            .child(div().truncate().child(if plain {
+                                SharedString::from("Back")
+                            } else {
+                                label
+                            })),
+                    )
+                    .on_click(on_click)
             }
-            None => orb(
-                "phone-top-bar-menu",
-                "menu",
-                "Menu".into(),
-                |_, window, cx| window.dispatch_action(ToggleSidebar.boxed_clone(), cx),
-                cx,
-            ),
+            None => icon_action("phone-top-bar-menu", "menu", "Menu")
+                .on_click(|_, window, cx| window.dispatch_action(ToggleSidebar.boxed_clone(), cx)),
         };
-        let trailing = (!self.actions.is_empty()).then(|| {
-            glass()
-                .h(px(TARGET + 2.))
-                .px_0p5()
-                .flex()
-                .items_center()
-                .children(self.actions)
-        });
+        let insets = window.insets();
+        let tile = || self.brick.slab().flex_none().h_full().flex().items_center();
         div()
             .flex_none()
             .h(px(TOP_BAR_HEIGHT))
-            .px_3()
+            .mb(px(brick::GAP))
             .flex()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .child(leading)
-            .children(trailing)
+            .gap(px(brick::GAP))
+            .child(tile().child(leading))
+            .child(
+                self.brick
+                    .slab()
+                    .min_w_0()
+                    .flex_1()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .px_3()
+                    .child(div().truncate().font_family(HEAD_FONT).child(self.title)),
+            )
+            .children(self.actions.into_iter().map(|action| tile().child(action)))
+            .when(insets.ime.bottom <= insets.safe_area.bottom, |bar| {
+                bar.children(self.compact)
+            })
     }
 }

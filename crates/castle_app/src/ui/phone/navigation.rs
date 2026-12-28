@@ -93,6 +93,7 @@ impl PhoneTab {
 
 pub(in crate::ui) struct PhoneNavigation {
     pub(in crate::ui) active: PhoneTab,
+    pub(super) search_path: Option<super::search::SearchPath>,
     todo: RouteHistory,
     calendar: RouteHistory,
     documents: RouteHistory,
@@ -108,6 +109,7 @@ pub(in crate::ui) struct PhoneNavigation {
     pub(in crate::ui) order: TabOrder,
     /// The "More" menu, while it is open.
     pub(super) more: Option<MoreMenu>,
+    pub(super) motion_open: bool,
     pub(in crate::ui) folders: HashMap<Route, UniformListScrollHandle>,
     /// How far an interactive back swipe has dragged the screen, from 0 to 1.
     pub(super) back_progress: Option<f32>,
@@ -346,6 +348,7 @@ impl PhoneNavigation {
     pub(in crate::ui) fn with_order(order: TabOrder) -> Self {
         Self {
             active: order[0],
+            search_path: None,
             todo: RouteHistory::new(Route::Tasks),
             calendar: RouteHistory::new(Route::Calendar {
                 date: None,
@@ -359,6 +362,7 @@ impl PhoneNavigation {
             settings: RouteHistory::default(),
             order,
             more: None,
+            motion_open: false,
             folders: HashMap::new(),
             back_progress: None,
             back_sample: None,

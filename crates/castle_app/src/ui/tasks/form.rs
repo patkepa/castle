@@ -100,6 +100,8 @@ pub(super) struct TaskForm {
     error: Option<String>,
     mode: FormMode,
     picker: Option<quick::Picker>,
+    /// A successful quick entry hidden by the list's current filters.
+    saved_outside: Option<(String, String)>,
     lift: quick::Lift,
 }
 
@@ -160,7 +162,7 @@ impl TaskForm {
                 };
                 let mut input = TextInput::new(cx, TextInputKind::FormField(id), placeholder)
                     .label(label)
-                    .with_cursor((!app.on_phone()).then(|| app.brick.clone()));
+                    .with_cursor(Some(app.brick.clone()));
                 input.set_plain(
                     (quick && quick::PLAIN.contains(&index))
                         || (mode == FormMode::QuickAdd && index == 0),
@@ -207,6 +209,7 @@ impl TaskForm {
             error: None,
             mode,
             picker: None,
+            saved_outside: None,
             lift: quick::Lift::default(),
         }
     }
@@ -595,24 +598,35 @@ impl CastleApp {
                             cx.notify();
                             return;
                         }
-                        if !this
+                        let in_group = this
                             .tasks
                             .group
-                            .matches(&saved.task, Local::now().date_naive())
-                        {
-                            this.tasks.group = TaskGroup::All;
-                        }
-                        this.tasks.filter = None;
-                        this.task_search_input
-                            .update(cx, |input, cx| input.clear(cx));
-                        // A quick entry stays open for the next task, and
-                        // shows where this one went in the list behind it.
+                            .matches(&saved.task, Local::now().date_naive());
                         if quick {
                             haptics::success();
-                            this.show_fresh_phone_task(saved.task.id, cx);
-                            this.ready_next_quick_task(window, cx);
+                            let query =
+                                this.task_search_input.read(cx).text().trim().to_lowercase();
+                            let visible = in_group
+                                && super::presentation::task_matches(
+                                    &saved.task,
+                                    this.tasks.filter,
+                                    &query,
+                                );
+                            let outside = if visible {
+                                this.show_fresh_phone_task(saved.task.id, cx);
+                                None
+                            } else {
+                                Some((saved.task.id, saved.task.title))
+                            };
+                            this.ready_next_quick_task(outside, window, cx);
                             this.journal_task_form(cx);
                         } else {
+                            if !in_group {
+                                this.tasks.group = TaskGroup::All;
+                            }
+                            this.tasks.filter = None;
+                            this.task_search_input
+                                .update(cx, |input, cx| input.clear(cx));
                             this.tasks.inspector_dismissed = false;
                             this.tasks.selected = Some(SelectedTask::new(saved.task.id, cx));
                             this.focus_shell(window, cx);

@@ -187,7 +187,7 @@ impl CastleApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let cursor = (!self.on_phone()).then(|| self.brick.clone());
+        let cursor = Some(self.brick.clone());
         let buffer = cx.new(|cx| {
             TextInput::new(cx, TextInputKind::Editor, "Markdown source").with_cursor(cursor.clone())
         });
@@ -590,8 +590,8 @@ impl CastleApp {
             }
         } else if self.view_settings.open {
             self.close_view_settings(window, cx);
-        } else if self.close_sidebar_overlay(cx) {
-            self.focus_shell(window, cx);
+        } else if self.dismiss_sidebar(window, cx) {
+            // Dismissal restores the previous focus itself.
         } else if self.editor.is_some() {
             self.request_close_editor(cx);
         } else if self.note_placement.is_some() {

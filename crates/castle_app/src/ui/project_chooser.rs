@@ -340,7 +340,7 @@ impl CastleApp {
                                     .w_full()
                                     .max_w(px(640.))
                                     .pt(px(26.))
-                                    .pb(px(26.) + self.scroll_clearance())
+                                    .pb(px(26.))
                                     .child(content),
                             ),
                     ),

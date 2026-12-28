@@ -40,7 +40,7 @@ impl RenderOnce for Mark {
         let amount = super::Glitch::current(cx).amount();
         let beat = if !self.running {
             4
-        } else if amount == 0. || !window.is_window_active() {
+        } else if cx.reduce_motion() || amount == 0. || !window.is_window_active() {
             2
         } else {
             let beats = window.use_state(cx, |_, cx| Beats {

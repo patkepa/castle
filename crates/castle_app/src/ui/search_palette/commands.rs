@@ -228,7 +228,7 @@ impl CastleApp {
     }
 
     /// Opens the palette straight to "Create person", as the iPhone People
-    /// tab's orb does.
+    /// tab’s New person action does.
     pub(in crate::ui) fn start_creating_person(
         &mut self,
         window: &mut Window,

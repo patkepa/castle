@@ -175,6 +175,9 @@ impl CastleApp {
                 })
                 .cloned()
                 .collect::<Vec<_>>();
+            if self.on_phone() && query.is_empty() {
+                page = page.child(self.phone_home_heading(library, window, cx));
+            }
             if self.first_note_home(cx) {
                 return page.when(self.can_create_library_entry(EntryKind::Note), |page| {
                     page.child(
@@ -190,6 +193,7 @@ impl CastleApp {
                                     .left(px(22.))
                                     .bottom(px(26.))
                                     .w(px(380.))
+                                    .max_w(gpui::relative(0.85))
                                     .child(
                                         div()
                                             .font_family(HEAD_FONT)
@@ -247,7 +251,6 @@ impl CastleApp {
         .min_h_0()
         .flex_1()
         .track_scroll(scroll)
-        .pb(self.scroll_clearance())
     }
 
     fn section_row(&self, section: &SectionSummary, cx: &mut Context<Self>) -> AnyElement {
@@ -328,7 +331,6 @@ impl CastleApp {
         .min_h_0()
         .flex_1()
         .track_scroll(scroll)
-        .pb(self.scroll_clearance())
     }
 
     fn folder_stone(

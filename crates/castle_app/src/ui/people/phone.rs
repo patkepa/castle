@@ -2,7 +2,8 @@
 //! relationship graph sized for touch.
 
 use super::*;
-use crate::ui::phone::{TopBar, tab_bar_clearance, text_action};
+use crate::ui::brick::{self, Place};
+use crate::ui::phone::text_action;
 use gpui_kit::component::button::{Button, ButtonVariants};
 
 const ROW_HEIGHT: f32 = 60.;
@@ -20,12 +21,6 @@ impl CastleApp {
     pub(in crate::ui) fn phone_people_depth(&self) -> usize {
         let profile = self.people.phone_profile && self.people.selected.is_some();
         usize::from(profile) + usize::from(self.people.editor.is_some())
-    }
-
-    /// The list, profile and graph run beneath the tab bar; the editor's
-    /// form stops above it.
-    pub(in crate::ui) fn phone_people_scrolls_under(&self) -> bool {
-        self.people.editor.is_none()
     }
 
     pub(in crate::ui) fn phone_people_back(&mut self, cx: &mut Context<Self>) {
@@ -58,7 +53,7 @@ impl CastleApp {
             .and_then(|graph| graph.views.get(self.people.grouping))
         else {
             return page
-                .child(TopBar::new())
+                .child(self.phone_bar("People", cx))
                 .child(muted("The relationship graph could not be loaded.").p_4());
         };
         let index = RelationshipIndex::new(view, false, self.people.selected.as_deref());
@@ -74,7 +69,10 @@ impl CastleApp {
             return page.child(self.phone_person_profile(library, &index, node, cx));
         }
         let showing = self.people.phone_view.unwrap_or(PhoneView::Contacts);
-        let page = page.child(TopBar::new().action(self.phone_people_switcher(showing, cx)));
+        let page = page.child(
+            self.phone_bar("People", cx)
+                .action(self.phone_people_switcher(showing, cx)),
+        );
         match showing {
             PhoneView::Contacts => page.child(self.phone_contacts(library, view, cx)),
             PhoneView::Graph => {
@@ -93,6 +91,7 @@ impl CastleApp {
                 Button::new(id)
                     .ghost()
                     .label(label)
+                    .h(px(44.))
                     .toggled(showing == choice)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.show_phone_people(choice, cx);
@@ -169,10 +168,12 @@ impl CastleApp {
             .flex()
             .flex_col()
             .child(
-                div()
+                self.brick
+                    .slab()
+                    .h(px(46.))
                     .flex_none()
                     .px_3()
-                    .pb_2()
+                    .mb(px(brick::GAP))
                     .flex()
                     .items_center()
                     .gap_2()
@@ -186,7 +187,6 @@ impl CastleApp {
                     .flex_1()
                     .overflow_y_scroll()
                     .track_scroll(&self.people.phone_list_scroll)
-                    .pb(tab_bar_clearance())
                     .when(people.is_empty(), |list| {
                         list.child(div().p_4().child(muted(if query.is_empty() {
                             "No people yet. Add a person note to start your contact book."
@@ -218,6 +218,9 @@ impl CastleApp {
         div()
             .id(SharedString::from(format!("phone-person-{}", node.id)))
             .h(px(ROW_HEIGHT))
+            .mb(px(brick::GAP))
+            .relative()
+            .child(self.brick.stone(None))
             .px_4()
             .flex()
             .items_center()
@@ -233,8 +236,6 @@ impl CastleApp {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .border_b_1()
-                    .border_color(rgb(LINE))
                     .child(
                         div()
                             .min_w_0()
@@ -279,7 +280,8 @@ impl CastleApp {
         } else {
             "People"
         };
-        let bar = TopBar::new()
+        let bar = self
+            .phone_bar("Profile", cx)
             .back(
                 back,
                 cx.listener(|this, _, window, cx| {
@@ -337,30 +339,42 @@ impl CastleApp {
                 },
             )),
         );
+        let place = Place::Person(node.id.clone().into());
+        let inks = self.brick.inks(&place);
         let hero = div()
             .flex()
             .flex_col()
-            .items_center()
-            .gap_2()
-            .pt_2()
-            .pb_4()
-            .child(person_avatar(library, node, PROFILE_AVATAR))
+            .gap(px(brick::GAP))
+            .mb(px(brick::GAP))
             .child(
                 div()
-                    .text_2xl()
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(TEXT))
-                    .child(node.label.clone()),
-            )
-            .when(!subtitle.is_empty(), |hero| hero.child(muted(subtitle)))
-            .child(
-                div()
-                    .pt_2()
                     .flex()
-                    .justify_center()
-                    .gap_3()
-                    .children(actions),
-            );
+                    .gap(px(brick::GAP))
+                    .child(person_avatar(library, node, PROFILE_AVATAR))
+                    .child(
+                        self.brick
+                            .slab_of(self.brick.stone(Some(place)))
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .justify_center()
+                            .px_4()
+                            .py_2()
+                            .child(
+                                div()
+                                    .font_family(TITLE_FONT)
+                                    .text_size(px(22.))
+                                    .line_height(px(27.))
+                                    .text_color(rgb(inks.title))
+                                    .child(node.label.clone()),
+                            )
+                            .when(!subtitle.is_empty(), |hero| {
+                                hero.child(div().text_color(rgb(inks.body)).child(subtitle))
+                            }),
+                    ),
+            )
+            .child(div().flex().gap(px(brick::GAP)).children(actions));
         bar.over(
             div()
                 .id("phone-person-profile")
@@ -368,9 +382,6 @@ impl CastleApp {
                 .flex_1()
                 .overflow_y_scroll()
                 .track_scroll(&self.people.profile_scroll)
-                .pt(px(crate::ui::phone::TOP_BAR_HEIGHT))
-                .px_4()
-                .pb(tab_bar_clearance())
                 .child(hero)
                 .child(self.person_profile_body(library, index, node, cx)),
         )
@@ -435,7 +446,7 @@ impl CastleApp {
             div()
                 .absolute()
                 // Above the tab bar floating over the graph.
-                .bottom(tab_bar_clearance().max(px(12.)))
+                .bottom(px(12.))
                 .left_3()
                 .occlude()
                 .right_3()
@@ -443,10 +454,8 @@ impl CastleApp {
                 .flex()
                 .items_center()
                 .gap_3()
-                .rounded_xl()
+                .rounded(brick::CORNER)
                 .bg(rgb(PANEL))
-                .border_1()
-                .border_color(rgb(LINE))
                 .shadow_lg()
                 .child(person_avatar(library, node, LIST_AVATAR))
                 .child(
@@ -516,8 +525,6 @@ impl CastleApp {
         div()
             .px_3()
             .py_2()
-            .border_b_1()
-            .border_color(rgb(LINE))
             .child(
                 row()
                     .children(filters.groupings)
@@ -570,13 +577,13 @@ fn person_avatar(library: &AppSnapshot, node: &RelationshipNode, size: f32) -> A
         return img(path)
             .flex_none()
             .size(px(size))
-            .rounded_full()
+            .rounded(brick::CORNER)
             .into_any_element();
     }
     div()
         .flex_none()
         .size(px(size))
-        .rounded_full()
+        .rounded(brick::CORNER)
         .bg(rgb(parse_color(&node.color)))
         .flex()
         .items_center()
@@ -597,7 +604,7 @@ fn quick_action(id: &'static str, icon: &'static str, label: &'static str) -> St
         .flex_col()
         .items_center()
         .gap_1()
-        .rounded_lg()
+        .rounded(brick::CORNER)
         .bg(rgb(PANEL))
         .cursor_pointer()
         .active(|button| button.bg(rgb(HOVER)))
@@ -617,10 +624,8 @@ fn floating_button(
         .flex()
         .items_center()
         .justify_center()
-        .rounded_full()
+        .rounded(brick::CORNER)
         .bg(rgb(if selected { ACTIVE } else { PANEL }))
-        .border_1()
-        .border_color(rgb(LINE))
         .shadow_md()
         .cursor_pointer()
         .active(|button| button.bg(rgb(HOVER)))

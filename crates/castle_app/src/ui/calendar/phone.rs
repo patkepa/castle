@@ -1,7 +1,7 @@
 use super::*;
 use crate::ui::{
-    controls::outlined_button,
-    phone::{PhoneTab, TopBar, icon_action},
+    brick::{self, Place},
+    phone::{PhoneTab, icon_action, text_action},
 };
 
 impl CalendarState {
@@ -41,7 +41,7 @@ impl CastleApp {
         });
         let (bar, page) = if let Some(form) = form {
             (
-                TopBar::new().back(tab, close),
+                self.phone_bar("Edit event", cx).back(tab, close),
                 page.child(
                     self.render_calendar_form(library, form, cx)
                         .w_full()
@@ -50,30 +50,65 @@ impl CastleApp {
             )
         } else if let Some(event) = event {
             (
-                TopBar::new().back(tab, close),
+                self.phone_bar("Event", cx).back(tab, close),
                 page.child(self.render_event_details(event, cx).w_full().flex_1()),
             )
         } else {
             let date = self.calendar.anchor;
-            let bar = TopBar::new().action(
-                icon_action("phone-calendar-actions", "more", "Calendar actions")
-                    .debug_selector(|| "phone-calendar-actions".into())
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.show_page_actions(window, cx)),
-                    ),
-            );
+            let bar = self
+                .phone_bar("Calendar", cx)
+                .action(
+                    text_action("calendar-today", "Today")
+                        .on_click(cx.listener(|this, _, _, cx| this.show_calendar_today(cx))),
+                )
+                .action(
+                    icon_action("phone-calendar-actions", "more", "Calendar actions")
+                        .debug_selector(|| "phone-calendar-actions".into())
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.show_page_actions(window, cx)),
+                        ),
+                );
+            let place = Place::Day(date);
+            let ink = self.brick.inks(&place);
+            let today = date == chrono::Local::now().date_naive()
+                && self.calendar.selection.is_none()
+                && self.calendar.selected_event.is_none();
             let page = page
                 .child(
-                    calendar_toolbar()
-                        .child(self.calendar_date_controls(cx))
+                    div()
+                        .flex_none()
+                        .flex()
+                        .gap(px(brick::GAP))
+                        .mb(px(brick::GAP))
                         .child(
-                            div()
-                                .flex_1()
+                            self.brick.slab().child(
+                                icon_action("calendar-previous", "chevron-left", "Previous day")
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.step_calendar(false, cx)),
+                                    ),
+                            ),
+                        )
+                        .child(
+                            self.brick
+                                .slab_of(self.brick.stone(today.then_some(place)))
                                 .min_w_0()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(date.format("%a, %b %-d").to_string()),
-                        ),
+                                .flex_1()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_color(rgb(ink.title))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(date.format("%A, %-d %B").to_string()),
+                                ),
+                        )
+                        .child(self.brick.slab().child(
+                            icon_action("calendar-next", "chevron-right", "Next day").on_click(
+                                cx.listener(|this, _, _, cx| this.step_calendar(true, cx)),
+                            ),
+                        )),
                 )
                 .child(self.calendar_transition(library, window, cx));
             (bar, page)
@@ -86,50 +121,4 @@ impl CastleApp {
             .child(bar)
             .child(page.children(self.render_calendar_feedback(cx)))
     }
-
-    fn calendar_date_controls(&self, cx: &mut Context<Self>) -> Div {
-        div()
-            .flex()
-            .items_center()
-            .gap_1()
-            .child(
-                outlined_button("calendar-previous", false)
-                    .h(px(34.))
-                    .tooltip(format!(
-                        "Previous {}",
-                        self.calendar.view.label().to_lowercase()
-                    ))
-                    .child(icon("chevron-left", 16, TEXT_SECONDARY))
-                    .on_click(cx.listener(|this, _, _, cx| this.step_calendar(false, cx))),
-            )
-            .child(
-                calendar_button("calendar-today", "Today", false)
-                    .h(px(34.))
-                    .on_click(cx.listener(|this, _, _, cx| this.show_calendar_today(cx))),
-            )
-            .child(
-                outlined_button("calendar-next", false)
-                    .h(px(34.))
-                    .tooltip(format!(
-                        "Next {}",
-                        self.calendar.view.label().to_lowercase()
-                    ))
-                    .child(icon("chevron-right", 16, TEXT_SECONDARY))
-                    .on_click(cx.listener(|this, _, _, cx| this.step_calendar(true, cx))),
-            )
-    }
-}
-
-fn calendar_toolbar() -> Div {
-    div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .justify_between()
-        .gap_3()
-        .px_5()
-        .py_3()
-        .border_b_1()
-        .border_color(rgb(LINE))
-        .bg(rgb(NAV))
 }

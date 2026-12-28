@@ -15,12 +15,17 @@ use super::{
 };
 use crate::{
     theme::*,
-    ui::{CastleApp, icons::icon},
+    ui::{
+        CastleApp,
+        brick::{self, Place},
+        icons::icon,
+    },
 };
 use gpui::{
     AnimationExt, Bounds, Context, DispatchPhase, Div, FontWeight, Pixels, SpringAnimation,
     SpringConfig, TouchDragEvent, TouchPhase, Window, canvas, div, prelude::*, px, rgb, rgba,
 };
+use gpui_kit::component::Disableable;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -30,12 +35,11 @@ const ROW: f32 = 52.;
 /// The heading between the bar's tabs and the ones under "More".
 const SECTION: f32 = 32.;
 /// The space between the menu and the tab bar beneath it.
-const GAP: f32 = 10.;
+const GAP: f32 = brick::GAP;
 /// Slides rows aside as a carried row passes them.
 const ROW_SLIDE: SpringConfig = SpringConfig::new(520.0, 46.0, 1.0);
 /// Stiff enough that a carried row stays under the finger.
 const ROW_FOLLOW: SpringConfig = SpringConfig::new(1400.0, 75.0, 1.0);
-const MENU_BG: u32 = 0x1c1c1ef2;
 
 fn order_path(cache_root: &Path) -> PathBuf {
     cache_root.join("desktop-state").join("phone-tabs")
@@ -153,7 +157,9 @@ impl CastleApp {
         let y = f32::from(event.position.y - bounds.top());
         match event.phase {
             TouchPhase::Started => {
-                if !bounds.contains(&event.start_position) {
+                if !bounds.contains(&event.start_position)
+                    || event.start_position.x < bounds.right() - px(44.)
+                {
                     return;
                 }
                 let start = f32::from(event.start_position.y - bounds.top());
@@ -194,9 +200,6 @@ impl CastleApp {
         bottom: Pixels,
         cx: &mut Context<Self>,
     ) -> Div {
-        // Opens from the "More" end of the bar, toward the screen: above it
-        // in portrait, and beside it in landscape, over the orb either way.
-        // Opened from the top bar, it drops beneath the menu orb instead.
         let card = div().id("phone-more-menu").occlude();
         let card = match dock {
             _ if menu.from_top => card,
@@ -207,11 +210,9 @@ impl CastleApp {
         let card = card
             .flex()
             .flex_col()
-            .rounded(px(22.))
-            .bg(rgba(MENU_BG))
-            .border_1()
-            .border_color(rgba(0xffffff1a))
-            .shadow_lg()
+            .rounded(brick::CORNER)
+            .bg(rgb(CANVAS))
+            .p(px(GAP))
             .overflow_hidden()
             // Keep a tap inside the menu from closing it.
             .on_click(|_, _, cx| cx.stop_propagation());
@@ -241,7 +242,11 @@ impl CastleApp {
             // Beside the bar's column in landscape, under the top bar always.
             _ if menu.from_top => span()
                 .top(px(TOP_BAR_HEIGHT + GAP))
-                .bottom(bottom + px(TAB_BAR_HEIGHT + GAP))
+                .bottom(if dock.is_side() {
+                    bottom
+                } else {
+                    bottom + px(TAB_BAR_HEIGHT + GAP)
+                })
                 .left(if dock == Dock::Left { beside } else { px(12.) })
                 .right(if dock == Dock::Right { beside } else { px(12.) })
                 .items_start()
@@ -276,6 +281,7 @@ impl CastleApp {
                     .bg(rgba(0x00000066))
                     .on_click(cx.listener(|this, _, _, cx| this.close_phone_more_menu(cx))),
             )
+            .child(self.brick.cover())
             .child(card)
     }
 
@@ -294,7 +300,8 @@ impl CastleApp {
         let rows = tabs.iter().map(|tab| {
             let tab = *tab;
             let selected = tab == phone.active;
-            let color = if selected { ACCENT_HOVER } else { TEXT };
+            let place = Place::Row(("phone-more", tab.index()).into());
+            let color = self.brick.inks(&place).title;
             div()
                 .id(("phone-more-tab", tab.index()))
                 .h(px(ROW))
@@ -304,8 +311,8 @@ impl CastleApp {
                 .gap_3()
                 .cursor_pointer()
                 .active(|row| row.bg(rgb(HOVER)))
-                .border_t_1()
-                .border_color(rgb(LINE))
+                .relative()
+                .child(self.brick.stone(selected.then_some(place)))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.tap_phone_tab(tab, window, cx);
                 }))
@@ -326,6 +333,16 @@ impl CastleApp {
                 text_action("phone-more-edit", "Edit")
                     .on_click(cx.listener(|this, _, _, cx| this.edit_phone_tabs(true, cx))),
             ))
+            .gap(px(GAP))
+            .when(menu.from_top, |column| {
+                column.child(
+                    self.brick
+                        .slab()
+                        .p_3()
+                        .truncate()
+                        .child(self.project_name().unwrap_or("Castle").to_owned()),
+                )
+            })
             .children(rows)
             .child(self.cloud_trigger(cx))
     }
@@ -343,6 +360,30 @@ impl CastleApp {
             let (spring, target) = match carried {
                 Some(drag) => (ROW_FOLLOW, (drag.y - drag.grab).clamp(0., height - ROW)),
                 None => (ROW_SLIDE, row_top(place)),
+            };
+            let move_button = |earlier: bool| {
+                let (glyph, name, to) = if earlier {
+                    ("chevron-up", "Move earlier", place.saturating_sub(1))
+                } else {
+                    (
+                        "chevron-down",
+                        "Move later",
+                        (place + 1).min(phone.order.len() - 1),
+                    )
+                };
+                super::icon_action(
+                    (name, tab.index()),
+                    glyph,
+                    format!("{name}, {}", tab.label()),
+                )
+                .disabled(to == place)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(phone) = this.phone.as_mut() {
+                        move_tab(&mut phone.order, tab, to);
+                        this.save_phone_tab_order();
+                        cx.notify();
+                    }
+                }))
             };
             let row = div()
                 .absolute()
@@ -369,17 +410,17 @@ impl CastleApp {
                         .text_color(rgb(TEXT))
                         .child(tab.label()),
                 )
+                .child(move_button(true))
+                .child(move_button(false))
                 .child(icon("menu", 20, MUTED));
             let row = match carried {
                 // Lifted above its neighbours while the finger carries it.
-                Some(_) => row
-                    .rounded(px(14.))
-                    .bg(rgb(HOVER))
-                    .border_1()
-                    .border_color(rgba(0xffffff26))
-                    .shadow_lg(),
-                None => row.border_t_1().border_color(rgb(LINE)),
+                Some(_) => row.rounded(brick::CORNER).bg(rgb(brick::HELD)),
+                None => row.rounded(brick::CORNER).bg(rgb(RAISED)).h(px(ROW - GAP)),
             };
+            if cx.reduce_motion() {
+                return row.top(px(target)).into_any_element();
+            }
             row.with_spring(
                 ("phone-tab-row", tab.index()),
                 SpringAnimation::new(spring).to(target).with_epsilon(0.05),

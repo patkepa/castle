@@ -32,39 +32,34 @@ impl CastleApp {
         }
     }
 
-    /// Whether the screen beneath the active one, the one a back step
-    /// returns to, scrolls beneath the tab bar.
-    pub(super) fn phone_scrolls_under_tabs_beneath(&self, tab: PhoneTab) -> bool {
-        match tab {
-            PhoneTab::Todo | PhoneTab::Calendar => self.phone_depth(tab) == 1,
-            // Folders and notes, and the profile and lists, all do.
-            PhoneTab::Documents | PhoneTab::People | PhoneTab::Search | PhoneTab::Settings => true,
-            PhoneTab::Agents | PhoneTab::Canvas => false,
-        }
-    }
-
-    /// Whether the active screen lets its content scroll beneath the tab
-    /// bar. Lists do, and pad their ends to clear it; forms stop above it.
-    pub(super) fn phone_scrolls_under_tabs(&self, tab: PhoneTab) -> bool {
-        match tab {
-            PhoneTab::Todo | PhoneTab::Calendar => self.phone_depth(tab) == 0,
-            PhoneTab::Documents => {
-                self.editor.is_none()
-                    && matches!(self.route, Route::Library { .. } | Route::Note(_))
-            }
-            // The canvas keeps its controls clear of the bar.
-            PhoneTab::Agents | PhoneTab::Canvas => false,
-            PhoneTab::People => self.phone_people_scrolls_under(),
-            PhoneTab::Search | PhoneTab::Settings => true,
-        }
+    pub(super) fn screen_depth(&self, tab: PhoneTab) -> usize {
+        self.phone_depth(tab).max(usize::from(
+            self.phone_search_origin().is_some() || self.returning_to_results(),
+        ))
     }
 
     /// Goes back one screen in the active tab, returning whether it did.
     /// Unsaved-change guards may keep the screen where it is.
-    pub(super) fn phone_back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(in crate::ui) fn phone_back(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(tab) = self.phone.as_ref().map(|phone| phone.active) else {
             return false;
         };
+        if tab == PhoneTab::Todo && self.dismiss_phone_task_picker(cx) {
+            self.focus_shell(window, cx);
+            return true;
+        }
+        if let Some(origin) = self.phone_search_origin() {
+            self.select_phone_tab(origin, cx);
+            self.focus_shell(window, cx);
+            return true;
+        }
+        if self.returning_to_results() {
+            return self.back_to_results(window, cx);
+        }
         let before = self.phone_depth(tab);
         if before == 0 {
             return false;
@@ -135,8 +130,16 @@ impl CastleApp {
         let Some(phone) = self.phone.as_ref() else {
             return;
         };
-        let depth = self.phone_depth(phone.active);
+        let tab = phone.active;
+        let depth = self.screen_depth(tab);
         if phone.popping.is_some() || depth == 0 {
+            return;
+        }
+        if tab == PhoneTab::Todo && self.dismiss_phone_task_picker(cx) {
+            if let Some(phone) = self.phone.as_mut() {
+                phone.back_progress = None;
+            }
+            self.focus_shell(window, cx);
             return;
         }
         let Some(phone) = self.phone.as_mut() else {
@@ -169,7 +172,7 @@ impl CastleApp {
                 else {
                     return;
                 };
-                if this.phone_depth(phone.active) != depth {
+                if this.screen_depth(phone.active) != depth {
                     this.phone.as_mut().unwrap().popping = None;
                 } else if cx.reduce_motion() || pop.position(pop.started.elapsed()).is_none() {
                     this.finish_phone_pop(pop, window, cx);

@@ -1,14 +1,4 @@
-//! Where the tab bar and the action orb sit as the phone turns.
-//!
-//! They stay on the phone's physical bottom edge, as the Camera app's
-//! controls do. In landscape that edge is a side of the screen, so the bar
-//! stands upright in a narrow column there and the screen keeps its full
-//! height. The orb keeps its place beside the bar's "More" end, where it sat
-//! in portrait.
-//!
-//! The interface turns without UIKit's animation, so neither moves on the
-//! phone as it turns. Only their icons turn, from where they stood to
-//! upright.
+//! Keep the five slots on the same physical edge through rotation.
 
 use gpui::{Pixels, Styled, Window};
 use std::{
@@ -96,7 +86,7 @@ thread_local! {
     static TURNING: Cell<Option<Turning>> = const { Cell::new(None) };
 }
 
-/// How far an icon on the bar or orb has yet to turn, clockwise, to stand
+/// How far an icon on the bar has yet to turn, clockwise, to stand
 /// upright after the phone turned. Asks for frames until it does.
 pub(super) fn icon_turn(dock: Dock, window: &mut Window) -> f32 {
     TURNING.with(|turning| {
@@ -160,13 +150,13 @@ pub(super) fn hold_still_when_turning() {
 /// The space between the screen's side edge and the bar's column. The home
 /// indicator's side has no sensor housing, so the column sits inside the
 /// safe area there.
-pub(super) const EDGE: f32 = 12.;
+pub(super) const EDGE: f32 = crate::ui::brick::GAP;
 /// The column holding the upright bar.
-pub(super) const COLUMN: f32 = 64.;
+pub(super) const COLUMN: f32 = 54.;
 /// The space at the column's ends.
-pub(super) const END: f32 = 10.;
+pub(super) const END: f32 = EDGE;
 /// How much of the screen's width the column keeps clear.
-pub(super) const GUTTER: f32 = EDGE + COLUMN + 8.;
+pub(super) const GUTTER: f32 = EDGE + COLUMN + EDGE;
 
 #[cfg(test)]
 mod tests {

@@ -521,12 +521,33 @@ impl CastleApp {
         }
     }
 
+    /// Keep the idle pencil clear of the text on small screens. Once
+    /// drawing starts the movable tools supply their own close button.
+    pub(in crate::ui) fn phone_draw_note(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui_kit::component::button::Button> {
+        if !self.library_state.preferences().show_note_drawing_tools
+            || self.note_to_draw_on()?.read(cx).ink.on()
+        {
+            return None;
+        }
+        Some(
+            crate::ui::phone::icon_action("note-draw", "edit", "Draw on note")
+                .debug_selector(|| "note-draw".into())
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_note_drawing(window, cx))),
+        )
+    }
+
     pub(in crate::ui) fn note_ink_tools(
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let editor = self.note_to_draw_on()?;
+        if self.on_phone() && !editor.read(cx).ink.on() {
+            return None;
+        }
         let view = editor.downgrade();
         let tools = editor.read(cx).ink.tools.clone();
         self.floating_ink_tools(

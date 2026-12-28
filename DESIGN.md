@@ -29,6 +29,12 @@ prepaint wins.
 Use `brick.inks(&place)` so text and icons change contrast as the white moves.
 Use a tint for hover and a ring for keyboard focus. Keep drag previews dark.
 
+On iPhone, the [tabs](crates/castle_app/src/ui/phone/tab_bar.rs) offer the
+fallback first. The current task group, selected date, profile, edit caret or
+search result can take the white. A covered screen stays passive during a
+push or a swipe. A modal clears the page’s offer before making its own.
+Always give the foreground layer the last opportunity to claim the white.
+
 ## Building components
 
 | Element | Rule |
@@ -61,6 +67,22 @@ Mac and iPad share the top bar and sidebar. [iPhone](crates/castle_app/src/ui/ph
 uses the same theme with bottom tabs and per-tab history. Use
 [`self.metrics()` and `self.policy()`](crates/castle_app/src/ui/form_factor.rs)
 for device sizes and behavior.
+
+## Touch navigation
+
+- On iPhone, put a named Back button or the destination menu in the
+  [header](crates/castle_app/src/ui/phone/top_bar.rs). Keep touch targets
+  at least 44 pt high. Include a visible alternative for drag gestures.
+- Keep the [action row](crates/castle_app/src/ui/phone/actions.rs) above
+  the tabs on browsing screens. In landscape, move those actions to the
+  header. Give the keyboard and bars their own space once. Keep the final
+  list row and the text under the idle pencil readable.
+- A [search opened from a browsing screen](crates/castle_app/src/ui/phone/search/return_path.rs)
+  offers a way back to that screen. A hit returns to the same results with
+  the keyboard dismissed. Keep the original route and save guards intact.
+- Keep iPad on the shared desktop layout at every width. Below 800 pt the
+  sidebar becomes an overlay. Dismissing it restores the prior focus.
+  Reserve space for touch controls that are revealed on hover on Mac.
 
 ## Before merging
 

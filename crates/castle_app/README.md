@@ -526,8 +526,28 @@ It installs an optimized build, since an unoptimized one stutters while
 scrolling and animating. Pass `--debug` for a faster compile when frame rate
 does not matter.
 
-On iPhone, the bottom tabs open Todo, Calendar, Documents and People by
-default. **More** includes Agents, Canvas, Search and Settings.
+On iPhone, **Todo**, **Calendar**, **Docs** and **People** are pinned by
+default. Open **More** for Agents, Canvas, Search and Settings. Under
+**Settings → Arrange Tabs**, drag a handle or tap the arrows to choose the
+four pinned destinations. Each tab remembers where you left it. Tap the
+active tab again to return to its start.
+
+- Tap **New task** on Todo. **Add** or Return saves and leaves the sheet
+  open for another task. **Done** closes it. Use **View** to open a new task
+  hidden by the current filters. In a task, tap the status or a phrase to
+  change it, or use **Edit all fields**.
+- **Search project** looks across the project. Open a match, tap **Results**
+  to return to the same list, then use the named Back button to return to
+  your starting screen. **Filter** on Todo only changes the task list.
+- The pencil in a note’s header opens the drawing tools. Under
+  **Connections**, tap the arrow beside a source to read the mentions.
+- In **Settings → Motion**, choose how the white selection moves. The
+  system’s Reduce Motion setting takes precedence.
+
+On iPad the top bar, sidebar and inspectors stay available at every width.
+Below 800 pt the sidebar overlays the page. Tap outside it to return focus
+to the document. For sample screens and test steps see the
+[Brick migration plan](../../docs/brick-ios-plan.md).
 
 In **Switch Project**, **Open a copy from Files** imports a project into
 Castle’s Documents folder. New and recovered projects also live there.

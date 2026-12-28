@@ -5,23 +5,23 @@
 
 use castle_runtime::AppSnapshot;
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, ElementId, FontWeight, SharedString, Stateful, Window,
-    div, prelude::*, px, rgb, rgba,
+    AnyElement, ClickEvent, Context, Div, FontWeight, SharedString, Stateful, Window, div,
+    prelude::*, px, rgb,
 };
 
-use super::{TopBar, navigation::MoreMenu, tab_bar_clearance};
+use super::navigation::MoreMenu;
 use crate::{
     route::Route,
     theme::*,
     ui::{
         CastleApp,
+        brick::{self, Place},
         icons::{icon, row_icon},
         markdown_help,
     },
 };
 
 const ROW_HEIGHT: f32 = 50.;
-const TILE: f32 = 30.;
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static>;
 
@@ -52,28 +52,21 @@ impl Section {
     }
 }
 
-/// One line of a card: a tinted icon tile, a label, and whatever trails it.
+/// One line of a card: an icon, a label, and whatever trails it.
 #[derive(IntoElement)]
 struct Row {
-    id: ElementId,
+    id: &'static str,
     icon: &'static str,
-    tint: u32,
     label: SharedString,
     value: Option<SharedString>,
     on_click: Option<ClickHandler>,
 }
 
 impl Row {
-    fn new(
-        id: impl Into<ElementId>,
-        icon: &'static str,
-        tint: u32,
-        label: impl Into<SharedString>,
-    ) -> Self {
+    fn new(id: &'static str, icon: &'static str, label: impl Into<SharedString>) -> Self {
         Self {
-            id: id.into(),
+            id,
             icon,
-            tint,
             label: label.into(),
             value: None,
             on_click: None,
@@ -99,26 +92,20 @@ impl Row {
 impl RenderOnce for Row {
     fn render(self, _: &mut Window, _: &mut gpui::App) -> impl IntoElement {
         let tappable = self.on_click.is_some();
-        let chevron = tappable.then(|| icon("chevron-right", 16, LINE));
+        let chevron = tappable.then(|| icon("chevron-right", 16, QUIET));
         div()
             .id(self.id)
+            .debug_selector(move || self.id.into())
             .h(px(ROW_HEIGHT))
             .pl_3()
             .pr_3()
             .flex()
             .items_center()
             .gap_3()
-            .child(
-                div()
-                    .flex_none()
-                    .size(px(TILE))
-                    .rounded(px(8.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(rgba((self.tint << 8) | 0x29))
-                    .child(row_icon(self.icon, self.tint)),
-            )
+            .when(tappable, |row| {
+                row.role(gpui::Role::Button).aria_label(self.label.clone())
+            })
+            .child(row_icon(self.icon, QUIET))
             .child(
                 div()
                     .flex_1()
@@ -151,18 +138,16 @@ impl CastleApp {
         library: &AppSnapshot,
         cx: &mut Context<Self>,
     ) -> Div {
-        TopBar::new().over(
+        self.phone_bar("Settings", cx).over(
             div()
                 .id("phone-settings")
                 .min_h_0()
                 .flex_1()
                 .overflow_y_scroll()
-                .pt(px(super::TOP_BAR_HEIGHT + 8.))
-                .pb(tab_bar_clearance())
                 .children(
                     self.phone_settings_sections(library, cx)
                         .into_iter()
-                        .map(render_section),
+                        .map(|section| render_section(self, section)),
                 ),
         )
     }
@@ -185,85 +170,112 @@ impl CastleApp {
         let cloud = self.project_cloud.label().unwrap_or("Off").to_owned();
 
         vec![
-            Section::new("Library")
+            Section::new("Project")
                 .row(
-                    Row::new(
-                        "settings-library",
-                        self.project_icon().glyph(),
-                        TEXT,
-                        "Library",
-                    )
-                    .value(library_name),
+                    Row::new("settings-library", self.project_icon().glyph(), "Library")
+                        .value(library_name),
                 )
                 .row(
-                    Row::new(
-                        "settings-switch-library",
-                        "exchange",
-                        ACCENT_HOVER,
-                        "Switch Project",
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| this.show_library_chooser(cx))),
+                    Row::new("settings-switch-library", "exchange", "Switch Project")
+                        .on_click(cx.listener(|this, _, _, cx| this.show_library_chooser(cx))),
                 )
                 .row(
-                    Row::new("settings-trash", "trash", MUTED, "Trash")
+                    Row::new("settings-trash", "trash", "Trash")
                         .on_click(cx.listener(|this, _, _, cx| this.show_trash(cx))),
                 )
                 .row(
-                    Row::new(
-                        "settings-cloud",
-                        "globe-network",
-                        0x38bdf8,
-                        "Sync & devices",
-                    )
-                    .value(cloud)
-                    .on_click(cx.listener(|this, _, _, cx| this.show_cloud(cx))),
+                    Row::new("settings-cloud", "globe-network", "Sync & devices")
+                        .value(cloud)
+                        .on_click(cx.listener(|this, _, _, cx| this.show_cloud(cx))),
                 ),
+            Section::new("Appearance").row(self.phone_motion_settings(cx)),
             Section::new("Tab Bar")
                 .row(
-                    Row::new(
-                        "settings-arrange-tabs",
-                        "grid-view",
-                        0xfbbf24,
-                        "Arrange Tabs",
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.edit_phone_tabs_from_settings(window, cx)
-                    })),
+                    Row::new("settings-arrange-tabs", "grid-view", "Arrange Tabs").on_click(
+                        cx.listener(|this, _, window, cx| {
+                            this.edit_phone_tabs_from_settings(window, cx)
+                        }),
+                    ),
                 )
-                .footer("The first four tabs appear in the tab bar; the rest wait under More."),
+                .footer("Pin four tabs. Find the others under More."),
             Section::new("Dictation")
                 .row(
-                    Row::new(
-                        "settings-dictation-language",
-                        "globe-network",
-                        ACCENT_HOVER,
-                        "Language",
-                    )
-                    .value(self.dictation.preferences.language_label().to_owned())
-                    .on_click(cx.listener(|this, _, _, cx| this.cycle_language(cx))),
+                    Row::new("settings-dictation-language", "globe-network", "Language")
+                        .value(self.dictation.preferences.language_label().to_owned())
+                        .on_click(cx.listener(|this, _, _, cx| this.cycle_language(cx))),
                 )
                 .footer("On-device speech models download on first use."),
             Section::new("Help").row(
-                Row::new(
-                    "settings-markdown-help",
-                    "markdown",
-                    0xa78bfa,
-                    "Markdown Help",
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.follow_reader_route(
-                        Route::Note(markdown_help::NOTE_ID.into()),
-                        None,
-                        window,
-                        cx,
-                    );
-                })),
+                Row::new("settings-markdown-help", "markdown", "Markdown Help").on_click(
+                    cx.listener(|this, _, window, cx| {
+                        this.follow_reader_route(
+                            Route::Note(markdown_help::NOTE_ID.into()),
+                            None,
+                            window,
+                            cx,
+                        );
+                    }),
+                ),
             ),
             Section::new("About").row(
-                Row::new("settings-version", "properties", MUTED, "Version")
+                Row::new("settings-version", "properties", "Version")
                     .value(env!("CARGO_PKG_VERSION")),
             ),
         ]
+    }
+
+    fn phone_motion_settings(&self, cx: &mut Context<Self>) -> Div {
+        let open = self.phone.as_ref().is_some_and(|phone| phone.motion_open);
+        let place = Place::Choice("phone-motion".into());
+        let inks = self.brick.inks(&place);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(brick::GAP))
+            .child(
+                div()
+                    .id("phone-motion")
+                    .debug_selector(|| "phone-motion".into())
+                    .relative()
+                    .h(px(ROW_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px_3()
+                    .cursor_pointer()
+                    .role(gpui::Role::Button)
+                    .aria_label("Motion")
+                    .child(self.brick.stone(open.then_some(place)))
+                    .child(row_icon("time", inks.body))
+                    .child(div().flex_1().text_color(rgb(inks.title)).child("Motion"))
+                    .child(
+                        div()
+                            .text_color(rgb(inks.body))
+                            .child(if cx.reduce_motion() {
+                                "Reduced"
+                            } else {
+                                brick::Glitch::current(cx).label()
+                            }),
+                    )
+                    .child(icon(
+                        if open {
+                            "chevron-down"
+                        } else {
+                            "chevron-right"
+                        },
+                        16,
+                        inks.body,
+                    ))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(phone) = this.phone.as_mut() {
+                            phone.motion_open = !phone.motion_open;
+                        }
+                        cx.notify();
+                    })),
+            )
+            .when(open, |column| {
+                column.child(self.brick.slab().child(self.motion_settings(cx)))
+            })
     }
 
     /// Opens the "More" menu's tab editor over the Settings tab.
@@ -280,19 +292,19 @@ impl CastleApp {
     }
 }
 
-fn render_section(section: Section) -> Stateful<Div> {
+fn render_section(app: &CastleApp, section: Section) -> Stateful<Div> {
     div()
         .id(SharedString::from(format!(
             "phone-settings-{}",
             section.title
         )))
-        .pb_5()
+        .pb_2()
         .flex()
         .flex_col()
         .child(
             div()
                 .h(px(30.))
-                .px_8()
+                .px_3()
                 .flex()
                 .items_end()
                 .pb_1()
@@ -301,26 +313,16 @@ fn render_section(section: Section) -> Stateful<Div> {
                 .text_color(rgb(MUTED))
                 .child(section.title.to_uppercase()),
         )
-        .child(
-            div()
-                .mx_4()
-                .flex()
-                .flex_col()
-                .overflow_hidden()
-                .rounded(px(14.))
-                .bg(rgb(PANEL))
-                .children(section.rows.into_iter().enumerate().map(|(index, row)| {
-                    div()
-                        .when(index > 0, |row| {
-                            // Inset past the leading tile, as in UIKit.
-                            row.child(div().ml(px(12. + TILE + 12.)).h(px(1.)).bg(rgb(LINE_SOFT)))
-                        })
-                        .child(row)
-                })),
+        .gap(px(brick::GAP))
+        .children(
+            section
+                .rows
+                .into_iter()
+                .map(|row| app.brick.slab().child(row)),
         )
         .children(section.footer.map(|footer| {
             div()
-                .px_8()
+                .px_3()
                 .pt_2()
                 .text_xs()
                 .text_color(rgb(MUTED))

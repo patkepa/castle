@@ -576,7 +576,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn phone_documents_can_create_a_note_from_the_orb(cx: &mut gpui::TestAppContext) {
+    fn phone_documents_can_create_a_note_from_the_action_row(cx: &mut gpui::TestAppContext) {
         let (_temp, session, app, cx) = open_trip(cx, FormFactor::Phone);
         app.update(cx, |app, cx| {
             app.navigate(

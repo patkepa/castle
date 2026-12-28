@@ -80,7 +80,8 @@ impl NoteEditor {
         self.state.select(self.state.selection());
     }
 
-    pub(in crate::ui) fn auto_grow(&mut self) {
+    pub(in crate::ui) fn auto_grow(&mut self, brick: crate::ui::brick::Brick) {
+        self.pen.borrow(brick);
         if let Some(field) = &mut self.field {
             field.auto_height = Some(px(36.));
         }

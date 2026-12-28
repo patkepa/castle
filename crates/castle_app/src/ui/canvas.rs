@@ -1035,7 +1035,7 @@ impl CastleApp {
         self.sync_canvas_task_relations(cx);
     }
 
-    fn begin_new_canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn begin_new_canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.canvas.opening || self.canvas.confirm_reload || self.canvas.importing {
             return;
         }

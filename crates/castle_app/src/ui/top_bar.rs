@@ -530,6 +530,7 @@ pub(super) mod tests {
     use super::*;
     use crate::ui::{form_factor::FormFactor, people};
 
+    mod phone;
     mod tablet;
 
     struct Fixture {

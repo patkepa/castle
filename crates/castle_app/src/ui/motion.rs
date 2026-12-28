@@ -208,5 +208,7 @@ pub(super) fn highlight(buttons: &[Bounds<Pixels>], position: f32) -> Option<Bou
     let next = buttons[position.ceil() as usize];
     rect.origin.x += (next.origin.x - rect.origin.x) * position.fract();
     rect.size.width += (next.size.width - rect.size.width) * position.fract();
+    rect.origin.y += (next.origin.y - rect.origin.y) * position.fract();
+    rect.size.height += (next.size.height - rect.size.height) * position.fract();
     Some(rect)
 }

@@ -1,17 +1,17 @@
 //! The iPhone's quick task entry: a sheet that rises with the keyboard,
 //! holding the title and a row of chips for the due date, time, group and
-//! tags. "More" opens the full form with what was typed. The arrow, or
+//! tags. "More" opens the full form with what was typed. Add, or
 //! Return, saves the task and clears the title for the next one; a tap
 //! above the sheet or a swipe down closes it.
 
-use std::{cell::Cell, collections::BTreeMap, f32::consts::FRAC_PI_2, rc::Rc};
+use std::{cell::Cell, collections::BTreeMap, rc::Rc};
 
 use castle_runtime::AppSnapshot;
 use chrono::{Datelike, Duration, Local, NaiveDate};
 use gpui::{
     AnimationExt, AnyElement, Context, ElementId, Focusable, FontWeight, Hsla, ScrollDelta,
-    ScrollEvent, ScrollSource, SharedString, SpringAnimation, SpringConfig, TouchPhase,
-    Transformation, Window, div, prelude::*, px, radians, relative, rgb, rgba,
+    ScrollEvent, ScrollSource, SharedString, SpringAnimation, SpringConfig, TouchPhase, Window,
+    div, prelude::*, px, relative, rgb, rgba,
 };
 use gpui_kit::component::{
     Disableable,
@@ -24,7 +24,7 @@ use super::{
 };
 use crate::{
     theme::*,
-    ui::{icons::icon, tasks::presentation::custom_groups},
+    ui::{brick, icons::icon, tasks::presentation::custom_groups},
 };
 
 const TITLE: usize = 0;
@@ -45,7 +45,7 @@ pub(super) fn placeholder(index: usize) -> Option<&'static str> {
     }
 }
 
-const SHEET: u32 = 0x1c1c1e;
+const SHEET: u32 = RAISED;
 /// How far the sheet's color reaches below it, past a keyboard's corners.
 const BACKING: f32 = 120.;
 /// Raises the sheet like a UIKit sheet: quickly, without overshooting.
@@ -70,9 +70,9 @@ pub(super) struct Lift {
 }
 /// A chip's fill while its choices show, and a choice's resting fill.
 const TINT: u32 = 0xffffff14;
-const ACCENT_TINT: u32 = 0x4f91df33;
-const CHIP: f32 = 40.;
-const CHOICE: f32 = 34.;
+const ACCENT_TINT: u32 = 0xffffff22;
+const CHIP: f32 = 44.;
+const CHOICE: f32 = 44.;
 /// How many of the library's tags the tag choices offer.
 const KNOWN_TAGS: usize = 12;
 
@@ -247,6 +247,8 @@ impl CastleApp {
 
         let toolbar = div()
             .flex()
+            .flex_none()
+            .flex_wrap()
             .items_center()
             .gap_1()
             .child(self.quick_chip(
@@ -293,35 +295,30 @@ impl CastleApp {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.expand_quick_task(window, cx);
                     })),
-            )
-            .child(div().flex_1())
-            .child(
-                Button::new("quick-task-save")
-                    .custom(if ready {
-                        ButtonCustomVariant::new(cx)
-                            .color(rgb(ACCENT).into())
-                            .foreground(rgb(TEXT).into())
-                            .hover(rgb(ACCENT_HOVER).into())
-                            .active(rgb(ACCENT_HOVER).into())
-                    } else {
-                        ButtonCustomVariant::new(cx)
-                            .color(rgba(TINT).into())
-                            .foreground(rgb(MUTED).into())
-                    })
-                    .accessibility_label("Add task")
-                    .w(px(CHIP))
-                    .h(px(CHIP))
-                    .rounded_full()
-                    .disabled(!ready)
-                    .loading(form.busy)
-                    .child(
-                        icon("arrow-right", 20, if ready { TEXT } else { MUTED })
-                            .with_transformation(Transformation::rotate(radians(-FRAC_PI_2))),
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.submit_task_form(window, cx);
-                    })),
             );
+        let save = Button::new("quick-task-save")
+            .custom(if ready {
+                ButtonCustomVariant::new(cx)
+                    .color(rgb(BUTTON).into())
+                    .foreground(rgb(TEXT).into())
+                    .hover(rgb(BUTTON_HOVER).into())
+                    .active(rgb(BUTTON_HOVER).into())
+            } else {
+                ButtonCustomVariant::new(cx)
+                    .color(rgba(TINT).into())
+                    .foreground(rgb(MUTED).into())
+            })
+            .when(ready, |b| b.bg(rgb(BUTTON)))
+            .accessibility_label("Add task")
+            .label(if form.error.is_some() { "Retry" } else { "Add" })
+            .h(px(CHIP))
+            .min_w(px(54.))
+            .rounded(brick::CORNER)
+            .disabled(!ready || form.busy)
+            .loading(form.busy)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.submit_task_form(window, cx);
+            }));
 
         let choices = form.picker.map(|picker| match picker {
             Picker::Date => self.quick_date_choices(&date, today, cx),
@@ -342,20 +339,26 @@ impl CastleApp {
             }))
             .flex()
             .flex_col()
-            .gap_3()
-            .px_5()
-            .pt_5()
-            .pb(px(10.)
-                + if keyboard {
-                    px(0.)
-                } else {
-                    insets.safe_area.bottom
-                })
-            .rounded_tl(px(24.))
-            .rounded_tr(px(24.))
+            .gap_2()
+            .max_h_full()
+            .p_3()
+            .rounded(brick::CORNER)
             .bg(rgb(SHEET))
-            .border_t_1()
-            .border_color(rgba(0xffffff14))
+            .child(self.brick.cover())
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        crate::ui::phone::text_action("quick-task-done", "Done").on_click(
+                            cx.listener(|this, _, window, cx| this.dismiss_quick_task(window, cx)),
+                        ),
+                    )
+                    .child(div().font_family(HEAD_FONT).child("New task"))
+                    .child(save),
+            )
             // Runs on beneath the sheet, behind the keyboard, so the
             // keyboard's rounded top corners sit on the sheet's color.
             .child(
@@ -373,11 +376,52 @@ impl CastleApp {
                     .font_weight(FontWeight::MEDIUM)
                     .child(form.inputs[TITLE].clone()),
             )
+            .when_some(
+                form.saved_outside
+                    .as_ref()
+                    .filter(|_| !ready && !form.busy && form.error.is_none()),
+                |sheet, (id, name)| {
+                    let task = id.clone();
+                    let available = library.tasks.iter().any(|t| t.id == *id);
+                    sheet.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .truncate()
+                                    .text_sm()
+                                    .child(format!("Added to All tasks · {name}")),
+                            )
+                            .child(
+                                crate::ui::phone::text_action("quick-view-saved", "View")
+                                    .disabled(!available)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if this.quick_task_form().is_some_and(|form| {
+                                            form.inputs[TITLE].text(cx).trim().is_empty()
+                                        }) {
+                                            this.dismiss_quick_task(window, cx);
+                                            this.select_task(&task, window, cx);
+                                        }
+                                    })),
+                            ),
+                    )
+                },
+            )
             .when_some(form.error.clone(), |sheet, error| {
                 sheet.child(div().text_sm().text_color(rgb(DANGER)).child(error))
             })
-            .children(choices)
-            .child(toolbar);
+            .child(
+                div()
+                    .id("quick-task-options")
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .children(choices)
+                    .child(toolbar),
+            );
         // Keyed by the form, so each new entry rises again.
         let serial = form.status_picker.entity_id();
         // The shell stops above the keyboard at once, while the keyboard
@@ -387,9 +431,13 @@ impl CastleApp {
         } else {
             0.
         };
-        let from = match form.lift.target.replace(Some(target)) {
-            None => SHEET_START,
-            Some(_) => form.lift.current.get(),
+        let from = if cx.reduce_motion() {
+            target
+        } else {
+            match form.lift.target.replace(Some(target)) {
+                None => SHEET_START,
+                Some(_) => form.lift.current.get(),
+            }
         };
         let current = form.lift.current.clone();
         let drag = form.lift.drag.unwrap_or(0.);
@@ -405,10 +453,11 @@ impl CastleApp {
                 sheet.bottom(px(lift - target - drag))
             },
         );
+        let reduced = cx.reduce_motion();
         let rise = || {
             SpringAnimation::new(SHEET_RISE)
                 .to(1.0_f32)
-                .from(0.0)
+                .from(if reduced { 1.0 } else { 0.0 })
                 .with_epsilon(0.001)
         };
 
@@ -530,11 +579,17 @@ impl CastleApp {
 
     /// After a quick entry saves, empties the title for the next task and
     /// keeps the chips, so a run of tasks can share a day or group.
-    pub(super) fn ready_next_quick_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn ready_next_quick_task(
+        &mut self,
+        saved_outside: Option<(String, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(form) = self.tasks.form.as_mut().filter(|form| form.is_quick()) else {
             return;
         };
         form.busy = false;
+        form.saved_outside = saved_outside;
         form.error = None;
         form.picker = None;
         form.inputs[TITLE].set_text("", cx);
@@ -637,7 +692,7 @@ fn chip_button(id: impl Into<ElementId>, open: bool, cx: &mut gpui::App) -> Butt
                 .active(tint),
         )
         .h(px(CHIP))
-        .rounded_full()
+        .rounded(brick::CORNER)
 }
 
 fn choice_button(
@@ -666,7 +721,7 @@ fn choice_button(
         .label(label)
         .h(px(CHOICE))
         .px_3()
-        .rounded_full()
+        .rounded(brick::CORNER)
         .flex_none()
 }
 

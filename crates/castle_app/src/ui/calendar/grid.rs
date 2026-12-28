@@ -147,7 +147,9 @@ impl CastleApp {
             .child(margin())
             .children(days.iter().map(|day| {
                 let date = day.date;
-                let place = self.waiting_day(date, sheet);
+                let place = self
+                    .waiting_day(date, sheet)
+                    .filter(|_| !self.on_phone() || week);
                 let on_white = place.as_ref().is_some_and(|place| self.brick.is_on(place));
                 let is_pointed = pointed.is_some_and(|(pointed, _)| pointed == date);
                 let (name, number) = match () {
@@ -259,6 +261,12 @@ impl CastleApp {
                     .child(time_label(at))
             }));
         let dragging = self.calendar.selection.is_some() || self.calendar.event_drag.is_some();
+        let show_headings = !self.on_phone()
+            || week
+            || self.calendar_ink.on()
+            || days
+                .iter()
+                .any(|d| self.calendar_ink.holds(view, Strip::Heading, d.date));
         let tracks = self
             .ends_selection(row(), cx)
             .child(hours)
@@ -343,7 +351,9 @@ impl CastleApp {
                         300.
                     }))
                     .child(stones)
-                    .child(headings)
+                    // On iPhone the date is already between Previous and Next.
+                    // Keep the ink strip when it has marks or is in use.
+                    .when(show_headings, |grid| grid.child(headings))
                     .children(all_day)
                     .child(
                         div()
@@ -352,7 +362,6 @@ impl CastleApp {
                             .min_h_0()
                             .overflow_y_scroll()
                             .track_scroll(scroll)
-                            .pb(self.scroll_clearance())
                             .child(tracks),
                     )
                     .child(self.calendar_ink.overlay(view)),

@@ -26,6 +26,10 @@ use gpui_kit::component::{
 };
 
 impl CastleApp {
+    pub(in crate::ui) fn phone_task_id(&self) -> Option<&str> {
+        self.tasks.selected.as_ref().map(|task| task.id.as_str())
+    }
+
     /// Screens above the task list: a task's details, then its edit form.
     pub(in crate::ui) fn phone_task_depth(&self) -> usize {
         usize::from(self.tasks.selected.is_some())
@@ -52,6 +56,19 @@ impl CastleApp {
         }
     }
 
+    pub(in crate::ui) fn dismiss_phone_task_picker(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.tasks.form.is_none()
+            && let Some(detail) = self.tasks.detail.as_mut()
+            && (detail.open.is_some() || detail.status_open)
+        {
+            detail.open = None;
+            detail.status_open = false;
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
     pub(in crate::ui) fn phone_tasks_to_top(&self) {
         self.tasks.phone_list.to_top();
     }
@@ -60,6 +77,7 @@ impl CastleApp {
         &self,
         library: &AppSnapshot,
         beneath: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let (form, selected) = self.phone_task_layers(beneath);
@@ -72,15 +90,6 @@ impl CastleApp {
             .drafts
             .iter()
             .find_map(|(id, d)| d.error.as_ref().map(|error| (id, error)));
-        if listing
-            && !self.tasks.phone_search_open
-            && self.tasks.notice.is_none()
-            && !self.has_task_form_to_resume()
-            && self.tasks.reminders.notice.is_none()
-            && self.tasks.drafts.is_empty()
-        {
-            return bar.over(self.render_phone_task_list(library, true, cx));
-        }
         div()
             .min_h_0()
             .flex_1()
@@ -142,7 +151,7 @@ impl CastleApp {
                         .child("Saving…"),
                 )
             })
-            .child(self.phone_task_body(library, form, selected, cx))
+            .child(self.phone_task_body(library, form, selected, window, cx))
     }
 
     fn phone_task_body(
@@ -150,6 +159,7 @@ impl CastleApp {
         library: &AppSnapshot,
         form: Option<&form::TaskForm>,
         selected: Option<&form::SelectedTask>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if let Some(form) = form {
@@ -167,15 +177,14 @@ impl CastleApp {
                 .filter(|detail| detail.id == task.id)
             {
                 return self
-                    .render_phone_task_detail(task, detail, selection, library, cx)
+                    .render_phone_task_detail(task, detail, selection, library, window, cx)
                     .into_any_element();
             }
             return self
                 .render_task_inspector(task, selection, PanelLayout::FullScreen, cx)
                 .into_any_element();
         }
-        self.render_phone_task_list(library, false, cx)
-            .into_any_element()
+        self.render_phone_task_list(library, cx).into_any_element()
     }
 
     fn phone_task_top_bar(
@@ -190,7 +199,7 @@ impl CastleApp {
             this.phone_pop(window, cx);
         });
         if let Some(form) = form {
-            return TopBar::new().back(tab, close).action(
+            return self.phone_bar("Edit task", cx).back(tab, close).action(
                 text_action("phone-save-task", "Save")
                     .primary()
                     .loading(form.busy)
@@ -198,11 +207,12 @@ impl CastleApp {
             );
         }
         if selected.is_some() {
-            return TopBar::new().back(tab, close);
+            return self.phone_bar("Task", cx).back(tab, close);
         }
-        TopBar::new()
+        self.phone_bar("Todo", cx)
             .action(
-                icon_action("phone-task-search", "search", "Search tasks")
+                text_action("phone-task-search", "Filter")
+                    .accessibility_label("Filter tasks")
                     .toggled(self.tasks.phone_search_open)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.toggle_phone_task_search(window, cx);

@@ -312,7 +312,17 @@ impl Crack {
 /// What is cut out of a task's stone: the joint before its date, and a crack
 /// while it is stuck.
 pub(super) fn cuts(task: &Task, crack: Crack) -> impl IntoElement {
-    let from_date = GAP + steps_width(task);
+    row_cuts(crack, GAP + steps_width(task))
+}
+
+/// The phone puts checklist progress under the task, leaving room for
+/// a short cut next to the date without crossing the title.
+pub(super) fn phone_cuts(mut crack: Crack) -> impl IntoElement {
+    crack.room = 14.;
+    row_cuts(crack, 0.)
+}
+
+fn row_cuts(crack: Crack, from_date: f32) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds: Bounds<Pixels>, _, window, _| {

@@ -34,6 +34,7 @@ pub(in crate::ui) struct OpenNote {
 /// What waits for the open note to be saved.
 pub(in crate::ui) enum Leave {
     Navigate(Navigation),
+    PhoneResults,
     EditSource(String),
     Form(NoteForm),
     Library(PathBuf),
@@ -319,7 +320,7 @@ impl CastleApp {
         Some(match open.map(|open| &open.state) {
             Some(State::Ready(ready)) => {
                 ready.editor.update(cx, |editor, cx| {
-                    let below = !beside && !self.on_phone();
+                    let below = !beside;
                     if editor.connections_below != below {
                         editor.connections_below = below;
                         editor.sync_footer_rows();
@@ -610,9 +611,7 @@ impl CastleApp {
         let editor = cx.new(|cx| {
             let mut editor = NoteEditor::from_state(state, host, cx);
             editor.show_ink(ink, cx);
-            if !self.on_phone() {
-                editor.pen.borrow(self.brick.clone());
-            }
+            editor.pen.borrow(self.brick.clone());
             editor.opening = if created {
                 Opening::Write
             } else if self.policy().requests_virtual_keyboard {
@@ -946,6 +945,11 @@ impl CastleApp {
                 }
             }
             _ if !is_saved => {}
+            (Leave::PhoneResults, Some(window)) => {
+                if self.returning_to_results() {
+                    self.phone_back(window, cx);
+                }
+            }
             (Leave::Navigate(navigation), window) => {
                 if self.navigate_with_history(navigation, cx)
                     && let Some(window) = window

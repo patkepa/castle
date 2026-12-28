@@ -31,6 +31,7 @@ pub(super) struct ViewSettings {
     pub(super) open: bool,
     choosing_icon: bool,
     pub(super) sidebar_revealed: bool,
+    pub(super) sidebar_return_focus: Option<FocusHandle>,
     pub(super) sidebar_motion: SidebarMotion,
     /// The window has no room for a sidebar beside the page.
     pub(super) narrow: bool,
@@ -47,6 +48,7 @@ impl ViewSettings {
             name: None,
             choosing_icon: false,
             sidebar_revealed: false,
+            sidebar_return_focus: None,
             sidebar_motion: SidebarMotion::default(),
             narrow: false,
             trigger: cx.focus_handle(),
@@ -81,6 +83,7 @@ impl CastleApp {
         }
         if resized || self.library_chooser_visible || !narrow {
             self.view_settings.sidebar_revealed = false;
+            self.view_settings.sidebar_return_focus = None;
         }
     }
 

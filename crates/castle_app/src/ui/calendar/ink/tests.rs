@@ -267,7 +267,7 @@ fn phone_calendar_can_move_the_open_tools_above_the_tabs_from_more(cx: &mut Test
         page.receive_preferences();
         let tools = page.cx.debug_bounds("calendar-ink").unwrap();
         assert!(tools.size.width > tools.size.height);
-        assert!(tools.bottom() < px(844.) - crate::ui::phone::tab_bar_clearance());
+        assert!(tools.bottom() < px(844.));
         let add = page
             .cx
             .update(|window, _| window.find("phone-new-event").bounds());

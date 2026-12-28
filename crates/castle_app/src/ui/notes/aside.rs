@@ -177,7 +177,12 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if index == 0 {
-            return section_heading("Linked from").into_any_element();
+            return section_heading(if self.on_phone() {
+                "Connections"
+            } else {
+                "Linked from"
+            })
+            .into_any_element();
         }
         let backlink = &content.backlinks[index - 1];
         let Some(note) = library.note_by_id(&backlink.source_note_id) else {
@@ -188,7 +193,13 @@ impl CastleApp {
             .note_row_beside("backlink", library, note, cx)
             .relative();
         if !backlink.occurrences.is_empty() {
-            row = row.child(self.mentions_button(note, expanded, cx));
+            // Touch keeps the disclosure visible, so reserve its own
+            // space after the source type even when the row is idle.
+            row = row
+                .when(self.on_phone() || self.on_tablet(), |row| {
+                    row.pr(self.metrics().note_touch_target + px(8.))
+                })
+                .child(self.mentions_button(note, expanded, cx));
         }
         if !expanded {
             return row.into_any_element();
@@ -247,7 +258,11 @@ impl CastleApp {
             note.title
         );
         let button = stone_button(SharedString::from(format!("mentions-{id}")), cx)
-            .size(px(24.))
+            .size(if self.on_phone() || self.on_tablet() {
+                self.metrics().note_touch_target
+            } else {
+                px(24.)
+            })
             .p_0()
             .accessibility_label(label)
             .aria_expanded(expanded)

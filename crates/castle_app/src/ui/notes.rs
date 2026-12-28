@@ -237,7 +237,7 @@ impl CastleApp {
             after_list = is_list;
         }
 
-        let backlinks = (!beside && !self.on_phone())
+        let backlinks = (!beside)
             .then(|| self.note_backlinks(library, content, cx))
             .flatten();
         let reader = div()
@@ -246,7 +246,6 @@ impl CastleApp {
             .flex_1()
             .overflow_y_scroll()
             .track_scroll(&self.note_scroll)
-            .pb(self.scroll_clearance())
             .child(article.children(backlinks));
         let page = div()
             .relative()
@@ -275,9 +274,7 @@ impl CastleApp {
             .flex_col()
             .child(note)
             .children(self.note_ink_tools(window, cx));
-        if self.on_phone() {
-            return note.into_any_element();
-        }
+
         let corners = Corners {
             bottom_right: match panel {
                 Some(_) => brick::CORNER,

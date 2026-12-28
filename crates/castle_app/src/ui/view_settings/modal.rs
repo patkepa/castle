@@ -188,7 +188,7 @@ impl CastleApp {
             )
     }
 
-    fn motion_settings(&self, cx: &mut Context<Self>) -> Div {
+    pub(in crate::ui) fn motion_settings(&self, cx: &mut Context<Self>) -> Div {
         let current = Glitch::current(cx);
         let reduced = cx.reduce_motion();
         let buttons = Glitch::ALL.map(|choice| {

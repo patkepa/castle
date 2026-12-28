@@ -29,7 +29,6 @@ use super::{
     brick::GAP,
     controls::{choice_button, compact_button, glyph_button, words},
     form_factor::Policy,
-    icons::icon,
     library_context::{castle_link, popup_copy, popup_item},
 };
 use crate::{route::Route, theme::*};

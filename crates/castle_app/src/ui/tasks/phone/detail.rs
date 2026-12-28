@@ -36,6 +36,8 @@ pub(in crate::ui) struct TaskDetail {
     pub(super) new_tag: Entity<InputState>,
     /// The row whose editor shows, if any.
     pub(super) open: Option<DetailRow>,
+    pub(super) expanded: bool,
+    pub(super) status_open: bool,
     /// The first day of the month the date editor shows.
     pub(super) month: NaiveDate,
     // Track the actual text last observed in each input. A blur or Back
@@ -49,6 +51,7 @@ impl TaskDetail {
     pub(super) fn new(
         task: &Task,
         fields: TaskFields,
+        brick: crate::ui::brick::Brick,
         window: &mut Window,
         cx: &mut Context<CastleApp>,
     ) -> Self {
@@ -60,7 +63,7 @@ impl TaskDetail {
         });
         let description = editable_description(&fields.description);
         let notes = NoteEditor::field(description, "Notes", &task.note_id, cx);
-        notes.update(cx, |notes, _| notes.auto_grow());
+        notes.update(cx, |notes, _| notes.auto_grow(brick));
         let scope = notes.read(cx).scope().clone();
         let new_tag = cx.new(|cx| InputState::new(window, cx).placeholder("Add a tag"));
         let subscriptions = vec![
@@ -100,6 +103,8 @@ impl TaskDetail {
             notes,
             new_tag,
             open: None,
+            expanded: false,
+            status_open: false,
             month: month_of(task),
             last_title: fields.title,
             last_notes: description.to_owned(),
@@ -195,9 +200,15 @@ impl CastleApp {
             return;
         }
         self.close_phone_task_detail(cx);
-        self.tasks.detail = self
-            .find_task(&id)
-            .map(|task| TaskDetail::new(&task, self.phone_task_fields(&task), window, cx));
+        self.tasks.detail = self.find_task(&id).map(|task| {
+            TaskDetail::new(
+                &task,
+                self.phone_task_fields(&task),
+                self.brick.clone(),
+                window,
+                cx,
+            )
+        });
         // The checklist's new item reads as a row of the list, not a field.
         if let Some(selected) = &self.tasks.selected {
             selected.checklist.update(cx, |input, cx| {

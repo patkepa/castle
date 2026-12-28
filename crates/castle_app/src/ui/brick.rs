@@ -221,6 +221,7 @@ impl IntoElement for Stone {
 #[derive(Default)]
 struct State {
     block: Block,
+    passive: bool,
     /// Where the white belongs in this frame, and the part of it in view.
     offer: Option<(Place, Bounds<Pixels>)>,
     /// Whether the block needs another frame after this one.
@@ -356,12 +357,36 @@ impl Brick {
             .child(tabs)
     }
 
+    /// Bracket the background layer of an interactive navigation transition.
+    /// Prepaint and paint both walk the layers in order.
+    pub(super) fn passive_layer(&self, passive: bool) -> impl IntoElement + use<> {
+        let (measured, painted) = (self.clone(), self.clone());
+        canvas(
+            move |_, _, _| measured.0.borrow_mut().passive = passive,
+            move |_, _, _, _| painted.0.borrow_mut().passive = passive,
+        )
+        .absolute()
+    }
+
+    /// The frontmost sheet has its own selection or none at all.
+    pub(super) fn cover(&self) -> impl IntoElement + use<> {
+        let brick = self.clone();
+        canvas(
+            move |_, _, _| brick.0.borrow_mut().offer = None,
+            |_, _, _, _| (),
+        )
+        .absolute()
+    }
+
     /// Asks for the white. The last offer in a frame gets it.
     pub(super) fn offer(&self, place: Place, bounds: Bounds<Pixels>, window: &Window) {
         self.offer_in(place, bounds, window.content_mask().bounds);
     }
 
     fn offer_in(&self, place: Place, bounds: Bounds<Pixels>, view: Bounds<Pixels>) {
+        if self.0.borrow().passive {
+            return;
+        }
         // Out of view, the nearest edge of the view stands in for the place.
         let nearest = |corner: Point<Pixels>| {
             point(
@@ -450,7 +475,8 @@ impl Brick {
     }
 
     fn rests_on(&self, place: &Place) -> bool {
-        self.0.borrow().block.rests_on(place)
+        let state = self.0.borrow();
+        !state.passive && state.block.rests_on(place)
     }
 
     /// Paints the white if it rests here, for a place without a stone.

@@ -28,11 +28,13 @@ impl Render for CastleApp {
         #[cfg(target_os = "macos")]
         super::keyboard_focus::install(window, cx);
         #[cfg(target_os = "ios")]
-        if self.on_tablet() {
+        {
             unsafe extern "C" {
                 fn castle_reduce_motion() -> bool;
             }
-            self.install_pencil_dictation(window, cx);
+            if self.on_tablet() {
+                self.install_pencil_dictation(window, cx);
+            }
             // UIKit settings can change while the scene is backgrounded.
             cx.set_reduce_motion(unsafe { castle_reduce_motion() });
         }
@@ -97,13 +99,17 @@ impl Render for CastleApp {
         }
         let fullscreen = self.prepare_playlist_fullscreen(window, cx);
         let has_bar = fullscreen.is_none() && self.phone.is_none();
-        if has_bar {
+        if fullscreen.is_none() {
             let offline = !self.library_chooser_visible && self.project_cloud.offline();
             self.brick.update_light(offline, window, cx);
         }
         let search = self.search_layer(has_bar, window, cx);
         // How high the white has to fly when something covers the page.
-        let flight = if !has_bar {
+        // An on-page search palette carries its own flight. Otherwise the
+        // phone orders its offers from the dock up through the front layer.
+        let flight = if self.on_phone() && fullscreen.is_none() && search.is_none() {
+            Some(95)
+        } else if !has_bar {
             None
         } else if search.is_some() {
             Some(3)
@@ -176,7 +182,12 @@ impl Render for CastleApp {
                     && !this.library_chooser_visible
                     && this.search_palette.is_none()
                 {
-                    this.open_settings_modal(window, cx);
+                    if this.phone_shows_tabs() {
+                        this.select_phone_tab(super::phone::PhoneTab::Settings, cx);
+                        this.focus_shell(window, cx);
+                    } else {
+                        this.open_settings_modal(window, cx);
+                    }
                 }
             }))
             .on_action(cx.listener(|this, _: &NewProject, _, cx| {
@@ -213,12 +224,12 @@ impl Render for CastleApp {
             .on_action(cx.listener(Self::focus_search))
             .on_action(cx.listener(Self::toggle_search_palette))
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
-                // The phone has no sidebar: its top bar's menu orb opens
+                // The phone has no sidebar: its top bar's menu button opens
                 // the tab menu instead.
                 if this.on_phone() {
                     this.toggle_phone_menu_from_top(window, cx);
                 } else {
-                    this.toggle_sidebar(cx);
+                    this.toggle_sidebar_from_window(window, cx);
                 }
             }))
             .on_action(cx.listener(Self::open_search_result))
@@ -297,26 +308,11 @@ impl Render for CastleApp {
         let shell = {
             let insets = window.insets();
             let effective = insets.effective();
-            // The phone's tab bar floats in the home indicator's area, and
-            // content scrolls beneath it to the bottom of the screen. In
-            // landscape the bar stands on the side the phone's bottom faces,
-            // inside that side's safe area.
-            let tabs = self.phone_shows_tabs();
-            let dock = super::phone::dock();
-            let docked = |edge| tabs && dock == edge;
-            let bottom = if docked(super::phone::Dock::Bottom)
-                && insets.ime.bottom <= insets.safe_area.bottom
-            {
-                gpui::px(0.)
-            } else {
-                effective.bottom
-            };
-            let side = |edge, inset| if docked(edge) { gpui::px(0.) } else { inset };
             shell
                 .pt(effective.top)
-                .pr(side(super::phone::Dock::Right, effective.right))
-                .pb(bottom)
-                .pl(side(super::phone::Dock::Left, effective.left))
+                .pr(effective.right)
+                .pb(effective.bottom)
+                .pl(effective.left)
         };
         match fullscreen {
             Some(player) => shell.child(player),

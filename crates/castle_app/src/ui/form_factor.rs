@@ -123,7 +123,7 @@ const TABLET_METRICS: Metrics = Metrics {
     sidebar_row: px(44.),
     menu_row: px(44.),
     task_relation_row: px(44.),
-    canvas_action: px(36.),
+    canvas_action: px(44.),
     course: px(44.),
     ..DESKTOP_METRICS
 };
@@ -145,7 +145,7 @@ const PHONE_METRICS: Metrics = Metrics {
     editor_bottom: rems(0.5),
     controls_fill_width: true,
     task_relation_row: px(44.),
-    canvas_action: px(36.),
+    canvas_action: px(44.),
     sidebar_row: px(44.),
     menu_row: px(44.),
     course: px(44.),
@@ -168,7 +168,7 @@ pub(in crate::ui) struct Policy {
     /// The library always shows a list, whatever the saved view mode.
     pub fixed_list_view: bool,
     /// Library pages offer the Add menu. The phone offers
-    /// a floating orb instead.
+    /// a dedicated action row instead.
     pub library_creation_buttons: bool,
     /// Focusing a text field raises the on-screen keyboard.
     pub requests_virtual_keyboard: bool,
@@ -231,16 +231,6 @@ impl CastleApp {
 
     pub(in crate::ui) fn policy(&self) -> &'static Policy {
         self.form_factor.policy()
-    }
-
-    /// The bottom padding that keeps a scroll view's last row clear of the
-    /// phone's tab bar.
-    pub(in crate::ui) fn scroll_clearance(&self) -> Pixels {
-        if self.on_phone() {
-            super::phone::tab_bar_clearance()
-        } else {
-            px(0.)
-        }
     }
 }
 

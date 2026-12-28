@@ -73,7 +73,7 @@ use gpui::{
     Window, div, prelude::*, px, rgb,
 };
 
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::Button;
 
 use crate::{library_state::LibraryState, route::Route, theme::*};
 use actions::FocusSearch;
@@ -271,9 +271,8 @@ impl CastleApp {
 
         let on_phone = form_factor.is_phone();
         let policy = form_factor.policy();
-        if !on_phone {
-            brick::Glitch::init(launcher.cache_root(), cx);
-        }
+        brick::Glitch::init(launcher.cache_root(), cx);
+        let brick = brick::Brick::default();
         let phone = on_phone.then(|| phone::load_phone_navigation(launcher.cache_root()));
         let mut calendar = calendar::CalendarState::for_layout(policy);
         if phone
@@ -308,7 +307,7 @@ impl CastleApp {
             document_tabs: Default::default(),
             breadcrumb_menu: None,
             form_factor,
-            brick: brick::Brick::default(),
+            brick: brick.clone(),
             tablet: Default::default(),
             phone,
             note_history: note_navigation::NoteHistory::default(),
@@ -330,7 +329,7 @@ impl CastleApp {
             search_palette: None,
             search_reveal: motion::Reveal::default(),
             search_unfolding: Default::default(),
-            phone_search: on_phone.then(|| phone::PhoneSearch::new(cx)),
+            phone_search: on_phone.then(|| phone::PhoneSearch::new(brick, cx)),
             view_settings: view_settings::ViewSettings::new(cx),
             coding: coding::Coding::default(),
             remote_agents: Default::default(),
@@ -615,7 +614,10 @@ impl CastleApp {
             .phone
             .as_ref()
             .map(|phone| phone::PhoneNavigation::with_order(phone.order));
-        self.phone_search = self.phone.as_ref().map(|_| phone::PhoneSearch::new(cx));
+        self.phone_search = self
+            .phone
+            .as_ref()
+            .map(|_| phone::PhoneSearch::new(self.brick.clone(), cx));
         self.route = self.history().current().route.clone();
         self.calendar = calendar::CalendarState::for_layout(self.policy());
         self.calendar_ink = calendar::ink::CalendarInk::new(cx);

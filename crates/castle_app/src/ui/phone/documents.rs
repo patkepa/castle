@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use super::{PhoneNavigation, PhoneTab, TopBar, icon_action, text_action};
+use super::{PhoneNavigation, PhoneTab, icon_action, text_action};
 use crate::{
     route::Route,
     theme::*,
@@ -35,7 +35,8 @@ impl CastleApp {
             .map(|previous| phone_documents_title(library, &previous.route))
             .filter(|label| !label.is_empty())
             .unwrap_or_else(|| "Back".to_owned());
-        let bar = TopBar::new()
+        let bar = self
+            .phone_bar(phone_documents_title(library, &self.route), cx)
             .when(
                 self.history().step(HistoryDirection::Back).is_some(),
                 |bar| {
@@ -45,6 +46,7 @@ impl CastleApp {
                     )
                 },
             )
+            .when_some(self.phone_draw_note(cx), |bar, pencil| bar.action(pencil))
             .when(self.route.is_note() && self.editor.is_none(), |bar| {
                 if self.showing_bundled_help() {
                     bar.action(text_action("phone-customize-help", "Customize").on_click(
@@ -100,13 +102,72 @@ impl CastleApp {
                 }
             });
         let route = &previous.route;
-        let bar = TopBar::new().when_some(before, |bar, label| bar.back(label, |_, _, _| {}));
+        let bar = self
+            .phone_bar(phone_documents_title(library, route), cx)
+            .when_some(before, |bar, label| bar.back(label, |_, _, _| {}));
         let page = div().min_h_0().flex_1().flex().flex_col().child(bar);
         if !route.is_library() {
             return page;
         }
         let scroll = phone.folders.get(route).cloned().unwrap_or_default();
         page.child(self.render_library(library, route, &scroll, window, cx))
+    }
+
+    pub(in crate::ui) fn phone_home_heading(
+        &self,
+        library: &AppSnapshot,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let room = window.viewport_size().height;
+        let mut heading = div().flex_none().flex().flex_col().gap(px(GAP)).child(
+            self.brick
+                .slab()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .relative()
+                        .size(px(if room < px(600.) { 44. } else { 72. }))
+                        .child(self.brick.castle()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(HEAD_FONT)
+                        .text_size(px(19.))
+                        .child(self.project_name().unwrap_or("Documents").to_owned()),
+                ),
+        );
+        let label = |title| {
+            div()
+                .px_3()
+                .pt_2()
+                .pb_1()
+                .text_color(rgb(QUIET))
+                .child(title)
+        };
+        if room >= px(600.) {
+            let recent = library.recent_notes(if room < px(750.) { 1 } else { 2 });
+            if !recent.is_empty() {
+                heading = heading.child(label("Recently edited"));
+                for note in recent {
+                    heading = heading.child(self.phone_library_row(
+                        format!("recent-{}", note.id).into(),
+                        "document",
+                        note.title.clone(),
+                        None,
+                        true,
+                        Route::Note(note.id.clone()),
+                        cx,
+                    ));
+                }
+            }
+        }
+        heading.child(label("Collections"))
     }
 
     /// The height of one row in the library's lists.
@@ -118,8 +179,7 @@ impl CastleApp {
         }
     }
 
-    /// A section, folder or note as a full-width list row, with its divider
-    /// inset past the icon like a UIKit table.
+    /// One stone per library item. The row gap belongs to its measured height.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::ui) fn phone_library_row(
         &self,
@@ -132,7 +192,10 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         self.library_context_target(div().id(id), destination.clone(), false, cx)
-            .h(px(ROW_HEIGHT))
+            .h(px(ROW_HEIGHT - GAP))
+            .mb(px(GAP))
+            .relative()
+            .child(self.brick.stone(None))
             .w_full()
             .px_4()
             .flex()
@@ -154,8 +217,6 @@ impl CastleApp {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .border_b_1()
-                    .border_color(rgb(LINE))
                     .child(
                         div()
                             .min_w_0()
@@ -195,7 +256,7 @@ fn phone_documents_title(library: &AppSnapshot, route: &Route) -> String {
                     .map(|section| section.label.clone())
                     .unwrap_or_else(|| title_case(section))
             }),
-        Route::Note(_) => String::new(),
+        Route::Note(_) => "Note".to_owned(),
         _ => PhoneTab::Documents.label().to_owned(),
     }
 }
