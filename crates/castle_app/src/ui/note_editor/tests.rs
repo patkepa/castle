@@ -493,6 +493,42 @@ fn customizing_help_opens_the_project_copy_in_place(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn edit_source_saves_the_inline_draft_and_reopens_the_saved_markdown(cx: &mut TestAppContext) {
+    use gpui::Focusable;
+
+    let (library, cx) = open_in_app("Walk by the river.\n", cx);
+    let editor = library.editor(cx);
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx), cx));
+    cx.simulate_input("New ");
+    cx.update(|window, cx| {
+        library
+            .app
+            .update(cx, |app, cx| app.show_page_actions(window, cx));
+    });
+    cx.simulate_keystrokes("enter");
+    library.settle(cx);
+    assert!(cx.debug_bounds("source-editor").is_some());
+    assert!(cx.debug_bounds("note-editor").is_none());
+    assert_eq!(
+        library.read("notes/walk.md", cx),
+        "New Walk by the river.\n"
+    );
+
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("Return by **boat**.");
+    cx.simulate_keystrokes("cmd-s");
+    library.settle(cx);
+    cx.simulate_keystrokes("cmd-shift-e");
+    library.settle(cx);
+    assert!(cx.debug_bounds("source-editor").is_none());
+    assert!(cx.debug_bounds("note-editor").is_some());
+    assert_eq!(
+        library.read("notes/walk.md", cx).trim(),
+        "Return by **boat**."
+    );
+}
+
+#[gpui::test]
 fn mdx_stays_in_the_reader_even_on_the_edit_shortcut(cx: &mut TestAppContext) {
     let source = "# Trip\n\nRead this.\n";
     let (library, cx) = open_file("notes/trip.mdx", "notes/trip", source, cx);
@@ -508,7 +544,7 @@ fn mdx_stays_in_the_reader_even_on_the_edit_shortcut(cx: &mut TestAppContext) {
             app.focus_shell(window, cx);
         });
     });
-    cx.simulate_keystrokes("cmd-e");
+    cx.simulate_keystrokes("cmd-shift-e");
     library.settle(cx);
     assert!(cx.debug_bounds("note-editor").is_none());
     library.app.read_with(cx, |app, _| {
