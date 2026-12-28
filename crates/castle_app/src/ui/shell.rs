@@ -28,6 +28,7 @@ impl Render for CastleApp {
             unsafe extern "C" {
                 fn castle_reduce_motion() -> bool;
             }
+            self.install_pencil_dictation(window, cx);
             // UIKit settings can change while the scene is backgrounded.
             cx.set_reduce_motion(unsafe { castle_reduce_motion() });
         }

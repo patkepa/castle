@@ -72,6 +72,11 @@ and release to finish. **Escape** or the × button discards the recording.
 On Mac, **Edit → Toggle Dictation** also works. The Agents composer and the
 note toolbar above the software keyboard both have microphone buttons.
 
+On iPadOS 26 or later with Apple Pencil Pro, focus a text field outside drawing
+mode. Squeeze once, then squeeze again within half a second and hold. Wait for
+**Listening**, speak, and release to insert the text. The shortcut respects
+**Off** and **Run Shortcut** in the system Pencil squeeze settings.
+
 Castle shows a live preview and replaces the selection once when you finish.
 Undo restores the original text. Review dictated prompts in Agents before sending.
 Changing fields, switching documents or leaving the window cancels dictation.
