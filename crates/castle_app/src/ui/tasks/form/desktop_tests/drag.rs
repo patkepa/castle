@@ -275,3 +275,58 @@ fn empty_column_previews_the_first_slot_even_with_reduced_motion(cx: &mut gpui::
         .unwrap();
     assert_eq!(moved.status, TaskStatus::InProgress);
 }
+
+#[gpui::test]
+fn tablet_hold_lifts_and_reorders_a_card(cx: &mut gpui::TestAppContext) {
+    reorder_by_touch(cx, TaskViewMode::Kanban);
+}
+
+#[gpui::test]
+fn tablet_hold_lifts_and_reorders_a_row(cx: &mut gpui::TestAppContext) {
+    reorder_by_touch(cx, TaskViewMode::List);
+}
+
+fn reorder_by_touch(cx: &mut gpui::TestAppContext, mode: TaskViewMode) {
+    use gpui::TouchPhase::{Ended, Moved, Started};
+    let saved = exercise_with_events(cx, |app, cx, session, events| {
+        app.update(cx, |app, _| {
+            app.form_factor = crate::ui::form_factor::FormFactor::Tablet
+        });
+        let (source, target, marker) = if mode == TaskViewMode::Kanban {
+            show_board(&app, cx, session);
+            (CARD, NEXT, SLOT)
+        } else {
+            cx.update(|window, cx| window.render_frame(cx));
+            (
+                "task-list-task_explore_castle",
+                "task-list-task_next",
+                "task-drop-line",
+            )
+        };
+        let start = cx.debug_bounds(source).unwrap().center();
+        let end = cx.debug_bounds(target).unwrap().center() + point(px(0.), px(4.));
+        let touch = |phase, position| gpui::TouchEvent {
+            id: gpui::TouchId(1),
+            phase,
+            position,
+            ..Default::default()
+        };
+        cx.simulate_event(touch(Started, start));
+        advance_frame(cx, 550);
+        assert!(cx.debug_bounds("task-drag-preview").is_some());
+        cx.simulate_event(touch(Moved, end));
+        advance_frame(cx, 16);
+        assert!(cx.debug_bounds(marker).unwrap().top() > start.y);
+        cx.simulate_event(touch(Ended, end));
+        publish_move(&app, cx, events);
+    });
+    let order = |id: &str| {
+        saved
+            .tasks
+            .iter()
+            .find(|task| task.id == id)
+            .unwrap()
+            .sort_order
+    };
+    assert!(order("task_explore_castle") > order("task_next"));
+}

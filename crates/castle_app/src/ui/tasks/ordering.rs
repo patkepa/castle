@@ -8,6 +8,7 @@ use gpui::{
 };
 
 use super::{CastleApp, TASK_STATUSES, TaskEdit, card_drag::CardDrag};
+use crate::ui::tablet::hold::{self, Target};
 use crate::{
     theme::*,
     ui::actions::{ReorderTaskDown, ReorderTaskLeft, ReorderTaskRight, ReorderTaskUp},
@@ -125,6 +126,9 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         if let Some(dragged) = self.task_drag(task) {
+            if self.on_tablet() {
+                element = element.child(hold::target(cx, Target::Task));
+            }
             let app = cx.entity();
             let task = task.clone();
             // Measure the actual face, including wrapped titles and metadata.

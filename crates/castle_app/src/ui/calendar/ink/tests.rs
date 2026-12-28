@@ -740,3 +740,27 @@ fn pencil_pressure_stays_with_its_day(cx: &mut TestAppContext) {
         assert_eq!(strokes[0]["pin"]["date"], "2026-12-23");
     });
 }
+
+#[gpui::test]
+fn tablet_hold_draws_a_calendar_range_and_respects_cancellation(cx: &mut TestAppContext) {
+    use gpui::TouchPhase::{Cancelled, Ended, Moved, Started};
+    Project::new().open(cx, FormFactor::Tablet, 1240., 1700., |page| {
+        let start = page.slot(23, 780, 0.5);
+        let end = page.slot(23, 870, 0.5);
+        for phase in [Cancelled, Ended] {
+            page.touch(Started, start);
+            crate::ui::motion::advance_frame(page.cx, 550);
+            page.touch(Moved, end);
+            page.app.read_with(page.cx, |app, _| {
+                let fields = app.calendar.selection.unwrap().fields();
+                assert_eq!(fields.start_time, "13:00");
+                assert_eq!(fields.end_time, "14:45");
+            });
+            page.touch(phase, end);
+            page.app.read_with(page.cx, |app, _| {
+                assert!(app.calendar.selection.is_none());
+                assert_eq!(app.calendar.form.is_some(), phase == Ended);
+            });
+        }
+    });
+}

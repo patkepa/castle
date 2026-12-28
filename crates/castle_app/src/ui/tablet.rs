@@ -1,5 +1,6 @@
 //! Touch and pointer interactions for the iPad's shared desktop shell.
 mod app_swipe;
+pub(super) mod hold;
 #[cfg(target_os = "ios")]
 pub(super) mod native;
 

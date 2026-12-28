@@ -100,6 +100,9 @@ impl Render for CastleApp {
             self.animate_app_swipe(fullscreen.is_some(), window, cx);
         }
         let shell = div()
+            .when(self.on_tablet(), |shell| {
+                shell.child(super::tablet::hold::continuation(cx))
+            })
             .key_context(self.playlist_key_context())
             .map(|shell| self.task_browse_keys(shell, cx))
             .when(

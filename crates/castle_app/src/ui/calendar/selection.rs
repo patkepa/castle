@@ -8,6 +8,7 @@ use super::{
     model::{DRAFT_ID, SLOT_MINUTES},
     *,
 };
+use crate::ui::tablet::hold::{self, Target};
 
 /// What the pointer picks: a quarter hour in Day and Week, a whole day in Month.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -174,11 +175,12 @@ impl CastleApp {
 
     /// Makes the event when the pointer is released over `area`, which holds
     /// every spot. Releasing it anywhere else drops the selection.
-    pub(super) fn ends_selection<E: InteractiveElement>(
-        &self,
-        area: E,
-        cx: &mut Context<Self>,
-    ) -> E {
+    pub(super) fn ends_selection(&self, area: Div, cx: &mut Context<Self>) -> Div {
+        let area = if self.on_tablet() {
+            area.child(hold::target(cx, Target::Calendar))
+        } else {
+            area
+        };
         area.on_mouse_up(
             MouseButton::Left,
             cx.listener(|this, _, window, cx| {
