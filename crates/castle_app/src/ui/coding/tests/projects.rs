@@ -487,9 +487,13 @@ fn only_linked_worktrees_offer_removal(cx: &mut gpui::TestAppContext) {
 fn command_w_archives_the_selected_thread_and_protects_drafts(cx: &mut gpui::TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let cx = &mut native_text(cx);
-    let (app, cx, session, _) = open_work(cx, temp.path());
+    let (app, cx, session, folder) = open_work(cx, temp.path());
     cx.update(|_, cx| crate::ui::app_menu::install(cx));
     choose_menu_item(cx, "code-project-menu", "repo");
+    finish_turn(cx, &app, "first");
+    open_chat(cx, &app, &folder.join("other"));
+    finish_turn(cx, &app, "second");
+    open_chat(cx, &app, &folder.join("repo-next"));
     let key = finish_turn(cx, &app, "one");
     cx.simulate_input("Unsent draft");
     cx.simulate_keystrokes("cmd-w");
@@ -501,9 +505,19 @@ fn command_w_archives_the_selected_thread_and_protects_drafts(cx: &mut gpui::Tes
     });
     cx.simulate_keystrokes("cmd-a backspace cmd-w");
     cx.run_until_parked();
-    app.update(cx, |app, _| {
+    app.update(cx, |app, cx| {
         assert!(matches!(app.coding.commands.pop(), Some(Action::Archive(k)) if k == key));
+        app.coding.event(Event::Thread(key, Update::Archived), cx);
     });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let coding = &app.read(cx).coding;
+        assert_eq!(coding.selected, 0);
+        assert!(coding.current().draft.focus_handle(cx).is_focused(window));
+    });
+    cx.simulate_keystrokes("shift-down");
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| assert_eq!(app.coding.selected, 1));
     session.shutdown();
 }
 

@@ -327,12 +327,13 @@ impl CastleApp {
                 let thread = self.coding.new_chat(agent, folder, window, cx);
                 self.coding.threads.push(thread);
             }
-            self.coding.selected = self
-                .coding
-                .threads
-                .iter()
-                .position(|t| t.key() == selected)
-                .unwrap_or(0);
+            if let Some(index) = self.coding.chat_index(selected) {
+                self.coding.selected = index;
+            } else if self.route == Route::Code && self.can_navigate_from_shell() {
+                self.focus_thread(0, window, cx);
+            } else {
+                self.coding.selected = 0;
+            }
         }
         if let Some((agent, saved)) = self.coding.reopen.take()
             && self.coding.current().folder.as_ref().map(Workspace::path) == Some(&*saved.path)
