@@ -200,7 +200,7 @@ impl CastleApp {
                 .child(content)
         };
         // The screen beneath shifts aside and darkens as the top one covers
-        // it, and comes back as the top one leaves, like UIKit's.
+        // it, and comes back as the top one leaves.
         let shade = |screen: gpui::Stateful<Div>, offset: f32| {
             screen.left(relative(offset)).child(
                 div()
@@ -296,7 +296,7 @@ impl CastleApp {
             .when(depth > 0 && phone.popping.is_none(), |stage| {
                 stage.on_back_gesture(cx.listener(Self::phone_back_gesture))
             });
-        // Sit low, inside the home indicator's safe area, like iOS 26.
+        // Sit low, inside the home indicator's safe area.
         let bottom = (insets.safe_area.bottom - px(12.)).max(px(10.));
         // Hidden while a swipe or a pop moves the screen it belongs to.
         let orb = self

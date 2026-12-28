@@ -3,6 +3,8 @@
 Castle uses the same Rust app on macOS, iPad and iPhone. The Mac and iPad
 share a layout with a top bar for switching apps and a sidebar for each app. iPhone uses a tab bar and separate navigation histories.
 
+For implementation and review, follow [Brick](../../DESIGN.md) for all app components.
+
 Browse notes and folders in **Library** (**Documents** on iPhone). Open
 **Tasks** (**Todo** on iPhone), **People**, or **Calendar** for their records.
 The former Shortcuts collection is ignored. Its files remain in existing
@@ -145,10 +147,11 @@ show its chats. Other projects are in the composer’s project menu. Change the
 default folder under **Agent settings**.
 
 A chat works in its project’s folder, on the branch checked out there. If the
-agent moves to a Git worktree of that project, the chat follows. The sidebar
-and the header show that branch, marked **worktree**, and **Changes** shows
-everything done there since it branched off, committed or not. When the
-worktree is gone, the chat shows the project’s folder again.
+agent moves to a Git worktree of that project, the chat follows. The header
+marks the branch **worktree**. The sidebar shows branch names when they
+help distinguish chats in a project.
+**Changes** includes everything done there since it branched off, committed
+or not. When the worktree is gone, the chat shows the project’s folder again.
 
 On Mac, choose **Open in** at the top of a chat to open its current folder
 or worktree in an installed editor, Terminal or Finder. Choose **Other
@@ -204,11 +207,11 @@ separately. You can also drop a note, person or Canvas tab onto the composer.
 Save reusable text under **Project context** in Agent settings.
 Try `/diff`, `/model` or `/compact`.
 
-The header shows the thread title and Git branch. Click the green and red
-line counts to open **Changes** beside the conversation. In a narrow
-window, the panel takes the conversation’s place. Comment on lines
-or whole files. Comments wait in the composer until you send them
-together, with or without a note. Select one there to edit or delete it.
+Click the line counts in the header to open **Changes** beside the
+conversation. In a narrow window, the panel takes the conversation’s
+place. Comment on lines or whole files. Comments wait in the composer
+until you send them together, with or without a note. Select one there to
+edit or delete it.
 **Stop** leaves applied edits in place and pauses the queue.
 Select the title to rename the thread. Use the pin and archive icons on the
 right to organize it. Right-click the header to fork or compact a thread
@@ -249,11 +252,11 @@ text card, pasting inserts the image at the cursor.
   ten units. Dragging a group moves cards fully inside its frame when the
   drag begins. Resizing the frame leaves its contents in place.
 
-The canvas tools start at the bottom center and the drawing tools on the
-right. On iPad, touch and hold either toolbar until its border lights up,
-then drag it to an edge. Pinch to zoom on iPad. On desktop, hold **Alt**
-(**Option** on Mac) while dragging a toolbar. Dropping one toolbar on the
-other swaps their positions. Each project remembers both positions.
+On Mac, tools appear above the board when space allows. Hold **Option**
+while dragging a toolbar to move it to an edge. On iPad, touch and hold
+either toolbar, then drag it to an edge. Pinch to zoom. Dropping one
+toolbar on the other swaps their positions. Each project remembers both
+positions.
 
 To draw over the board, choose **Pen (P)**,
 **Highlighter (H)** or **Arrow**, then drag across empty space, cards or
@@ -305,21 +308,20 @@ Bring the pointer near the middle of a card's side and a point appears just
 outside it. Drag from the point to another card to draw an arrow, or to
 empty space to add a connected card. Groups have points too.
 
-Press **K** to place a task. A task card is edited in place:
+Press **K** to place a task. Edit the task directly on the card.
 
-- Click the status to change it, or the round mark to finish or reopen the
-  task. The card's outline takes the colour of the status.
+- Click the status to change it, or the square mark to finish or reopen the task.
 - Click the date or the estimate to set it. The date also takes a time, and
   an estimate can be typed, such as `45m` or `1h 30m`.
 - Double-click the title to rename the task. Tick checklist items on the
   card, and make the card taller to list more of them.
 - Point at the card to add a sub-task or open the task's details.
 
-An arrow between two task cards is a relation between the tasks: one blocks
-the other (solid), is its parent (dashed), or is related to it (dotted).
-The arrow takes the colour of the status of the task it leaves. Click it to
-change what it means, swap its direction, or remove it. Relations are saved
-in the tasks, so every canvas that shows both tasks draws the same arrow.
+A solid arrow connects a blocker to the task waiting on it. A dashed arrow
+connects a parent to its subtask. A dotted line joins related tasks.
+Click a connection to change the relation, swap its direction or remove it.
+Castle saves relations in the tasks, so every canvas that shows both tasks
+draws the same connection.
 
 Press **M** or drop a PDF onto a board to read it in Canvas. On Mac
 and iPad, pages fit the card's width. Select the card and scroll over the
@@ -379,14 +381,13 @@ your position and zoom for the rest of the session.
 
 ## Moving calendar events by touch
 
-On iPhone and iPad, tap an event to edit it or hold it until the blue handles
+On iPhone and iPad, tap an event to edit it or hold it until the handles
 appear. Drag the middle to move it. You can lift your finger and drag again
 while the event stays selected. Tap empty space to clear the selection.
 
-In [Day](../../docs/screenshots/calendar-phone.png) and
-[Week](../../docs/screenshots/calendar-tablet.png), drag the top handle to
-change the start or the bottom handle to change the end. You can also hold
-either edge and drag in one gesture. Times move in 15-minute steps. Pause
+In **Day** and **Week**, drag the top handle to change the start or the
+bottom handle to change the end. You can also hold either edge and drag
+in one gesture. Times move in 15-minute steps. Pause
 near the top or bottom while dragging to scroll through more hours.
 
 On iPad, drag between Week columns to change days. In Month, drag between
@@ -577,8 +578,6 @@ directly. Castle saves pending edits before opening the source. Press **⌘S**
 to save and **⇧⌘E** to return to the note. In the formatted note, **⌘E**
 toggles inline code.
 
-![Edit source in the Note actions menu](../../docs/screenshots/source-actions.png)
-
 Task and event descriptions and profile notes use the same formatting tools.
 Select text to format it, type `/` to insert a block or `[[` to link a note.
 Save the form to keep your changes. Task notes on iPhone save automatically.
@@ -587,5 +586,11 @@ Choose **Copy Image** in a browser, then press **⌘V** or tap **Paste** in the
 editor. Castle saves the image in the project so you can view it offline.
 Use **Copy Image Address** to paste just the URL.
 
-See the [device checks](../../docs/superpowers/specs/2026-12-22-unified-note-editor-design.md#device-checks)
-for keyboard, selection and VoiceOver scenarios.
+### Testing note input on iPhone and iPad
+
+Use a copy of a project on each device.
+
+- Type near the end of a long note. Rotate the device and check the cursor stays above the keyboard. Try a hardware keyboard too.
+- Enter accents and Japanese text. Move the cursor while composing, accept a candidate, press Backspace at a paragraph boundary, undo and reopen the saved note.
+- Double-tap a word, drag a selection across paragraphs and use Cut, Copy and Paste. Tap and hold links with the keyboard hidden.
+- Check reading order, body text and control names with VoiceOver.

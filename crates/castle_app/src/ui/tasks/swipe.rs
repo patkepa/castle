@@ -41,7 +41,7 @@ const ACTION: f32 = 76.;
 const ACTIONS: f32 = 2. * ACTION;
 /// Past this the row follows the finger rightward more and more slowly.
 const LEAD: f32 = 120.;
-/// Settles a released row like UIKit, without bouncing past its rest.
+/// Settles a released row without overshooting.
 const SETTLE: SpringConfig = SpringConfig::new(420.0, 41.0, 1.0);
 const IDLE: u32 = 0x3a3a3c;
 const DATE: u32 = 0x5e5ce6;

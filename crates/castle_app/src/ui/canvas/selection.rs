@@ -276,7 +276,7 @@ impl CastleApp {
         let room = active.scroll.bounds().size;
         // Anchor to the selection in world space, size controls in screen space.
         let size = f32::from(self.metrics().canvas_action);
-        // A relation's arrow takes its colour from the task it leaves.
+        // Task relations use line patterns and brightness, so they have no color picker.
         let palette =
             edge.is_none_or(|edge| super::task_relations::EdgeRelation::of(edge).is_none());
         let width = if palette {

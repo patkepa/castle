@@ -81,7 +81,7 @@ impl EdgeRelation {
         ] {
             edge.properties.insert(key.into(), value.into());
         }
-        // Castle colours the arrow by status. Other Canvas apps show this.
+        // Other Canvas apps read this fallback color. Castle uses relation_ink.
         if self == Self::Blocks {
             edge.properties.insert("color".into(), "2".into());
         } else {

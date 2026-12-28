@@ -1,8 +1,6 @@
-//! The top bar every iPhone screen shares, in the style of iOS 26: no title,
-//! only floating glass controls. A round orb on the leading edge opens the
-//! navigation menu on a root screen, or goes back on a pushed one. The
-//! screen's actions, such as "Edit", share one glass capsule on the
-//! trailing edge.
+//! Every iPhone screen shares this top bar. The leading button opens the
+//! navigation menu on a root screen or goes back on a pushed screen.
+//! Screen actions such as "Edit" share the trailing edge.
 //!
 //! A screen's "add" action floats above the tab bar instead, as an
 //! [`super::orb::ActionOrb`].

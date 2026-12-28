@@ -137,7 +137,7 @@ fn remaining(turning: Turning, now: Instant) -> f32 {
     if progress >= 1. {
         return 0.;
     }
-    // Eases out, like UIKit's rotation of the Camera app's controls.
+    // Ease out as the icons finish turning.
     turning.from * (1. - progress).powi(3)
 }
 

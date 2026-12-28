@@ -1,5 +1,4 @@
-//! The floating capsule tab bar in the style of iOS 26: icons only, with a
-//! spring-driven highlight that slides to the selected tab.
+//! The iPhone tab bar shows icons and slides the highlight to the selected tab.
 //!
 //! A finger on the bar owns the whole touch. Lifting it in place taps the
 //! tab beneath it; tapping the tab already showing returns it to its root.
@@ -30,13 +29,13 @@ use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 const TAB_SLIDE: SpringConfig = SpringConfig::new(420.0, 34.0, 1.0);
 /// Stiff enough that the highlight stays under a sliding finger.
 const TAB_FOLLOW: SpringConfig = SpringConfig::new(900.0, 60.0, 1.0);
-/// Underdamped so the selected icon pops past its resting size, like UIKit.
+/// Underdamped so the selected icon pops past its resting size.
 const TAB_POP: SpringConfig = SpringConfig::new(520.0, 18.0, 1.0);
 pub(super) const TAB_BAR_HEIGHT: f32 = 62.0;
 const TAB_BAR_INSET: f32 = 6.0;
 /// How far a finger travels before a press on the bar becomes a slide.
 const SLIDE_SLOP: f32 = 6.0;
-/// iOS's badge red.
+/// The count badge on the phone tab bar.
 const BADGE: u32 = 0xff453a;
 
 impl CastleApp {

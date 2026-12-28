@@ -1,5 +1,5 @@
-//! The iPhone Search tab: one field that finds people, tasks, events, notes
-//! and folders across the library, in the style of iOS's own search.
+//! The iPhone Search tab finds people, tasks, events, notes and folders
+//! across the library.
 //!
 //! Before anything is typed it suggests recent searches and recently edited
 //! notes. While searching, chips above the results narrow them to one kind;

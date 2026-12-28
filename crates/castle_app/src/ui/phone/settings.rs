@@ -1,5 +1,4 @@
-//! The iPhone Settings tab: inset grouped cards of app and library options,
-//! in the style of iOS's own Settings.
+//! The iPhone Settings tab groups app and library options into sections.
 //!
 //! Each card is a [`Section`] of [`Row`]s. A new option is one more row in a
 //! section, or one more section in [`CastleApp::phone_settings_sections`].

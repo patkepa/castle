@@ -11,8 +11,6 @@ directory of a [project import](../README.md#portable-project-files). In Canvas,
 **Field visits** and select **Interact** on the tally to count conversations
 while the map shows a preview of the three stops.
 
-![Field visits with an active tally and a map preview](images/canvas-field-visits.png)
-
 ## Choose a representation
 
 | Stored node | Castle presentation |
@@ -48,6 +46,7 @@ or a note. Find uses the same lookup, including for offscreen nodes.
    into insertion from a connector. Check the registry test for duplicate IDs
    and shortcuts.
 3. Draw the body inside the common [frame](../crates/castle_app/src/ui/canvas/frame.rs).
+   Follow [Brick](../DESIGN.md) for all widget controls and selection states.
    Keep previews local and cheap. Mount entities and subscriptions only on
    activation. Keep them with the instance so switching widgets, undoing or
    closing a board releases them. A fully offscreen widget is released after
