@@ -1,5 +1,5 @@
 use super::*;
-use crate::ai::{Task, ThreadTitle};
+use crate::ai::ThreadTitle;
 
 const CODEX: &str = r#"
 expect '"experimentalApi":true'
@@ -20,21 +20,22 @@ echo '{"type":"control_response","response":{"request_id":"account","subtype":"s
 async fn run(agent: Agent, script: &str, sends_input: bool) -> Result<String, Error> {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path().canonicalize().unwrap();
-    let (owner, target) = match agent {
-        Agent::Codex => (r#"["a","w"]"#, Provider::OpenAi.defaults().fast),
-        Agent::Claude => (r#"["claude","a","w"]"#, Provider::Anthropic.defaults().fast),
+    let owner = match agent {
+        Agent::Codex => r#"["a","w"]"#,
+        Agent::Claude => r#"["claude","a","w"]"#,
     };
+    let (id, effort) = agent.title_model();
     let catalog = [Model {
-        id: target.id.into(),
-        efforts: vec![target.effort.into()],
+        id: id.into(),
+        efforts: vec![effort.into()],
         ..Default::default()
     }];
-    let model = TaskModel::new(Profile::Fast, agent, owner, &catalog).unwrap();
+    let model = TitleModel::new(agent, owner, &catalog).unwrap();
     let mut command = Command::new("/bin/sh");
     command
         .env_clear()
-        .env("model", target.id)
-        .env("effort", target.effort)
+        .env("model", id)
+        .env("effort", effort)
         .current_dir(&cwd)
         .arg("-c")
         .arg(format!(

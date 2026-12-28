@@ -535,6 +535,19 @@ fn mine() -> String {
 }
 
 #[gpui::test]
+fn edit_source_preserves_a_conflicting_inline_draft(cx: &mut TestAppContext) {
+    let (library, cx) = open_with_conflict(cx);
+    cx.simulate_keystrokes("cmd-shift-e");
+    library.settle(cx);
+    library.app.read_with(cx, |app, _| {
+        assert!(app.editor.is_none());
+        assert!(app.open_note.as_ref().unwrap().is_unsaved());
+    });
+    assert_eq!(shown(&library.editor(cx), cx), "To   the harbor!|");
+    assert_eq!(library.read("notes/walk.md", cx), THEIRS);
+}
+
+#[gpui::test]
 fn nothing_is_written_until_one_version_is_chosen(cx: &mut TestAppContext) {
     let (library, cx) = open_with_conflict(cx);
     cx.simulate_input("?");

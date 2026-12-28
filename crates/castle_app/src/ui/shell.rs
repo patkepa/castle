@@ -68,7 +68,6 @@ impl Render for CastleApp {
         } else if castle_runtime::coding::SUPPORTED {
             self.ensure_code(window, cx);
         }
-        self.ensure_knowledge_insights(cx);
         self.reconcile_playlist_note_panel();
         self.sync_view_settings(window);
         self.animate_sidebar(window, cx);
@@ -195,11 +194,6 @@ impl Render for CastleApp {
             }))
             .on_action(|_: &Minimize, window, _| window.minimize_window())
             .on_action(|_: &Zoom, window, _| window.zoom_window())
-            .on_mouse_move(
-                cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
-                    this.move_sidebar_pointer(event.position, window, cx);
-                }),
-            )
             .on_action(cx.listener(|this, _: &FocusNext, window, cx| {
                 if this.search_palette.is_some() {
                     this.step_search_selection(1, cx);

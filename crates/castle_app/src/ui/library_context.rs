@@ -41,6 +41,7 @@ struct MenuItem {
 #[derive(Clone)]
 enum MenuCommand {
     Open(Route),
+    EditSource,
     Copy(String, &'static str),
     Place(PlacementKind, String),
     Pin(String),
@@ -232,8 +233,15 @@ impl CastleApp {
             )),
             Route::Note(id) => {
                 let note = library.note_by_id(id)?;
+                let current_markdown = self.client.is_some()
+                    && destination == &self.route
+                    && super::note_editor::session::editable_in_place(note);
                 let mut items = vec![
-                    MenuItem::new("Open", Open(destination.clone())),
+                    if current_markdown {
+                        MenuItem::new("Edit source", EditSource)
+                    } else {
+                        MenuItem::new("Open", Open(destination.clone()))
+                    },
                     MenuItem::new(
                         "Copy Castle link",
                         Copy(castle_link(&note.route), "Castle link copied"),
@@ -248,9 +256,7 @@ impl CastleApp {
                     MenuItem::new("Copy record ID", Copy(note.id.clone(), "Record ID copied")),
                 ];
                 if self.client.is_some() {
-                    if destination == &self.route
-                        && super::note_editor::session::editable_in_place(note)
-                    {
+                    if current_markdown {
                         items.extend(self.drawing_menu_items(ink::Page::Note));
                     }
                     items.extend([
@@ -320,6 +326,7 @@ impl CastleApp {
         };
         self.close_library_context(window, cx);
         match command {
+            MenuCommand::EditSource => self.start_editing(window, cx),
             MenuCommand::Open(route) => self.follow_reader_route(route, None, window, cx),
             MenuCommand::Copy(value, message) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(value));

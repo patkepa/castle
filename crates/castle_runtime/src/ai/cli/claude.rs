@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use tokio::{process::Command, time::timeout};
 
 use super::{
-    Account, AccountUsage, Agent, Model, Process, Snapshot, UsageLimit, UsageWindow, mark_default,
+    Account, AccountUsage, Model, Process, Snapshot, UsageLimit, UsageWindow, mark_default,
 };
 
 pub(crate) struct Cli {
@@ -306,7 +306,6 @@ pub(crate) async fn probe(command: Command) -> Result<Status> {
     let initialized = account
         .context("Claude did not answer. Check that `claude` works in Terminal, then try again.")?;
     Ok(read(&initialized["account"]).map(|account| Snapshot {
-        agent: Agent::Claude,
         account,
         models: models(&initialized, &settings),
         usage: AccountUsage {

@@ -1,7 +1,7 @@
 //! A new local conversation gets one title after its first successful turn.
 //! The existing first-line label stays visible until a suggestion is ready.
 use super::*;
-use castle_runtime::ai::{Ai, Consent, Task, ThreadTitle, cli::TaskModel};
+use castle_runtime::ai::{Ai, Consent, ThreadTitle, cli::TitleModel};
 
 pub(super) fn excerpt(text: &str, bytes: usize) -> Option<String> {
     let text = text.trim();
@@ -40,8 +40,7 @@ impl Coding {
         {
             return;
         }
-        let Ok(model) = TaskModel::new(ThreadTitle::PROFILE, thread.agent, owner, &backend.models)
-        else {
+        let Ok(model) = TitleModel::new(thread.agent, owner, &backend.models) else {
             return;
         };
         let response = turn
@@ -77,7 +76,7 @@ impl Coding {
                 response: request.response.as_deref(),
             };
             // Only the just-completed exchange goes to that same signed-in CLI.
-            let result = ai.run(&model, Consent::Granted, task).await;
+            let result = ai.suggest_title(&model, Consent::Granted, task).await;
             let _ = this.update(cx, |app, cx| {
                 app.coding.finish_title(request, result.ok(), cx);
             });

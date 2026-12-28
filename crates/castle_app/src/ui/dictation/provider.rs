@@ -28,7 +28,6 @@ mod apple {
             context: *mut c_void,
             send: unsafe extern "C" fn(*mut c_void, i32, *const c_char),
             language: *const c_char,
-            hints: *const c_char,
         ) -> *mut c_void;
         fn castle_dictation_finish(session: *mut c_void);
         fn castle_dictation_release(session: *mut c_void);
@@ -64,15 +63,12 @@ mod apple {
     impl Microphone {
         pub(in crate::ui::dictation) fn start(
             language: &str,
-            hints: &str,
             sender: Sender<Event>,
         ) -> Option<Self> {
             let language = CString::new(language).ok()?;
-            let hints = CString::new(hints).ok()?;
             let context = Box::into_raw(Box::new(sender));
-            let handle = unsafe {
-                castle_dictation_start(context.cast(), receive, language.as_ptr(), hints.as_ptr())
-            };
+            let handle =
+                unsafe { castle_dictation_start(context.cast(), receive, language.as_ptr()) };
             if handle.is_null() {
                 drop(unsafe { Box::from_raw(context) });
             }
@@ -105,7 +101,7 @@ pub(in crate::ui) fn available() -> bool {
 pub(super) struct Microphone;
 #[cfg(not(any(test, target_os = "macos", target_os = "ios")))]
 impl Microphone {
-    pub(super) fn start(_: &str, _: &str, _: Sender<Event>) -> Option<Self> {
+    pub(super) fn start(_: &str, _: Sender<Event>) -> Option<Self> {
         None
     }
     pub(super) fn finish(&self) {}
@@ -122,7 +118,7 @@ pub(super) struct Microphone(pub(super) Sender<Event>);
 
 #[cfg(test)]
 impl Microphone {
-    pub(super) fn start(_: &str, _: &str, sender: Sender<Event>) -> Option<Self> {
+    pub(super) fn start(_: &str, sender: Sender<Event>) -> Option<Self> {
         sender
             .try_send(Event::Preparing("Loading…".into()))
             .unwrap();

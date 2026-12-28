@@ -57,15 +57,12 @@ impl SidebarApp {
         &Self::ALL
     }
 
-    /// The app a page belongs to. Notes, sheets and insights are part of the
-    /// library.
+    /// The app a page belongs to. Notes and sheets belong to the library.
     pub(super) fn for_route(route: &Route) -> Option<Self> {
         match route {
-            Route::Library { .. }
-            | Route::Note(_)
-            | Route::Sheet(_)
-            | Route::SheetLibrary(_)
-            | Route::KnowledgeInsights => Some(Self::Library),
+            Route::Library { .. } | Route::Note(_) | Route::Sheet(_) | Route::SheetLibrary(_) => {
+                Some(Self::Library)
+            }
             Route::RelationshipGraph => Some(Self::People),
             Route::Tasks => Some(Self::Tasks),
             Route::Calendar { .. } => Some(Self::Calendar),
@@ -144,7 +141,7 @@ impl CastleApp {
             return false;
         };
         let preferences = self.library_state.preferences();
-        if preferences.auto_hide_sidebar || self.view_settings.narrow {
+        if self.view_settings.narrow {
             self.view_settings.sidebar_revealed
         } else {
             !preferences
@@ -182,7 +179,7 @@ impl CastleApp {
         let Some(app) = self.sidebar_app() else {
             return;
         };
-        if self.library_state.preferences().auto_hide_sidebar || self.view_settings.narrow {
+        if self.view_settings.narrow {
             self.view_settings.sidebar_revealed = !self.view_settings.sidebar_revealed;
             cx.notify();
         } else {
@@ -192,33 +189,6 @@ impl CastleApp {
                 self.library_state.toggle_app_sidebar(app.id());
                 cx.notify();
             }
-        }
-    }
-
-    /// Reveals an auto-hidden sidebar while the pointer is at the left edge.
-    pub(super) fn move_sidebar_pointer(
-        &mut self,
-        pointer: gpui::Point<gpui::Pixels>,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        if pointer.x < px(0.)
-            || pointer.y < px(0.)
-            || !self.library_state.preferences().auto_hide_sidebar
-            || self.sidebar_app().is_none()
-            || self.people_search_focused(window, cx)
-        {
-            return;
-        }
-        let revealed = sidebar_at_pointer(
-            self.view_settings.sidebar_revealed,
-            pointer.x.into(),
-            f32::from(pointer.y) - self.top_bar_height(),
-            window.viewport_size().width.into(),
-        );
-        if revealed != self.view_settings.sidebar_revealed {
-            self.view_settings.sidebar_revealed = revealed;
-            cx.notify();
         }
     }
 
@@ -513,36 +483,9 @@ pub(super) fn sidebar_overlaps(window_width: f32) -> bool {
     window_width < BESIDE_MIN_WIDTH
 }
 
-/// Whether the pointer shows the sidebar, with `y` measured from the top bar.
-fn sidebar_at_pointer(revealed: bool, x: f32, y: f32, width: f32) -> bool {
-    if sidebar_overlaps(width) {
-        return revealed;
-    }
-    if revealed {
-        x <= SIDEBAR_WIDTH
-    } else {
-        x <= 24. && y > 0.
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn sidebar_reveals_from_the_edge_and_hides_beyond_its_bounds() {
-        assert!(sidebar_at_pointer(false, 24., 300., 1_000.));
-        assert!(!sidebar_at_pointer(false, 25., 300., 1_000.));
-        assert!(sidebar_at_pointer(true, SIDEBAR_WIDTH, 300., 1_000.));
-        assert!(!sidebar_at_pointer(true, SIDEBAR_WIDTH + 1., 300., 1_000.));
-        assert!(!sidebar_at_pointer(false, 0., 300., 760.));
-    }
-
-    #[test]
-    fn the_top_bar_does_not_reveal_the_sidebar() {
-        assert!(!sidebar_at_pointer(false, 0., 0., 1_000.));
-        assert!(sidebar_at_pointer(false, 0., 1., 1_000.));
-    }
 
     #[test]
     fn every_page_belongs_to_the_app_that_opens_it() {
@@ -557,7 +500,6 @@ mod tests {
             },
             Route::Sheet(vec!["a.csv".into()]),
             Route::SheetLibrary(Vec::new()),
-            Route::KnowledgeInsights,
         ] {
             assert_eq!(SidebarApp::for_route(&route), Some(SidebarApp::Library));
         }

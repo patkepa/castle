@@ -1,9 +1,8 @@
 use super::super::review::{Comment, Target};
 use super::*;
-use castle_runtime::ai::Provider;
 
-fn models(provider: Provider) -> Event {
-    let fast = provider.defaults().fast;
+fn models(agent: Agent) -> Event {
+    let (id, effort) = agent.title_model();
     Event::Models(vec![
         Model {
             id: "main".into(),
@@ -11,8 +10,8 @@ fn models(provider: Provider) -> Event {
             ..Default::default()
         },
         Model {
-            id: fast.id.into(),
-            efforts: vec![fast.effort.into()],
+            id: id.into(),
+            efforts: vec![effort.into()],
             ..Default::default()
         },
     ])
@@ -62,7 +61,7 @@ fn names_the_right_thread_once_and_keeps_the_title_across_reopens(cx: &mut gpui:
     let temp = tempfile::tempdir().unwrap();
     let cx = &mut native_text(cx);
     let (app, cx, session) = open_example(cx, temp.path(), |_| {});
-    app.update(cx, |app, cx| app.coding.event(models(Provider::OpenAi), cx));
+    app.update(cx, |app, cx| app.coding.event(models(Agent::Codex), cx));
     let key = start(&app, cx, "one");
     cx.simulate_keystrokes("cmd-shift-n");
     cx.run_until_parked();
@@ -125,7 +124,7 @@ fn names_the_right_thread_once_and_keeps_the_title_across_reopens(cx: &mut gpui:
             },
             cx,
         );
-        app.coding.event(models(Provider::OpenAi), cx);
+        app.coding.event(models(Agent::Codex), cx);
     });
     cx.run_until_parked();
     cx.update(|window, cx| {
@@ -152,7 +151,7 @@ fn drops_the_result_after_switching_accounts(cx: &mut gpui::TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let cx = &mut native_text(cx);
     let (app, cx, session) = open_example(cx, temp.path(), |_| {});
-    app.update(cx, |app, cx| app.coding.event(models(Provider::OpenAi), cx));
+    app.update(cx, |app, cx| app.coding.event(models(Agent::Codex), cx));
     let key = start(&app, cx, "one");
     app.update(cx, |app, cx| {
         let coding = &mut app.coding;
@@ -182,8 +181,7 @@ fn a_manual_claude_name_wins_over_a_late_title(cx: &mut gpui::TestAppContext) {
             plan: "Claude Pro".into(),
         };
         app.coding.receive(Agent::Claude, ready, cx);
-        app.coding
-            .receive(Agent::Claude, models(Provider::Anthropic), cx);
+        app.coding.receive(Agent::Claude, models(Agent::Claude), cx);
     });
     choose_menu_item(cx, "code-model", "main");
     let key = start(&app, cx, "one");
@@ -223,7 +221,7 @@ fn skips_unavailable_models_failed_turns_and_followups(cx: &mut gpui::TestAppCon
             }
             assert!(coding.title_requests.is_empty());
             assert_eq!(coding.chat_title(key, cx), "Can you fix this?");
-            coding.event(models(Provider::OpenAi), cx);
+            coding.event(models(Agent::Codex), cx);
         });
         if id != "ok" {
             cx.simulate_keystrokes("cmd-shift-n");

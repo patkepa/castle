@@ -69,7 +69,7 @@ pub use castle_core::{
     read_person_fields,
 };
 use castle_index::KnowledgeIndex;
-pub use castle_index::{KnowledgeOverview, SearchRequest, SearchResponse};
+pub use castle_index::{SearchRequest, SearchResponse};
 pub use library_registry::{LibraryRegistry, RecentLibrary};
 pub use playlist_state::{PlaylistFolderState, PlaylistProgress, PlaylistState, PlaylistStore};
 pub use relationship_views::{
@@ -981,11 +981,6 @@ impl LibraryClient {
     pub fn search(&self, snapshot: &AppSnapshot, request: SearchRequest) -> Result<SearchResponse> {
         self.search
             .with_index(snapshot, |index| index.search(request))
-    }
-
-    pub fn knowledge_insights(&self, snapshot: &AppSnapshot) -> Result<KnowledgeOverview> {
-        self.search
-            .with_index(snapshot, KnowledgeIndex::knowledge_overview)
     }
 
     pub fn prepare_search_index(&self, snapshot: &AppSnapshot) -> Result<()> {
@@ -2242,8 +2237,6 @@ mod tests {
         };
         let first = client.search(&initial, request.clone()).unwrap();
         assert!(first.results.is_empty());
-        let initial_insights = client.knowledge_insights(&initial).unwrap();
-        assert_eq!(initial_insights.generation, first.generation);
         assert_eq!(
             client.search(&initial, request.clone()).unwrap().generation,
             first.generation
@@ -2253,10 +2246,8 @@ mod tests {
             .create_titled_note("notes".into(), "Cobalt chevron".into())
             .unwrap();
         let updated = receive_change(&session, &events);
-        let insights = client.knowledge_insights(&updated).unwrap();
-        assert_eq!(insights.notes.total, initial_insights.notes.total + 1);
+        assert_eq!(updated.notes.len(), initial.notes.len() + 1);
         let response = client.search(&updated, request.clone()).unwrap();
-        assert_eq!(insights.generation, response.generation);
         assert_ne!(response.generation, first.generation);
         assert_eq!(response.results[0].note_id, created.note_id);
         assert_eq!(response.results[0].route, "/note/notes/cobalt_chevron");
@@ -2265,7 +2256,6 @@ mod tests {
             created.note_id
         );
         assert!(client.search(&initial, request.clone()).is_err());
-        assert!(client.knowledge_insights(&initial).is_err());
         let from_another_session = AppSnapshot::new(
             SessionEpoch::next(),
             Arc::clone(&updated.compilation),
@@ -2280,7 +2270,6 @@ mod tests {
         );
         session.shutdown();
         assert!(client.search(&updated, request).is_err());
-        assert!(client.knowledge_insights(&updated).is_err());
     }
 
     #[test]

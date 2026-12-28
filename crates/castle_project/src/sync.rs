@@ -865,7 +865,8 @@ impl Library {
             }))
         })
     }
-    pub fn accept_page(&mut self, page: &[Revision]) -> Result<bool> {
+    #[cfg(test)]
+    pub(crate) fn accept_page(&mut self, page: &[Revision]) -> Result<bool> {
         Ok(self.accept_page_update(page)? != SyncUpdate::Unchanged)
     }
 

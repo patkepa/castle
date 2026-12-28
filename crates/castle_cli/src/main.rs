@@ -1,4 +1,3 @@
-mod cloud;
 use std::{
     collections::BTreeSet,
     io::{BufRead, BufReader, BufWriter, Write},
@@ -28,7 +27,7 @@ use castle_core::{
 use castle_index::{
     CastleToolService, EntityKind, EntityQuery, IndexPublisher, IndexPublisherOptions, IndexStatus,
     KnowledgeIndex, NoteContextRequest, RelatedNotesRequest, SearchRequest, TursoKnowledgeIndex,
-    create_library_key, run_capability_probe,
+    create_library_key,
 };
 use clap::{Parser, Subcommand};
 use notify::{Event, EventKind, RecursiveMode, Watcher};
@@ -65,14 +64,23 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Execute a cloud account or project request supplied as JSON on standard input.
-    Cloud,
     /// Create, export, or copy a portable project.
     Project {
         #[command(subcommand)]
         command: ProjectCommand,
     },
-    Build(Paths),
+    /// Write a private snapshot with all project data and attachments.
+    Build {
+        #[command(flatten)]
+        paths: Paths,
+        /// Also write a single pretty-printed knowledge-base JSON file.
+        #[arg(long)]
+        generated: Option<PathBuf>,
+        /// Destination for the private snapshot.
+        #[arg(long, default_value = "target/local-snapshot")]
+        output: PathBuf,
+    },
+    /// Check the project without writing a snapshot.
     Validate(Paths),
     Migrate(MigrationPaths),
     Daemon(DaemonPaths),
@@ -116,7 +124,6 @@ enum ProjectCommand {
 
 #[derive(Debug, Subcommand)]
 enum IndexCommand {
-    Probe(IndexProbePaths),
     Build(IndexPaths),
     Verify(IndexLocation),
     Status(IndexLocation),
@@ -128,12 +135,6 @@ struct Paths {
     library: Option<PathBuf>,
     #[arg(long)]
     repository: Option<PathBuf>,
-    /// Also write a pretty, monolithic knowledge-base JSON file.
-    #[arg(long)]
-    generated: Option<PathBuf>,
-    /// Private snapshot destination. Includes all project data and attachments.
-    #[arg(long, alias = "public", default_value = "target/local-snapshot")]
-    output: PathBuf,
 }
 
 #[derive(Debug, clap::Args)]
@@ -164,12 +165,6 @@ struct MigrationPaths {
     json: bool,
 }
 
-#[derive(Debug, clap::Args)]
-struct IndexProbePaths {
-    #[arg(long)]
-    database: PathBuf,
-}
-
 #[derive(Debug, Clone, clap::Args)]
 struct IndexPaths {
     #[arg(long)]
@@ -195,7 +190,6 @@ struct IndexLocation {
 fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
-        Command::Cloud => cloud::run(),
         Command::Project { command } => match command {
             ProjectCommand::ImportRecovery {
                 archive,
@@ -244,13 +238,20 @@ fn main() -> Result<()> {
                 destination,
             } => castle_project::Project::open(&project)?.publish_copy(&destination),
         },
-        Command::Build(paths) => run(paths, true),
-        Command::Validate(paths) => run(paths, false),
+        Command::Build {
+            paths,
+            generated,
+            output,
+        } => run(
+            paths,
+            Some(SnapshotOptions {
+                generated_path: generated,
+                public_root: output,
+            }),
+        ),
+        Command::Validate(paths) => run(paths, None),
         Command::Migrate(paths) => run_migrations(paths),
         Command::Daemon(paths) => run_daemon(paths),
-        Command::Index {
-            command: IndexCommand::Probe(paths),
-        } => run_index_probe(paths),
         Command::Index {
             command: IndexCommand::Build(paths),
         } => run_index_build(paths),
@@ -405,12 +406,6 @@ fn index_publisher(location: &IndexLocation) -> Result<IndexPublisher> {
         indexes_root: location.indexes.clone(),
         library_key,
     })
-}
-
-fn run_index_probe(paths: IndexProbePaths) -> Result<()> {
-    let report = run_capability_probe(&paths.database)?;
-    println!("{}", serde_json::to_string_pretty(&report)?);
-    Ok(())
 }
 
 fn run_daemon(paths: DaemonPaths) -> Result<()> {
@@ -1237,23 +1232,17 @@ fn lock_error<T>(_: std::sync::PoisonError<T>) -> anyhow::Error {
     )
 }
 
-fn run(paths: Paths, write: bool) -> Result<()> {
+fn run(paths: Paths, snapshot: Option<SnapshotOptions>) -> Result<()> {
     let (library, repository) = configured_paths(paths.library, paths.repository)?;
-    let opened = if write {
+    let opened = if snapshot.is_some() {
         castle_project::Library::open(&library)?
     } else {
         castle_project::Library::open_for_compilation(&library)?
     };
     let compilation = compile_library(&CompileOptions::for_library(&opened, &repository))
         .with_context(|| format!("Castle could not compile {}", library.display()))?;
-    if write {
-        write_snapshot(
-            &compilation,
-            &SnapshotOptions {
-                generated_path: paths.generated,
-                public_root: paths.output,
-            },
-        )?;
+    if let Some(options) = &snapshot {
+        write_snapshot(&compilation, options)?;
     }
     for diagnostic in &compilation.diagnostics.obsidian {
         let target = diagnostic["target"].as_str().unwrap_or("");
@@ -1273,7 +1262,11 @@ fn run(paths: Paths, write: bool) -> Result<()> {
     let stats = compilation.stats;
     println!(
         "{} {} notes across {} sections, {} records, {} tasks, {} relationship nodes, and {} calendar events; converted {} Obsidian links and embeds.",
-        if write { "Generated" } else { "Validated" },
+        if snapshot.is_some() {
+            "Generated"
+        } else {
+            "Validated"
+        },
         stats.note_count,
         stats.section_count,
         stats.record_count,
@@ -1296,6 +1289,34 @@ mod tests {
         event::{AccessKind, ModifyKind},
     };
     use std::path::Path;
+
+    #[test]
+    fn only_build_accepts_private_snapshot_destinations() {
+        use super::{Cli, Command};
+        use clap::Parser;
+
+        for flag in ["--output", "--generated", "--public"] {
+            assert!(Cli::try_parse_from(["castle", "validate", flag, "out"]).is_err());
+        }
+        assert!(Cli::try_parse_from(["castle", "build", "--public", "out"]).is_err());
+        let build = Cli::try_parse_from([
+            "castle",
+            "build",
+            "--output",
+            "out",
+            "--generated",
+            "notes.json",
+        ])
+        .unwrap();
+        let Command::Build {
+            output, generated, ..
+        } = build.command
+        else {
+            panic!("expected build")
+        };
+        assert_eq!(output, Path::new("out"));
+        assert_eq!(generated.as_deref(), Some(Path::new("notes.json")));
+    }
 
     #[test]
     fn a_pending_checkpoint_preserves_the_committed_result_and_generation() {

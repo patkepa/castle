@@ -5,9 +5,8 @@ pub(crate) mod codex;
 mod completion;
 mod process;
 
-pub use completion::TaskModel;
+pub use completion::TitleModel;
 
-use super::Error;
 pub(crate) use process::Process;
 
 pub const SUPPORTED: bool = cfg!(any(target_os = "macos", target_os = "linux"));
@@ -124,37 +123,10 @@ pub struct Account {
 
 /// A point-in-time account check. It conveys no permission to send a prompt.
 #[derive(Debug)]
-pub struct Snapshot {
-    pub agent: Agent,
+pub(crate) struct Snapshot {
     pub account: Account,
     pub models: Vec<Model>,
     pub usage: AccountUsage,
-}
-
-pub(super) async fn inspect(agent: Agent) -> Result<Snapshot, Error> {
-    if !SUPPORTED {
-        return Err(Error::CliUnavailable);
-    }
-    let command = match agent {
-        Agent::Codex => codex::command(),
-        Agent::Claude => claude::Cli::find().map(|cli| cli.map(|c| c.probe())),
-    }
-    .map_err(|_| Error::Failed)?
-    .ok_or(Error::CliUnavailable)?;
-    inspect_command(agent, command).await
-}
-
-async fn inspect_command(
-    agent: Agent,
-    command: tokio::process::Command,
-) -> Result<Snapshot, Error> {
-    match agent {
-        Agent::Codex => codex::inspect(command).await,
-        Agent::Claude => claude::probe(command)
-            .await
-            .map_err(|_| Error::Failed)?
-            .map_err(|_| Error::AccountRequired),
-    }
 }
 
 #[cfg(all(test, unix))]

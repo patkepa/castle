@@ -7,46 +7,61 @@ use serde_json::{Value, json};
 use tokio::process::Command;
 
 use super::{Agent, Model, Process, SUPPORTED, claude, codex};
-use crate::ai::{self, Error, ModelSpec, Profile, Provider, Request};
+use crate::ai::{self, Error, Request};
+
+impl Agent {
+    /// The title request uses the signed-in agent and a fixed model and effort.
+    pub fn title_model(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Codex => ("gpt-6-luna", "low"),
+            Self::Claude => ("claude-haiku-5-5", "low"),
+        }
+    }
+}
 
 /// Run a single task with the CLI and account chosen by its caller.
 /// The agent's working directory, history and permissions stay separate.
 #[derive(Clone)]
-pub struct TaskModel {
-    target: ModelSpec,
+pub struct TitleModel {
+    agent: Agent,
     owner: String,
 }
 
-impl TaskModel {
-    pub fn new(
-        profile: Profile,
-        agent: Agent,
-        owner: &str,
-        catalog: &[Model],
-    ) -> Result<Self, Error> {
+impl TitleModel {
+    pub fn new(agent: Agent, owner: &str, catalog: &[Model]) -> Result<Self, Error> {
         if owner.is_empty() {
             return Err(Error::AccountRequired);
         }
-        Ok(Self {
-            target: profile.resolve_cli(agent, catalog)?,
+        let model = Self {
+            agent,
             owner: owner.to_owned(),
+        };
+        if !model.supported_by(catalog) {
+            return Err(Error::ModelUnavailable);
+        }
+        Ok(model)
+    }
+
+    fn supported_by(&self, catalog: &[Model]) -> bool {
+        let (id, effort) = self.agent.title_model();
+        catalog.iter().any(|entry| {
+            entry.id == id
+                && !entry.is_obsolete
+                && entry.efforts.iter().any(|level| level == effort)
         })
     }
 
-    pub fn target(&self) -> ModelSpec {
-        self.target
-    }
-
     fn command(&self, cwd: &Path, request: &Request) -> Result<Command, Error> {
-        match self.target.provider {
-            Provider::OpenAi => {
+        match self.agent {
+            Agent::Codex => {
                 let mut command = codex::command()
                     .map_err(|_| Error::Failed)?
                     .ok_or(Error::CliUnavailable)?;
                 command.current_dir(cwd);
                 Ok(command)
             }
-            Provider::Anthropic => {
+            Agent::Claude => {
+                let (model_id, effort) = self.agent.title_model();
                 let cli = claude::Cli::find()
                     .map_err(|_| Error::Failed)?
                     .ok_or(Error::CliUnavailable)?;
@@ -67,9 +82,9 @@ impl TaskModel {
                     "--system-prompt-snapshot",
                     "off",
                     "--model",
-                    self.target.id,
+                    model_id,
                     "--effort",
-                    self.target.effort,
+                    effort,
                     "--max-turns",
                     "1",
                 ]);
@@ -80,9 +95,9 @@ impl TaskModel {
 
     async fn run(&self, command: Command, cwd: &Path, request: Request) -> Result<String, Error> {
         let mut process = Process::spawn(command, Stdio::null()).map_err(|_| Error::Failed)?;
-        let answer = match self.target.provider {
-            Provider::OpenAi => self.codex(&mut process, cwd, request).await?,
-            Provider::Anthropic => self.claude(&mut process, cwd, request).await?,
+        let answer = match self.agent {
+            Agent::Codex => self.codex(&mut process, cwd, request).await?,
+            Agent::Claude => self.claude(&mut process, cwd, request).await?,
         };
         // Give the CLI time to exit on EOF. Drop kills it on timeout or cancellation.
         process.close_input();
@@ -91,7 +106,7 @@ impl TaskModel {
     }
 }
 
-impl ai::Model for TaskModel {
+impl ai::Model for TitleModel {
     async fn complete(&self, request: Request) -> Result<String, Error> {
         if !SUPPORTED {
             return Err(Error::CliUnavailable);
@@ -124,13 +139,14 @@ enum Rpc {
     Turn,
 }
 
-impl TaskModel {
+impl TitleModel {
     async fn codex(
         &self,
         process: &mut Process,
         cwd: &Path,
         request: Request,
     ) -> Result<String, Error> {
+        let (model_id, effort) = self.agent.title_model();
         use codex::Event;
         // Only disposable calls opt into the experimental isolated thread.
         let mut connection = codex::Connection::initialize(true);
@@ -150,7 +166,7 @@ impl TaskModel {
                         Rpc::Thread,
                         "thread/start",
                         json!({
-                            "cwd":cwd, "model":self.target.id, "modelProvider":"openai",
+                            "cwd":cwd, "model":model_id, "modelProvider":"openai",
                             "allowProviderModelFallback":false,
                             "ephemeral":true, "isolatedDynamicTools":true, "dynamicTools":[],
                             "environments":[], "sandbox":"read-only", "approvalPolicy":"never",
@@ -167,7 +183,7 @@ impl TaskModel {
                         || info["environments"] != json!([])
                         || result["cwd"].as_str() != cwd.to_str()
                         || info["cwd"].as_str() != cwd.to_str()
-                        || result["model"] != self.target.id
+                        || result["model"] != model_id
                         || result["modelProvider"] != "openai"
                         || result["sandbox"]["type"] != "readOnly"
                         || result["sandbox"]["networkAccess"] != false
@@ -181,7 +197,7 @@ impl TaskModel {
                         Rpc::Turn,
                         "turn/start",
                         json!({
-                            "threadId": id, "effort":self.target.effort,
+                            "threadId": id, "effort":effort,
                             "input":[{"type":"text","text":request.input,"text_elements":[]}],
                         }),
                     );
@@ -241,6 +257,7 @@ impl TaskModel {
         cwd: &Path,
         request: Request,
     ) -> Result<String, Error> {
+        let (model_id, _) = self.agent.title_model();
         process
             .send(&claude::control("account", json!({"subtype":"initialize"})))
             .await
@@ -260,8 +277,7 @@ impl TaskModel {
                         return Err(Error::AccountRequired);
                     }
                     let models = claude::models(result, &Value::Null);
-                    if result["current_permission_mode"] != "dontAsk"
-                        || !self.target.supported_by(&models)
+                    if result["current_permission_mode"] != "dontAsk" || !self.supported_by(&models)
                     {
                         return Err(Error::ModelUnavailable);
                     }
@@ -275,7 +291,7 @@ impl TaskModel {
                 }
                 Some("system") if message["subtype"] == "init" => {
                     if !sent
-                        || message["model"] != self.target.id
+                        || message["model"] != model_id
                         || message["apiKeySource"] != "none"
                         || message["cwd"].as_str() != cwd.to_str()
                         || message["tools"] != json!([])

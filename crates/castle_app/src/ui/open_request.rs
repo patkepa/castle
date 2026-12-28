@@ -16,19 +16,18 @@ pub(crate) enum OpenRequest {
     },
     Pair(castle_runtime::PairingLink),
     Project(PathBuf),
-    File(PathBuf),
+    Sheet(PathBuf),
 }
 
 impl OpenRequest {
     fn from_path(path: PathBuf) -> Option<Self> {
-        if path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("castle"))
-        {
+        let extension = path.extension()?;
+        if extension.eq_ignore_ascii_case("castle") {
             Some(Self::Project(path))
+        } else if extension.eq_ignore_ascii_case("ods") {
+            Some(Self::Sheet(path))
         } else {
-            file_kind(&path)?;
-            Some(Self::File(path))
+            None
         }
     }
 
@@ -84,7 +83,7 @@ impl CastleApp {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Open a Castle project, spreadsheet, or library note".into()),
+            prompt: Some("Open a Castle project or ODS spreadsheet".into()),
         });
         cx.spawn(async move |view, cx| {
             let result = selected.await;
@@ -95,7 +94,7 @@ impl CastleApp {
                             view.request_open(request, cx);
                         } else {
                             view.show_context_feedback(
-                                "Choose a Castle project, ODS spreadsheet, or Markdown note.",
+                                "Choose a Castle project or ODS spreadsheet.",
                                 cx,
                             );
                         }
@@ -174,35 +173,9 @@ impl CastleApp {
                     self.follow_reader_route(route, heading, window, cx);
                 }
             }
-            (OpenRequest::File(path), Some(library)) => {
-                let Some(kind) = file_kind(&path) else {
-                    self.show_context_feedback("Choose an ODS spreadsheet or Markdown note.", cx);
-                    return;
-                };
-                let root = library.library_root();
-                match kind {
-                    FileKind::Note => {
-                        let note = relative_file(&path, root)
-                            .and_then(|source| library.note_by_source(&source));
-                        if let Some(note) = note {
-                            self.follow_reader_route(
-                                Route::Note(note.id.clone()),
-                                None,
-                                window,
-                                cx,
-                            );
-                        } else {
-                            self.show_context_feedback(
-                                "The note is outside the active library or has not been indexed.",
-                                cx,
-                            );
-                        }
-                    }
-                    FileKind::Sheet => {
-                        let managed = relative_file(&path, &root.join("sheets"));
-                        self.open_sheet_file(path, managed, window, cx);
-                    }
-                }
+            (OpenRequest::Sheet(path), Some(library)) => {
+                let managed = relative_file(&path, &library.library_root().join("sheets"));
+                self.open_sheet_file(path, managed, window, cx);
             }
         }
     }
@@ -231,19 +204,6 @@ impl CastleApp {
                 self.open_local_sheet(path, cx);
             }
         }
-    }
-}
-
-enum FileKind {
-    Sheet,
-    Note,
-}
-
-fn file_kind(path: &Path) -> Option<FileKind> {
-    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
-        "ods" => Some(FileKind::Sheet),
-        "md" | "mdx" => Some(FileKind::Note),
-        _ => None,
     }
 }
 
@@ -290,7 +250,7 @@ mod tests {
         ));
         assert!(matches!(
             OpenRequest::from_url("file:///tmp/Local%20Sheet.ods"),
-            Some(OpenRequest::File(path)) if path.ends_with("Local Sheet.ods")
+            Some(OpenRequest::Sheet(path)) if path.ends_with("Local Sheet.ods")
         ));
         for invalid in [
             "https://app/note/notes/guide",
@@ -302,6 +262,8 @@ mod tests {
             "file://elsewhere/tmp/Project.castle",
             "file:///tmp/Project.castle?query",
             "file:///tmp/Local%20Map.canvas",
+            "file:///tmp/note.md",
+            "file:///tmp/note.MDX",
             "file:///tmp/file.txt",
         ] {
             assert_eq!(OpenRequest::from_url(invalid), None, "{invalid}");

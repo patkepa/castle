@@ -1,8 +1,21 @@
 //! Scripted CLIs. No account files, model calls or local installations.
 use super::*;
-use crate::ai::{Ai, Profile, Provider};
+use crate::ai::{Ai, Error};
 use std::time::Duration;
 use tokio::process::Command;
+
+async fn inspect_command(
+    agent: Agent,
+    command: tokio::process::Command,
+) -> Result<Snapshot, Error> {
+    match agent {
+        Agent::Codex => codex::inspect(command).await,
+        Agent::Claude => claude::probe(command)
+            .await
+            .map_err(|_| Error::Failed)?
+            .map_err(|_| Error::AccountRequired),
+    }
+}
 
 async fn inspect_script(agent: Agent, script: &str) -> Result<Snapshot, Error> {
     let dir = tempfile::tempdir().unwrap();
@@ -58,10 +71,7 @@ echo '{"id":5,"result":{"data":[{"model":"hidden","hidden":true},{"model":"gpt-6
     assert_eq!(snapshot.models.len(), 2);
     assert!(snapshot.models[0].is_default);
     assert_eq!(snapshot.models[0].id, "configured");
-    assert_eq!(
-        Profile::Fast.resolve_cli(snapshot.agent, &snapshot.models),
-        Ok(Provider::OpenAi.defaults().fast)
-    );
+    assert!(TitleModel::new(Agent::Codex, &snapshot.account.owner, &snapshot.models).is_ok());
 }
 
 #[tokio::test]
@@ -85,10 +95,7 @@ echo '{"type":"control_response","response":{"request_id":"usage","response":{"r
         78
     );
     assert_eq!(snapshot.models[0].id, "configured");
-    assert_eq!(
-        Profile::Fast.resolve_cli(snapshot.agent, &snapshot.models),
-        Ok(Provider::Anthropic.defaults().fast)
-    );
+    assert!(TitleModel::new(Agent::Claude, &snapshot.account.owner, &snapshot.models).is_ok());
 }
 
 #[tokio::test]

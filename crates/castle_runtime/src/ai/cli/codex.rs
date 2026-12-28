@@ -5,7 +5,6 @@ mod limits;
 use std::{
     collections::HashMap,
     env,
-    process::Stdio,
     time::{Duration, Instant},
 };
 
@@ -13,8 +12,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use tokio::{process::Command, time::timeout};
 
-use super::{Account, AccountUsage, Agent, Model, Process, Snapshot, mark_default};
-use crate::ai::Error;
+use super::{Account, AccountUsage, Model, Process, mark_default};
 
 pub(crate) fn command() -> Result<Option<Command>> {
     let Some((executable, path)) = super::process::find("codex")? else {
@@ -346,8 +344,11 @@ fn models(result: &Value, model: Option<String>, effort: Option<String>) -> Vec<
     models
 }
 
-/// Reuse the account protocol without a coding client or any thread requests.
-pub(super) async fn inspect(command: Command) -> Result<Snapshot, Error> {
+#[cfg(all(test, unix))]
+pub(super) async fn inspect(command: Command) -> Result<super::Snapshot, crate::ai::Error> {
+    use super::Snapshot;
+    use crate::ai::Error;
+    use std::process::Stdio;
     let mut process = Process::spawn(command, Stdio::null()).map_err(|_| Error::Failed)?;
     let mut connection = Connection::<()>::new();
     let mut account = None;
@@ -383,7 +384,6 @@ pub(super) async fn inspect(command: Command) -> Result<Snapshot, Error> {
     process.close_input();
     let _ = timeout(Duration::from_secs(2), process.child.wait()).await;
     Ok(Snapshot {
-        agent: Agent::Codex,
         account: account.ok_or(Error::AccountRequired)?,
         models: models.ok_or(Error::ModelUnavailable)?,
         usage,
