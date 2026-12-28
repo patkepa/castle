@@ -285,6 +285,26 @@ fn filtering_the_insert_menu_keeps_the_caret_clear_at_phone_width(cx: &mut TestA
 }
 
 #[gpui::test]
+fn keyboard_backing_extends_below_the_buttons_at_phone_and_tablet_widths(cx: &mut TestAppContext) {
+    let (_editor, cx) = open("Harbor", cx);
+    for width in [390., 1024.] {
+        cx.simulate_resize(size(px(width), px(600.)));
+        visible_height(320., cx);
+        let bar = cx.debug_bounds("note-keyboard-bar").unwrap();
+        let backing = cx.debug_bounds("note-keyboard-backing").unwrap();
+        let hide = cx.debug_bounds("note-key-Hide keyboard").unwrap();
+        assert_eq!(backing.size.width, bar.size.width);
+        assert!(backing.top() > bar.top());
+        let underlay = cx.debug_bounds("note-keyboard-underlay").unwrap();
+        assert_eq!(underlay.top(), backing.bottom());
+        assert_eq!(underlay.top(), bar.bottom());
+        assert_eq!(underlay.size.width, bar.size.width);
+        assert_eq!(hide.size.height, px(44.));
+        assert_eq!(hide.bottom(), bar.bottom());
+    }
+}
+
+#[gpui::test]
 fn keyboard_controls_format_undo_and_hide_with_the_keyboard(cx: &mut TestAppContext) {
     let (editor, cx) = open("Harbor", cx);
     place(&editor, "|Harbor|", cx);

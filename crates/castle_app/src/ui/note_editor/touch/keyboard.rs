@@ -8,6 +8,9 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use super::{FormFactor, NoteEditor};
 use crate::{theme::*, ui::icons::icon};
 
+// Center the glyphs in the visible backing while keeping the full hit area.
+const BAR_DROP: Pixels = px(8.);
+
 #[derive(Clone, Copy)]
 enum Tool {
     Insert,
@@ -169,6 +172,8 @@ impl NoteEditor {
                 Button::new(label)
                     .ghost()
                     .size_full()
+                    .p_0()
+                    .pt(BAR_DROP)
                     .toggled(active)
                     .accessibility_label(label)
                     .child(tool.glyph(if active { ACCENT_HOVER } else { TEXT_SECONDARY }))
@@ -230,9 +235,31 @@ impl NoteEditor {
             .flex_none()
             .flex()
             .items_center()
-            .bg(rgb(RAISED))
-            .border_t_1()
-            .border_color(rgb(LINE))
+            .relative()
+            .child(
+                div()
+                    .debug_selector(|| "note-keyboard-backing".into())
+                    .absolute()
+                    .w_full()
+                    .top(BAR_DROP)
+                    .bottom_0()
+                    .rounded_tl(px(18.))
+                    .rounded_tr(px(18.))
+                    .bg(rgb(RAISED)),
+            )
+            // The phone stage clips at the keyboard edge. Paint only the
+            // strip behind UIKit's rounded corners outside that clip.
+            .when(self.field.is_none(), |bar| {
+                bar.child(gpui::deferred(
+                    div()
+                        .debug_selector(|| "note-keyboard-underlay".into())
+                        .absolute()
+                        .w_full()
+                        .top(target)
+                        .h(px(24.))
+                        .bg(rgb(RAISED)),
+                ))
+            })
             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                 window.prevent_default();
                 cx.stop_propagation();
@@ -245,11 +272,12 @@ impl NoteEditor {
                     .justify_center()
                     .child(strip),
             )
-            .child(div().w_px().h_5().bg(rgb(LINE)))
+            .child(div().mt(BAR_DROP).w_px().h_5().bg(rgb(LINE)))
             .when(crate::ui::dictation::available(), |bar| {
                 bar.child(
                     crate::ui::dictation::microphone("note-dictate")
                         .size(target)
+                        .pt(BAR_DROP)
                         .on_click(|_, window, cx| {
                             window.dispatch_action(
                                 Box::new(crate::ui::dictation::ToggleDictation),
