@@ -82,10 +82,20 @@ fn sends_only_each_tasks_own_data_and_validates_the_result() {
     };
     let title = || ThreadTitle {
         prompt: "Fix sidebar search",
+        response: None,
     };
     assert_eq!(
         block_on(ai.run(&model, Granted, title())).unwrap(),
         "Sidebar search"
+    );
+    model.output = "“Search the sidebar”".into();
+    let exchange = ThreadTitle {
+        response: Some("I fixed sidebar search."),
+        ..title()
+    };
+    assert_eq!(
+        block_on(ai.run(&model, Granted, exchange)).unwrap(),
+        "Search the sidebar"
     );
     let question = QuickAnswer {
         question: "When?",
@@ -98,15 +108,19 @@ fn sends_only_each_tasks_own_data_and_validates_the_result() {
     );
     {
         let requests = model.requests.lock().unwrap();
-        assert_eq!(requests.len(), 2);
+        assert_eq!(requests.len(), 3);
         assert_eq!(requests[0].input, r#"{"prompt":"Fix sidebar search"}"#);
         assert_eq!(requests[0].max_output_tokens, 128);
         assert_eq!(
             requests[1].input,
+            r#"{"prompt":"Fix sidebar search","response":"I fixed sidebar search."}"#
+        );
+        assert_eq!(
+            requests[2].input,
             r#"{"question":"When?","context":"Friday"}"#
         );
     }
-    for bad in [" ".into(), "two\nlines".into(), "a".repeat(81)] {
+    for bad in [" ".into(), "“”".into(), "two\nlines".into(), "a".repeat(81)] {
         model.output = bad;
         assert_eq!(
             block_on(ai.run(&model, Granted, title())),
@@ -188,6 +202,7 @@ fn progress_uses_the_current_balanced_model_and_only_the_next_batch() {
     );
     let title = ThreadTitle {
         prompt: "Improve search",
+        response: None,
     };
     assert_eq!(
         block_on(ai.run(models.for_task(&title), Granted, title)).unwrap(),

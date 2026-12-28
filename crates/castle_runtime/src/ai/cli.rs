@@ -2,7 +2,10 @@
 //! The CLIs own credentials. This layer has no workspace or conversation state.
 pub(crate) mod claude;
 pub(crate) mod codex;
+mod completion;
 mod process;
+
+pub use completion::TaskModel;
 
 use super::Error;
 pub(crate) use process::Process;

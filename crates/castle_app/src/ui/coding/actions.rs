@@ -73,6 +73,9 @@ impl Thread {
         window: &mut Window,
         cx: &mut Context<CastleApp>,
     ) {
+        if self.turns.is_empty() {
+            self.title_prompt = None;
+        }
         if !self.draft.read(cx).value().is_empty()
             || !self.options.attachments.is_empty()
             || self.busy()
@@ -196,6 +199,10 @@ impl CastleApp {
         let Some(msg) = message else {
             return;
         };
+        // The assembled message can include review comments below the draft.
+        if t.blank() && msg.command.is_none() {
+            t.title_prompt = titles::excerpt(&draft, 3_000);
+        }
         window.focus(&self.coding.current().draft.focus_handle(cx), cx);
         self.begin_code(key, msg, window, cx);
     }

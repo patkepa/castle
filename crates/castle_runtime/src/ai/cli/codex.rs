@@ -66,6 +66,10 @@ pub(crate) struct Connection<P> {
 
 impl<P> Connection<P> {
     pub fn new() -> Self {
+        Self::initialize(false)
+    }
+
+    pub(super) fn initialize(experimental: bool) -> Self {
         let mut connection = Self {
             outbox: vec![],
             sequence: 0,
@@ -74,11 +78,11 @@ impl<P> Connection<P> {
             owner: None,
             limits: Default::default(),
         };
-        connection.request(
-            Pending::Initialize,
-            "initialize",
-            json!({"clientInfo":{"name":"castle","title":"Castle","version":env!("CARGO_PKG_VERSION")}}),
-        );
+        let mut params = json!({"clientInfo":{"name":"castle","title":"Castle","version":env!("CARGO_PKG_VERSION")}});
+        if experimental {
+            params["capabilities"] = json!({"experimentalApi":true});
+        }
+        connection.request(Pending::Initialize, "initialize", params);
         connection
     }
 

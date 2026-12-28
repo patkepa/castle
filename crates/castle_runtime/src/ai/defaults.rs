@@ -49,11 +49,17 @@ impl Profile {
             Agent::Claude => Provider::Anthropic,
         };
         let target = *provider.defaults().get(self);
-        let supported = catalog.iter().any(|entry| {
-            entry.id == target.id
-                && !entry.is_obsolete
-                && entry.efforts.iter().any(|level| level == target.effort)
-        });
+        let supported = target.supported_by(catalog);
         supported.then_some(target).ok_or(Error::ModelUnavailable)
+    }
+}
+
+impl ModelSpec {
+    pub(super) fn supported_by(&self, catalog: &[CliModel]) -> bool {
+        catalog.iter().any(|entry| {
+            entry.id == self.id
+                && !entry.is_obsolete
+                && entry.efforts.iter().any(|level| level == self.effort)
+        })
     }
 }

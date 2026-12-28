@@ -258,6 +258,7 @@ impl CastleApp {
         }
         let name = input.read(cx).value().trim().to_owned();
         if save && thread.can_change() && !name.is_empty() && name != thread.title() {
+            thread.title_task = None;
             let key = thread.key();
             self.coding.send(Action::Rename { key, name });
         }

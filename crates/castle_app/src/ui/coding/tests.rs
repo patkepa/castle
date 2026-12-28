@@ -13,6 +13,7 @@ mod start;
 mod suggestions;
 #[cfg(all(unix, not(target_os = "ios")))]
 mod terminal;
+mod titles;
 mod transcript;
 mod worktrees;
 

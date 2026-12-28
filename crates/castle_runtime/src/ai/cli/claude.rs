@@ -102,7 +102,7 @@ pub(crate) fn read(account: &Value) -> Result<Account, Refused> {
 }
 
 /// `settings` is the `get_settings` reply, which knows the user's own choice.
-fn models(initialized: &Value, settings: &Value) -> Vec<Model> {
+pub(super) fn models(initialized: &Value, settings: &Value) -> Vec<Model> {
     let mut models: Vec<Model> = vec![];
     for m in initialized["models"].as_array().into_iter().flatten() {
         let is_default = m["value"] == "default";

@@ -1,14 +1,13 @@
 # Lightweight AI tasks
 
 Use [`castle_runtime::ai`](../crates/castle_runtime/src/ai.rs) when a feature
-can supply all the input and needs one small result. Rust callers can
-inspect a local CLI account and resolve model defaults against its catalog.
-Running a task still requires a caller-supplied `Model` implementation.
-Castle starts no task, schedule or account check automatically for this utility.
+can supply all the input and needs one small result. The Agents sidebar
+uses the local CLI adapter for [automatic titles](#agents-sidebar-titles).
+Other tasks are available to callers. No recurring jobs run by default.
 
 | Task | Default profile | Input supplied by the feature | Result |
 | --- | --- | --- | --- |
-| `ThreadTitle` | Fast | First submitted prompt | One line, up to 80 characters |
+| `ThreadTitle` | Fast | First submitted prompt and optional reply excerpt | One line, up to 80 characters |
 | `Summarize` | Fast | Selected text | Short summary |
 | `QuickAnswer` | Fast | Question and optional excerpt | Plain text |
 | `ReviewCommand` | Fast | Intent and command | `MatchesIntent` or `NeedsReview` |
@@ -72,35 +71,33 @@ Treat the snapshot as stale when the account changes. A missing CLI,
 unsupported sign-in or unavailable model leaves the feature's local
 fallback in place. A usage report can be incomplete.
 
-## Proposed live task adapters
+## Live task adapters
 
-Give each task a fresh, tool-free context
-in an empty working directory. Send only the static instructions and
-approved JSON over standard input. Never append a task to the active
-coding conversation, copy login tokens or reuse its permissions.
+[`cli::TaskModel`](../crates/castle_runtime/src/ai/cli/completion.rs)
+launches a separate process in an empty temporary directory. It checks
+the account before sending the task JSON over standard input. Only static
+instructions can appear in the command arguments. Tasks leave the active
+coding conversation, working directory and permissions alone.
 
-- **Codex.** Use a separate [app-server](https://developers.openai.com/codex/app-server/)
-  connection. The experimental schema in Codex 0.180.0 supports
-  `thread/start` with `ephemeral: true`, `isolatedDynamicTools: true`,
-  empty `dynamicTools` and `environments`, and explicit `baseInstructions`
-  and `developerInstructions`. Require support for these fields, request
-  read-only access and disable model fallback. Verify account, model,
-  provider, ephemeral state and permissions before `turn/start`. An
-  older CLI that silently ignores isolation flags is unsuitable.
-  Keep the server warm if needed and discard each task thread.
+- **Codex.** The [app-server](https://developers.openai.com/codex/app-server/)
+  connection opts in to the experimental `thread/start` fields in Codex
+  0.180.0. Castle requests an ephemeral thread with isolated dynamic
+  tools, empty tool and environment lists, explicit instructions,
+  read-only access and model fallback disabled. Castle checks the thread,
+  model, provider, directory and permissions before `turn/start`.
 - **Claude Code.** The [CLI](https://code.claude.com/docs/en/cli-reference)
-  offers print mode, `--safe-mode`, `--no-session-persistence`,
-  `--tools ""` and `--strict-mcp-config`. Check the account and available
-  capabilities before supplying input. Managed hooks can still apply.
+  runs in print mode with `--safe-mode`, `--no-session-persistence`,
+  `--tools ""`, `--strict-mcp-config` and a one-turn limit. Castle checks
+  the subscription, model catalog and permission mode before sending input,
+  then verifies the session's tool list and model before accepting a result.
+  Managed hooks can still apply.
   [Anthropic's terms](https://code.claude.com/docs/en/legal-and-compliance)
   distinguish a user running unmodified Claude Code from a product
   routing requests through a subscriber's credentials. Confirm the
   proposed usage and authentication choices before shipping automation.
 
-Prefer an event such as a successful first send or a finished turn. These
-requests use the signed-in account's quota. Measure startup and inference
-separately before relying on a short deadline. CLI turns may lack a hard
-output token limit. For frequent calls, strict usage budgets or devices
+These requests use the signed-in account's quota. CLI token budgets are
+instructions to the model. For frequent calls, strict usage budgets or devices
 without a CLI, a direct API or hosted adapter can implement the same
 `Model` interface with its own explicit authorization.
 
@@ -118,7 +115,7 @@ async fn suggest_title<M: Model>(
     consent: Consent,
     prompt: &str,
 ) -> Result<String, Error> {
-    let task = ThreadTitle { prompt };
+    let task = ThreadTitle { prompt, response: None };
     ai.run(models.for_task(&task), consent, task).await
 }
 ```
@@ -176,18 +173,12 @@ or lost access. The runner never retries a task or picks another account.
 
 ## Permission and ownership
 
-The live adapter should bind one exact model to an approved account and
-check that the choice still matches before dispatch. The Codex and Claude
-CLIs own their logins. Any future API credentials belong outside the
-project and the task payload.
-
-`Consent` is the caller's decision for one dispatch. Permission to send a
-coding message does not authorize a second model call. For a one-shot
-action, show the connection, model and selected input before sending.
-For automatic work, require a separate opt-in for
-the feature, account, model, data scope and trigger or frequency. Recheck
-it on each attempt. A key replacement or a switch of account or model must
-invalidate the old grant. Default to off and keep grants device-local.
+`Consent` is the feature's decision for one dispatch. The automatic
+title policy covers one request on the same account for the first local
+exchange. It grants no access to additional material or other tasks.
+New features must decide what data and triggers the user authorized
+and recheck that scope before dispatch. The CLIs own their logins.
+Keep any future API credentials outside the project and task payload.
 
 There is no prompt cache or project storage in the runner. If the UI records
 usage, keep only the task kind, provider, model, timing, outcome and counts.
@@ -253,22 +244,29 @@ Test two independent conversations, cancellation mid-stream, retry without
 duplicate messages and a model switch with history. Keep `QuickAnswer`
 stateless even after chat ships.
 
-## Feature integration order
+## Agents sidebar titles
 
-1. **Agents sidebar.** Capture only the submitted composer text before
-   [`message_text`](../crates/castle_app/src/ui/coding/review.rs) appends
-   review comments. Skip attachments, draft changes, resumed history and
-   forks. After the first send succeeds and the thread has an ID, request
-   one title. Check agent, account, thread key, ID and rename state again
-   on return. Keep a separate suggestion in memory for
-   [`Thread::list_title`](../crates/castle_app/src/ui/coding/view.rs).
-   Explicit names win. Preserve the current first-line fallback on failure.
-   Never dispatch `Action::Rename` for a suggestion.
-2. **Selection summary and quick answer.** Use the approved excerpt directly.
+[Agents](../crates/castle_app/src/ui/coding/titles.rs) captures up to
+3,000 UTF-8 bytes from the submitted composer text before
+[`message_text`](../crates/castle_app/src/ui/coding/review.rs) appends review
+comments. When the first turn succeeds, Castle adds up to 1,500 bytes
+of the last assistant message, if available. It excludes attachments and
+tool events. Draft changes, failed turns, remote sends, forks, reopened
+threads and follow-ups never trigger a request.
+
+The first line remains visible while the request runs or if it fails.
+Castle checks the CLI, account, connection generation, thread key, ID and
+rename state again on completion. It stores the accepted name in the
+account's local preferences and reapplies it to recent threads and search.
+It sends no `Action::Rename` to the CLI. A manual name takes precedence.
+
+## Future integrations
+
+1. **Selection summary and quick answer.** Use the approved excerpt directly.
    Match the library session epoch, document, revision and selection before
    displaying the response. Drop outstanding work on library switch. Saving
    a result remains a separate user action.
-3. **Command review.** Start with advice on a pending request. A model
+2. **Command review.** Start with advice on a pending request. A model
    assessment alone can never authorize an action. Keep the normal manual
    prompt available while the assessment runs.
 
@@ -306,6 +304,6 @@ Run `cargo test --locked -p castle-runtime`. The [CLI tests](../crates/castle_ru
 use scripted processes to check account changes, billing isolation and
 discovery without a prompt. The [runner tests](../crates/castle_runtime/src/ai/tests.rs)
 use a fake model to exercise consent, cancellation, model selection and
-incremental summaries without credentials. As features land, add
-GPUI tests for renaming mid-request, switching libraries, revoking consent
-and resolving an approval from another device while a review is pending.
+incremental summaries without credentials. The [completion tests](../crates/castle_runtime/src/ai/cli/completion/tests.rs)
+script both CLI protocols. Run `cargo test -p castle-app ui::coding::tests::titles`
+to check the title trigger, fallback, renames and persistence with simulated replies.

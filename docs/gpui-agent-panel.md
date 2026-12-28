@@ -156,6 +156,16 @@ It keeps the draft and removes files attached from the previous project.
 **Search** uses loaded messages and thread titles. Load earlier turns or
 older threads to extend the results.
 
+For a new local thread, Castle shows the first line while the agent works.
+When the first turn succeeds, Castle asks the same signed-in CLI for a
+short title in your language. This uses a little extra quota on that
+account. It sends excerpts of your message and the agent's reply to
+GPT-6 Luna for Codex or Haiku 5.5 for Claude. Castle adds no attachments,
+review comments or tool logs to the request. If the task fails or that
+model is unavailable, the first line stays. Castle saves the title locally
+for that account. A manual rename always wins. Existing threads keep their
+names.
+
 Select the thread’s title to rename it. Use the pin and archive icons
 on the right of the header or right-click the header to fork, compact
 or close the thread. Closing releases it without deleting Codex history.
