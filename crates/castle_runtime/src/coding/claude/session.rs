@@ -189,8 +189,7 @@ impl<'a> Session<'a> {
     fn call(&mut self, pending: Pending, request: Value) {
         self.sequence += 1;
         let id = format!("castle-{}", self.sequence);
-        self.outbox
-            .push(json!({"type":"control_request","request_id":id,"request":request}));
+        self.outbox.push(account::control(&id, request));
         self.pending.insert(id, pending);
     }
 

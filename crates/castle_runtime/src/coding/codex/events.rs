@@ -1,7 +1,7 @@
 use anyhow::Result;
 use serde_json::{Value, json};
 
-use super::{Event, Key, Pending, Server, Update};
+use super::{Key, Pending, Server, Update};
 use crate::coding::{
     Approval, Content, Item, Question,
     transcript::{outcome, patch},
@@ -25,24 +25,6 @@ impl Server<'_> {
 
     pub(super) fn notification(&mut self, method: &str, p: &Value) -> Result<()> {
         match method {
-            "account/login/completed"
-                if self.login.is_some() && self.login.as_deref() == p["loginId"].as_str() =>
-            {
-                self.login = None;
-                if p["success"] == true {
-                    self.call(Pending::Account, "account/read", json!({}));
-                } else {
-                    (self.emit)(Event::SignedOut(Some(
-                        "ChatGPT sign-in failed or was cancelled.".into(),
-                    )));
-                }
-            }
-            "account/updated" if self.account.is_some() => {
-                self.call(Pending::Account, "account/read", json!({}));
-            }
-            "account/rateLimits/updated" if self.account.is_some() => {
-                self.update_limits(&p["rateLimits"]);
-            }
             "thread/tokenUsage/updated" => {
                 let usage = &p["tokenUsage"];
                 if let Some(key) = self.key(p)
@@ -84,9 +66,9 @@ impl Server<'_> {
                 if let Some(key) = self.key(p)
                     && (self.runs[&key].compacting
                         || self
-                            .pending
-                            .values()
-                            .any(|(_, v)| matches!(v, Pending::Start(k) if *k == key)))
+                            .connection
+                            .pending()
+                            .any(|v| matches!(v, Pending::Start(k) if *k == key)))
                     && let Some(id) = p["turn"]["id"].as_str()
                 {
                     self.runs.get_mut(&key).unwrap().turn = Some(id.into());
@@ -225,15 +207,16 @@ impl Server<'_> {
                     })
                     .collect::<Option<Vec<_>>>()
             {
-                self.sequence += 1;
-                let request = self.sequence;
+                let request = self.connection.next_id();
                 run.questions.insert(
                     request,
                     (id.clone(), questions.iter().map(|q| q.id.clone()).collect()),
                 );
                 self.update(key, Update::Question { request, questions });
             } else {
-                self.outbox.push(json!({"id":id,"result":{"answers":{}}}));
+                self.connection
+                    .outbox
+                    .push(json!({"id":id,"result":{"answers":{}}}));
             }
             return;
         }
@@ -253,8 +236,7 @@ impl Server<'_> {
                 _ => None,
             }
         {
-            self.sequence += 1;
-            let request = self.sequence;
+            let request = self.connection.next_id();
             run.approvals.insert(request, id.clone());
             let reason = p["reason"]
                 .as_str()
@@ -280,13 +262,15 @@ impl Server<'_> {
                 json!({"action":"decline","content":null,"_meta":null})
             }
             _ => {
-                self.outbox.push(
+                self.connection.outbox.push(
                     json!({"id":id,"error":{"code":-32601,"message":"Unsupported by Castle"}}),
                 );
                 return;
             }
         };
-        self.outbox.push(json!({"id":id,"result":result}));
+        self.connection
+            .outbox
+            .push(json!({"id":id,"result":result}));
     }
 }
 

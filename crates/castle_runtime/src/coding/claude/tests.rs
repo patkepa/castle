@@ -2,7 +2,7 @@
 //! sign-in or contact a model.
 use super::*;
 use crate::coding::{Attachment, Options};
-use std::{fs, os::unix::fs::PermissionsExt};
+use std::{env, fs, os::unix::fs::PermissionsExt, path::Path};
 
 const STORED: &str = "61fa6b97-ca45-4adf-a68b-453a4b792c24";
 

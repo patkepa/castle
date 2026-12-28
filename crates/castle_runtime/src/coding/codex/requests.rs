@@ -1,7 +1,7 @@
 //! Optional Codex operations. A failed side request must never end another turn.
 use super::{Action, Event, Key, Pending, Run, Server, Turn, Update, Workspace};
-use crate::coding::{Attachment, Model, Options, Permissions, mark_default};
-use anyhow::{Result, bail, ensure};
+use crate::coding::{Attachment, Options, Permissions};
+use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
@@ -87,12 +87,12 @@ pub(super) fn page(id: &str, cursor: Option<&str>) -> Value {
 
 impl Server<'_> {
     pub(super) fn list(&mut self, folder: Workspace, cursor: Option<String>) {
-        if self.account.is_some() {
+        if self.connection.is_ready() {
             // Codex can label app-server threads as vscode. Pending::List
             // still checks Castle ownership before showing any results.
             let params = json!({"cwd":folder.path(),"currentAccountOnly":true,"cursor":cursor,
                 "sourceKinds":["appServer","vscode"],"modelProviders":["openai"],"limit":100,"sortKey":"updated_at"});
-            self.call(
+            self.connection.call(
                 Pending::List(folder, cursor.is_some()),
                 "thread/list",
                 params,
@@ -101,7 +101,7 @@ impl Server<'_> {
     }
 
     pub(super) fn extra_action(&mut self, action: Action) {
-        if self.account.is_none() {
+        if !self.connection.is_ready() {
             return;
         }
         match action {
@@ -131,7 +131,8 @@ impl Server<'_> {
                     Ok(parts) => {
                         let params =
                             json!({"threadId":run.thread,"expectedTurnId":run.turn,"input":parts});
-                        self.call(Pending::Steer(key, prompt), "turn/steer", params);
+                        self.connection
+                            .call(Pending::Steer(key, prompt), "turn/steer", params);
                     }
                     Err(e) => self.update(key, Update::SteerFailed(e.to_string())),
                 }
@@ -160,31 +161,29 @@ impl Server<'_> {
                     .into_iter()
                     .map(|(k, v)| (k, json!({"answers":[v]})))
                     .collect();
-                self.outbox
+                self.connection
+                    .outbox
                     .push(json!({"id":id,"result":{"answers":answers}}));
                 run.questions.remove(&request);
                 self.update(key, Update::Resolved(request));
             }
-            Action::Models => {
-                // The list names Codex's own default, not the configured model.
-                let params = json!({"excludeOrigins":true});
-                self.call(Pending::Config, "config/read", params);
-                self.read_limits(true);
-            }
-            Action::Limits => self.read_limits(false),
-            Action::Skills { key, folder } => self.call(
+            Action::Models => self.connection.read_models(),
+            Action::Limits => self.connection.read_limits(false),
+            Action::Skills { key, folder } => self.connection.call(
                 Pending::Skills(key, folder.path().to_owned()),
                 "skills/list",
                 json!({"cwds":[folder.path()]}),
             ),
             Action::Files { key, folder, query } => {
                 let params = json!({"query":query,"roots":[folder.path()],"cancellationToken":format!("castle-{key}")});
-                self.call(Pending::Files(key, query), "fuzzyFileSearch", params);
+                self.connection
+                    .call(Pending::Files(key, query), "fuzzyFileSearch", params);
             }
             Action::Rename { key, name } => {
                 if let Some(thread) = self.loaded.get(&key) {
                     let params = json!({"threadId":thread.id,"name":name});
-                    self.call(Pending::Rename(key, name), "thread/name/set", params);
+                    self.connection
+                        .call(Pending::Rename(key, name), "thread/name/set", params);
                 } else {
                     self.reopen(key);
                 }
@@ -195,7 +194,7 @@ impl Server<'_> {
                     .get(&key)
                     .filter(|_| !self.runs.contains_key(&key))
                 {
-                    self.call(
+                    self.connection.call(
                         Pending::Archive(key),
                         "thread/archive",
                         json!({"threadId":thread.id}),
@@ -206,12 +205,13 @@ impl Server<'_> {
             }
             Action::Unarchive { folder, id } => {
                 let params = json!({"threadId":id});
-                self.call(Pending::Unarchive(folder, id), "thread/unarchive", params);
+                self.connection
+                    .call(Pending::Unarchive(folder, id), "thread/unarchive", params);
             }
             Action::Older { key, before } => {
                 if let Some(thread) = self.loaded.get(&key) {
                     let params = page(&thread.id, Some(&before));
-                    self.call(
+                    self.connection.call(
                         Pending::Older(key, Some(before)),
                         "thread/turns/list",
                         params,
@@ -222,10 +222,6 @@ impl Server<'_> {
             }
             _ => unreachable!(),
         }
-    }
-
-    fn list_models(&mut self, model: Option<String>, effort: Option<String>) {
-        self.call(Pending::Models(model, effort), "model/list", json!({}));
     }
 
     fn reopen(&self, key: Key) {
@@ -260,15 +256,6 @@ impl Server<'_> {
                 self.update(key, Update::Notice(error.into()))
             }
             Pending::Files(key, query) => self.update(key, Update::Files(query, vec![])),
-            Pending::Account if self.account.is_none() => (self.emit)(Event::SignedOut(Some(
-                format!("Couldn’t verify your Codex sign-in. {error}"),
-            ))),
-            Pending::SignIn => (self.emit)(Event::SignedOut(Some(error.into()))),
-            Pending::Initialize | Pending::Account => bail!("Codex reported an error. {error}"),
-            Pending::Limits => self.replace_limits(&Value::Null),
-            // An older CLI has no such request. Its own default still works.
-            Pending::Config => self.list_models(None, None),
-            Pending::Models(..) => (self.emit)(Event::ModelsFailed(error.into())),
             Pending::List(..) | Pending::Close | Pending::Unarchive(..) => {
                 (self.emit)(Event::Notice(error.into()))
             }
@@ -279,44 +266,6 @@ impl Server<'_> {
     pub(super) fn extra_result(&mut self, pending: Pending, result: &Value) {
         let data = || result["data"].as_array().into_iter().flatten();
         match pending {
-            Pending::Config => {
-                let text = |key: &str| result["config"][key].as_str().map(String::from);
-                self.list_models(text("model"), text("model_reasoning_effort"));
-            }
-            Pending::Models(model, effort) => {
-                let mut models: Vec<_> = data()
-                    .filter(|v| v["hidden"] != true)
-                    .filter_map(|v| {
-                        Some(Model {
-                            id: v["model"].as_str().or_else(|| v["id"].as_str())?.into(),
-                            efforts: v["supportedReasoningEfforts"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .filter_map(|e| e["reasoningEffort"].as_str().map(String::from))
-                                .collect(),
-                            default_effort: v["defaultReasoningEffort"]
-                                .as_str()
-                                .unwrap_or_default()
-                                .into(),
-                            is_default: v["isDefault"] == true,
-                            is_obsolete: !v["upgrade"].is_null()
-                                || Model::described_as_obsolete(v["description"].as_str()),
-                        })
-                    })
-                    .collect();
-                if let Some(id) = model {
-                    mark_default(&mut models, &id);
-                    let default = models.iter_mut().find(|m| m.is_default);
-                    if let Some(model) = default
-                        && let Some(effort) = effort.filter(|e| model.efforts.contains(e))
-                    {
-                        model.default_effort = effort;
-                    }
-                }
-                (self.emit)(Event::Models(models));
-            }
-            Pending::Limits => self.replace_limits(result),
             Pending::Steer(key, prompt) => self.update(key, Update::Steered(prompt)),
             Pending::Rename(key, name) => self.update(key, Update::Renamed(name)),
             Pending::Archive(key) => {

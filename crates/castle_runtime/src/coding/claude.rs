@@ -1,24 +1,20 @@
 //! Claude through the user's own, unmodified `claude` CLI, over stdio. Each
 //! thread has its own process, started when it is first needed. The CLI signs
 //! in, stores conversations and runs tools. Castle never handles credentials.
-mod account;
 mod history;
 mod items;
 mod session;
 
 use std::{
     collections::HashMap,
-    env,
-    ffi::OsString,
-    path::{Path, PathBuf},
     process::Stdio,
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use serde_json::Value;
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    io::AsyncReadExt,
     process::Command,
     sync::{
         mpsc::{Receiver, Sender, UnboundedReceiver, UnboundedSender, channel, unbounded_channel},
@@ -28,11 +24,11 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use super::{
-    AccountUsage, Action, Event, Key, Model, Permissions, SUPPORTED, Turn, Update, UsageLimit,
-    Workspace, process,
+use super::{Action, Event, Key, Permissions, SUPPORTED, Turn, Update, Workspace};
+use crate::ai::cli::{
+    Process, Snapshot,
+    claude::{self as account, Cli, Refused},
 };
-use account::Refused;
 use history::Conversation;
 use session::Session;
 
@@ -58,17 +54,9 @@ impl Permissions {
 
 pub(super) fn run(receive: UnboundedReceiver<Action>, emit: &dyn Fn(Event)) -> Result<()> {
     ensure!(SUPPORTED, "Local coding requires a desktop computer.");
-    let Some((executable, path)) = process::find("claude")? else {
+    let Some(cli) = Cli::find()? else {
         emit(Event::MissingCli);
         return Ok(());
-    };
-    let home = env::home_dir().context("Could not locate your home folder.")?;
-    let config = env::var_os("CLAUDE_CONFIG_DIR").map_or_else(|| home.join(".claude"), Into::into);
-    let cli = Cli {
-        executable,
-        path,
-        projects: config.join("projects"),
-        home,
     };
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -76,63 +64,25 @@ pub(super) fn run(receive: UnboundedReceiver<Action>, emit: &dyn Fn(Event)) -> R
         .block_on(Host::new(cli, emit).serve(receive))
 }
 
-struct Cli {
-    executable: PathBuf,
-    path: OsString,
-    home: PathBuf,
-    projects: PathBuf,
-}
-
-impl Cli {
-    fn command(&self, folder: &Path) -> Command {
-        let mut command = Command::new(&self.executable);
-        command
-            .args(["--print", "--verbose"])
-            .args(["--input-format", "stream-json"])
-            .args(["--output-format", "stream-json"])
-            .current_dir(folder);
-        // A key or another provider in Castle's own environment must not pay
-        // for a turn. Keep only where the CLI looks for its sign-in.
-        for (name, _) in env::vars_os() {
-            let text = name.to_string_lossy();
-            if (text.starts_with("ANTHROPIC_") || text.starts_with("CLAUDE"))
-                && !matches!(&*text, "CLAUDE_CONFIG_DIR" | "CLAUDE_CODE_OAUTH_TOKEN")
-            {
-                command.env_remove(&name);
-            }
-        }
-        command
-            .env("PATH", &self.path)
-            // Either could start a turn after Castle shows the last one ended.
-            .env("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1")
-            .env("CLAUDE_CODE_DISABLE_CRON", "1");
-        command
-    }
-
-    fn probe(&self) -> Command {
-        let mut command = self.command(&self.home);
-        command.args(["--safe-mode", "--no-session-persistence"]);
-        command
-    }
-
-    fn thread(&self, thread: &Thread, launch: &Launch) -> Command {
-        let mut command = self.command(thread.folder.path());
+impl Thread {
+    fn command(&self, cli: &Cli, launch: &Launch) -> Command {
+        let mut command = cli.command(self.folder.path());
         command
             .arg("--include-partial-messages")
             .args(["--permission-prompt-tool", "stdio"])
             .args(["--permission-mode", launch.permissions.claude_mode()])
             .args(["--settings", launch.permissions.claude_settings()]);
-        match &thread.origin {
+        match &self.origin {
             Origin::New => {
-                command.args(["--session-id", &thread.id]);
+                command.args(["--session-id", &self.id]);
             }
             Origin::Stored => {
-                command.args(["--resume", &thread.id]);
+                command.args(["--resume", &self.id]);
             }
             Origin::Fork(parent, last) => {
                 command
                     .args(["--resume", parent, "--fork-session"])
-                    .args(["--session-id", &thread.id]);
+                    .args(["--session-id", &self.id]);
                 if let Some(last) = last {
                     command.args(["--resume-session-at", last]);
                 }
@@ -188,7 +138,7 @@ enum Read {
 enum Incoming {
     Line(Key, u64, String),
     Exited(Key, u64, String),
-    Account(Result<account::Reply>),
+    Account(Result<account::Status>),
     History(Key, Workspace, String, Read, Result<Option<Conversation>>),
 }
 
@@ -197,9 +147,7 @@ struct Host<'a> {
     emit: &'a dyn Fn(Event),
     inbox: Receiver<Incoming>,
     post: Sender<Incoming>,
-    owner: Option<String>,
-    models: Vec<Model>,
-    limits: Vec<UsageLimit>,
+    snapshot: Option<Snapshot>,
     probing: bool,
     probed: Option<Instant>,
     serial: u64,
@@ -215,9 +163,7 @@ impl<'a> Host<'a> {
             emit,
             inbox,
             post,
-            owner: None,
-            models: vec![],
-            limits: vec![],
+            snapshot: None,
             probing: false,
             probed: None,
             serial: 0,
@@ -301,16 +247,9 @@ impl<'a> Host<'a> {
         });
     }
 
-    fn report(&self) {
-        (self.emit)(Event::Models(self.models.clone()));
-        self.report_limits();
-    }
-
-    fn report_limits(&self) {
-        (self.emit)(Event::Limits(AccountUsage {
-            groups: self.limits.clone(),
-            resets: None,
-        }));
+    fn report(&self, snapshot: &Snapshot) {
+        (self.emit)(Event::Models(snapshot.models.clone()));
+        (self.emit)(Event::Limits(snapshot.usage.clone()));
     }
 
     fn probed_within(&self, seconds: u64) -> bool {
@@ -318,26 +257,23 @@ impl<'a> Host<'a> {
             .is_some_and(|at| at.elapsed() < Duration::from_secs(seconds))
     }
 
-    fn account(&mut self, result: Result<account::Reply>) -> Result<()> {
+    fn account(&mut self, result: Result<account::Status>) -> Result<()> {
         self.probing = false;
-        let account::Reply {
-            initialized,
-            settings,
-            usage,
-        } = match result {
-            Ok(reply) => reply,
-            // Losing a refresh must not end the turns that are running.
-            Err(error) if self.owner.is_some() => {
+        let previous = self.snapshot.as_ref();
+        let status = match (result, previous) {
+            (Ok(status), _) => status,
+            // A failed refresh must not end running turns.
+            (Err(error), Some(snapshot)) => {
                 (self.emit)(Event::ModelsFailed(error.to_string()));
-                self.report_limits();
+                (self.emit)(Event::Limits(snapshot.usage.clone()));
                 return Ok(());
             }
-            Err(error) => return Err(error),
+            (Err(error), None) => return Err(error),
         };
         self.probed = Some(Instant::now());
-        let account = account::read(&initialized["account"]);
-        let owner = account.as_ref().ok().map(|a| a.owner.clone());
-        if self.owner.is_some() && self.owner != owner {
+        let changed =
+            previous.map(|s| &s.account.owner) != status.as_ref().ok().map(|s| &s.account.owner);
+        if changed && previous.is_some() {
             for child in self.children.values_mut() {
                 child.session.stop();
             }
@@ -345,26 +281,27 @@ impl<'a> Host<'a> {
             self.children.clear();
             self.threads.clear();
         }
-        let changed = self.owner != owner;
-        self.owner = owner;
-        match account {
-            Ok(account) => {
-                self.models = account::models(&initialized, &settings);
-                self.limits = account::limits(&usage);
+        match status {
+            Ok(snapshot) => {
                 if changed {
                     (self.emit)(Event::Ready {
-                        plan: account.plan,
-                        owner: account.owner,
+                        plan: snapshot.account.plan.clone(),
+                        owner: snapshot.account.owner.clone(),
                     });
                 }
-                self.report();
+                self.report(&snapshot);
+                self.snapshot = Some(snapshot);
             }
-            Err(refused) => (self.emit)(Event::SignedOut(match refused {
-                Refused::SignedOut => None,
-                Refused::NotSubscription => Some(
-                    "Claude is set up to use an API key or a cloud provider. Castle only uses a Claude subscription here. Remove that setup, then check again.".into(),
-                ),
-            })),
+            Err(refused) => {
+                self.snapshot = None;
+                let reason = match refused {
+                    Refused::SignedOut => None,
+                    Refused::NotSubscription => Some(
+                        "Claude is set up to use an API key or a cloud provider. Castle only uses a Claude subscription here. Remove that setup, then check again.".into(),
+                    ),
+                };
+                (self.emit)(Event::SignedOut(reason));
+            }
         }
         Ok(())
     }
@@ -385,8 +322,15 @@ impl<'a> Host<'a> {
             Action::SignIn | Action::List(_) | Action::More { .. } => {}
             // Archiving only changes Castle's own list.
             Action::Unarchive { id, .. } => (self.emit)(Event::Unarchived(id)),
-            Action::Models if self.probed_within(5) && self.owner.is_some() => self.report(),
-            Action::Models => self.probe(),
+            Action::Models => {
+                if let Some(snapshot) = &self.snapshot
+                    && self.probed_within(5)
+                {
+                    self.report(snapshot);
+                } else {
+                    self.probe();
+                }
+            }
             Action::Limits => {
                 if !self.probed_within(60) {
                     self.probe();
@@ -549,18 +493,20 @@ impl<'a> Host<'a> {
         id: Option<String>,
         launch: Option<Launch>,
     ) -> Option<&mut Session<'a>> {
-        let problem = if self.owner.is_none() {
-            Some("Sign in to Claude to continue.".into())
-        } else {
-            folder.verify().err().map(|error| error.to_string())
+        let snapshot = match self.snapshot.as_ref() {
+            Some(snapshot) => folder.verify().map(|_| snapshot).map_err(|e| e.to_string()),
+            None => Err("Sign in to Claude to continue.".into()),
         };
-        if let Some(problem) = problem {
-            // Suggestions need no error. A turn that was sent does.
-            if launch.is_some() {
-                self.update(key, Update::Finished(Some(problem)));
+        let snapshot = match snapshot {
+            Ok(snapshot) => snapshot,
+            Err(problem) => {
+                // Suggestions need no error. A turn that was sent does.
+                if launch.is_some() {
+                    self.update(key, Update::Finished(Some(problem)));
+                }
+                return None;
             }
-            return None;
-        }
+        };
         let mut after = None;
         if let Some(child) = self.children.get(&key) {
             let same = launch.as_ref().is_none_or(|launch| *launch == child.launch);
@@ -584,7 +530,7 @@ impl<'a> Host<'a> {
         let (input, messages) = unbounded_channel();
         let (alive, gone) = oneshot::channel();
         tokio::spawn(drive(
-            self.cli.thread(thread, &launch),
+            thread.command(&self.cli, &launch),
             after,
             messages,
             self.post.clone(),
@@ -596,7 +542,7 @@ impl<'a> Host<'a> {
             key,
             folder,
             thread.id.clone(),
-            self.owner.clone().unwrap_or_default(),
+            snapshot.account.owner.clone(),
             launch.permissions,
         );
         let child = Child {
@@ -637,8 +583,13 @@ impl<'a> Host<'a> {
                     return Ok(());
                 };
                 if message["type"] == "rate_limit_event" {
-                    if account::update_limits(&mut self.limits, &message["rate_limit_info"]) {
-                        self.report_limits();
+                    if let Some(snapshot) = &mut self.snapshot
+                        && account::update_limits(
+                            &mut snapshot.usage.groups,
+                            &message["rate_limit_info"],
+                        )
+                    {
+                        (self.emit)(Event::Limits(snapshot.usage.clone()));
                     }
                     return Ok(());
                 }
@@ -753,7 +704,7 @@ fn page(mut turns: Vec<Turn>) -> (Vec<Turn>, Option<String>) {
 
 /// Runs one process until it exits, or until its session is dropped.
 async fn drive(
-    mut command: Command,
+    command: Command,
     after: Option<oneshot::Receiver<()>>,
     mut messages: UnboundedReceiver<Value>,
     post: Sender<Incoming>,
@@ -764,23 +715,15 @@ async fn drive(
         // Two processes must not write to the same conversation.
         let _ = timeout(Duration::from_secs(5), after).await;
     }
-    let child = command
-        .kill_on_drop(true)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
-    let mut child = match child {
-        Ok(child) => child,
+    let mut process = match Process::spawn(command, Stdio::piped()) {
+        Ok(process) => process,
         Err(error) => {
             let error = format!("Could not launch the Claude CLI. {error}");
             let _ = post.send(Incoming::Exited(key, serial, error)).await;
             return;
         }
     };
-    let mut input = child.stdin.take();
-    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    let mut stderr = child.stderr.take().unwrap();
+    let mut stderr = process.child.stderr.take().unwrap();
     let errors = tokio::spawn(async move {
         let mut tail = vec![];
         let mut buffer = [0; 1024];
@@ -794,20 +737,19 @@ async fn drive(
     let mut deadline = None;
     loop {
         tokio::select! {
-            message = messages.recv(), if input.is_some() => match message {
+            message = messages.recv(), if deadline.is_none() => match message {
                 Some(message) => {
-                    let line = format!("{message}\n");
-                    let write = input.as_mut().unwrap().write_all(line.as_bytes());
+                    let write = process.send(&message);
                     if !matches!(timeout(Duration::from_secs(30), write).await, Ok(Ok(()))) {
                         break;
                     }
                 }
                 None => {
-                    input = None;
+                    process.close_input();
                     deadline = Some(tokio::time::Instant::now() + Duration::from_secs(3));
                 }
             },
-            line = lines.next_line() => match line {
+            line = process.next_line() => match line {
                 Ok(Some(line)) => {
                     if post.send(Incoming::Line(key, serial, line)).await.is_err() {
                         break;
@@ -818,9 +760,12 @@ async fn drive(
             _ = async { sleep_until(deadline.unwrap()).await }, if deadline.is_some() => break,
         }
     }
-    drop(input);
-    if timeout(Duration::from_secs(1), child.wait()).await.is_err() {
-        let _ = child.kill().await;
+    process.close_input();
+    if timeout(Duration::from_secs(1), process.child.wait())
+        .await
+        .is_err()
+    {
+        let _ = process.child.kill().await;
     }
     let errors = timeout(Duration::from_secs(1), errors).await;
     let detail = errors.ok().and_then(Result::ok).unwrap_or_default();

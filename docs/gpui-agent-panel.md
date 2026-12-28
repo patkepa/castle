@@ -22,10 +22,10 @@ Ask for a plan, a review or an implementation in the same conversation.
 
 ## Account and permissions
 
-The [launcher](../crates/castle_runtime/src/coding/process.rs) looks for
+The [shared launcher](../crates/castle_runtime/src/ai/cli/process.rs) looks for
 `codex` on PATH and in common standalone and Homebrew locations. Use a
 recent CLI supporting `app-server --forced-login-method chatgpt` and the v2
-protocol (developed against 0.180.0). The [adapter](../crates/castle_runtime/src/coding/codex.rs)
+protocol (developed against 0.180.0). The [shared Codex connection](../crates/castle_runtime/src/ai/cli/codex.rs)
 initializes the client and calls `account/read`. It accepts a ChatGPT
 account only. Browser sign-in uses `account/login/start` and a matching
 completion notification, then checks the account again. Codex stores and
@@ -268,8 +268,10 @@ The default folder and hidden projects are saved on
 this device in `code/projects.json`, apart from any agent account.
 
 The [runtime interface](../crates/castle_runtime/src/coding.rs) separates
-GPUI actions and events from transport details. Keep provider-specific
-requests in the adapters.
+GPUI actions and events from transport details. Agents and
+[AI tasks](ai-tasks.md#shared-desktop-connections) use the same CLI
+launchers, account checks, model catalogs and usage reports. Keep
+workspaces, thread actions and approval handling in the coding adapters.
 
 ## Claude
 
@@ -285,8 +287,9 @@ checked against CLI 2.1.358. A later CLI can change them.
 > say how this applies to an app that drives the user’s own CLI. Ask
 > Anthropic before distributing Castle with this feature.
 
-**Account.** Castle has no Claude sign-in and never reads credentials. It
-asks a short-lived `claude` process for the account, models and usage. Only
+**Account.** Castle has no Claude sign-in and never reads credentials. The
+[shared probe](../crates/castle_runtime/src/ai/cli/claude.rs) asks a
+short-lived `claude` process for the account, models and usage. Only
 a Claude subscription is accepted. Castle removes API keys and provider
 settings from the environment it passes on, and refuses an account that
 reports either. The check repeats when a thread’s process starts, before

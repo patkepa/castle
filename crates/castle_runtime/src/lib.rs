@@ -1,3 +1,4 @@
+pub mod ai;
 pub mod coding;
 mod library_registry;
 mod playlist_state;

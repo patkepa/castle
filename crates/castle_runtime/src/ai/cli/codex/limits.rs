@@ -1,6 +1,7 @@
-use super::{Duration, Event, Instant, Pending, Server};
-use crate::coding::{AccountUsage, ResetCredits, UsageLimit, UsageWindow};
+use super::super::{AccountUsage, ResetCredits, UsageLimit, UsageWindow};
+use super::{Connection, Pending};
 use serde_json::{Value, json};
+use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub(super) struct Limits {
@@ -28,8 +29,8 @@ fn reset_credits(summary: &Value) -> Option<ResetCredits> {
     })
 }
 
-impl Server<'_> {
-    pub(super) fn read_limits(&mut self, force: bool) {
+impl<P> Connection<P> {
+    pub(crate) fn read_limits(&mut self, force: bool) {
         // Hover can refresh usage from other clients without reloading models.
         if !force
             && self
@@ -47,10 +48,10 @@ impl Server<'_> {
             return;
         }
         self.limits.last_read = Some(Instant::now());
-        self.call(Pending::Limits, "account/rateLimits/read", json!({}));
+        self.request(Pending::Limits, "account/rateLimits/read", json!({}));
     }
 
-    pub(super) fn replace_limits(&mut self, result: &Value) {
+    pub(super) fn replace_limits(&mut self, result: &Value) -> AccountUsage {
         self.limits.groups.clear();
         // Credits belong to the account. Rolling window updates omit them.
         self.limits.resets = reset_credits(&result["rateLimitResetCredits"]);
@@ -61,16 +62,16 @@ impl Server<'_> {
                 self.limits.merge(id, group);
             }
         }
-        self.emit_limits();
+        self.usage()
     }
 
-    pub(super) fn update_limits(&mut self, group: &Value) {
+    pub(super) fn update_limits(&mut self, group: &Value) -> AccountUsage {
         // Rolling updates can include just one window of one limit.
         self.limits.merge("codex", group);
-        self.emit_limits();
+        self.usage()
     }
 
-    fn emit_limits(&self) {
+    fn usage(&self) -> AccountUsage {
         let groups = self
             .limits
             .groups
@@ -78,10 +79,10 @@ impl Server<'_> {
             .filter(|(_, group)| group.primary.is_some() || group.secondary.is_some())
             .map(|(_, group)| group.clone())
             .collect();
-        (self.emit)(Event::Limits(AccountUsage {
+        AccountUsage {
             groups,
             resets: self.limits.resets.clone(),
-        }));
+        }
     }
 }
 

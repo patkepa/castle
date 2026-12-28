@@ -1,9 +1,9 @@
 use super::*;
 use crate::coding::{Content, Item};
-use std::{cell::RefCell, fs};
+use std::{cell::RefCell, fs, time::Duration};
 
 fn reply(server: &mut Server<'_>, method: &str, result: Value) -> Value {
-    let request = server.outbox.remove(0);
+    let request = server.connection.outbox.remove(0);
     assert_eq!(request["method"], method);
     server
         .message(json!({"id":request["id"], "result":result}))
@@ -17,7 +17,10 @@ fn connected(emit: &dyn Fn(Event), account: Value) -> Server<'_> {
         reply(&mut server, "initialize", json!({}))["clientInfo"]["name"],
         "castle"
     );
-    assert_eq!(server.outbox.remove(0), json!({"method":"initialized"}));
+    assert_eq!(
+        server.connection.outbox.remove(0),
+        json!({"method":"initialized"})
+    );
     reply(&mut server, "account/read", json!({"account":account}));
     server
 }
@@ -88,7 +91,7 @@ fn full_access_is_scoped_to_one_thread_and_checked_before_sending() {
         mismatch[field] = opened(&folder, "three")[field].clone();
         let params = reply(&mut server, "thread/resume", mismatch);
         assert_eq!(params["approvalPolicy"], "never");
-        assert!(server.outbox.is_empty() && !server.runs.contains_key(&3));
+        assert!(server.connection.outbox.is_empty() && !server.runs.contains_key(&3));
     }
 }
 
@@ -169,7 +172,7 @@ fn castle_snapshots_ride_with_the_turn_and_stay_out_of_recalled_text() {
         prompt: "Plan".into(),
         attachments,
     });
-    assert_eq!(server.outbox[0]["params"]["input"], *input);
+    assert_eq!(server.connection.outbox[0]["params"]["input"], *input);
 }
 
 #[test]
@@ -183,7 +186,7 @@ fn rejects_api_billing_and_requires_a_confirmed_chatgpt_session() {
     ));
     let temp = tempfile::tempdir().unwrap();
     send(&mut server, &Workspace::open(temp.path()).unwrap(), 1, None);
-    assert!(server.outbox.is_empty());
+    assert!(server.connection.outbox.is_empty());
     assert!(matches!(
         events.borrow_mut().pop(),
         Some(Event::Thread(1, Update::Finished(Some(_))))
@@ -207,7 +210,7 @@ fn rejects_api_billing_and_requires_a_confirmed_chatgpt_session() {
                 json!({"method":"account/login/completed","params":{"loginId":id,"success":true}}),
             )
             .unwrap();
-        assert_eq!(server.outbox.len(), usize::from(id == "login"));
+        assert_eq!(server.connection.outbox.len(), usize::from(id == "login"));
     }
     reply(
         &mut server,
@@ -252,10 +255,10 @@ fn follows_up_on_the_same_thread_and_scopes_concurrent_approvals() {
         });
     }
     assert_eq!(
-        server.outbox,
+        server.connection.outbox,
         vec![json!({"id":"approval","result":{"decision":"accept"}})]
     );
-    server.outbox.clear();
+    server.connection.outbox.clear();
     server.message(json!({"method":"turn/completed","params":{"threadId":"one","turn":{"id":"a","status":"completed"}}})).unwrap();
     send(&mut server, &folder, 1, Some("one"));
     let params = reply(&mut server, "turn/start", json!({"turn":{"id":"b"}}));
@@ -275,7 +278,10 @@ fn follows_up_on_the_same_thread_and_scopes_concurrent_approvals() {
         json!({"threadId":"two","turnId":"a"})
     );
     server.message(json!({"method":"item/permissions/requestApproval","id":43,"params":{"threadId":"one","turnId":"b"}})).unwrap();
-    assert_eq!(server.outbox.remove(0)["result"]["permissions"], json!({}));
+    assert_eq!(
+        server.connection.outbox.remove(0)["result"]["permissions"],
+        json!({})
+    );
 }
 
 #[test]
@@ -286,7 +292,7 @@ fn stop_waits_for_the_turn_id_and_blocks_an_unsent_prompt() {
     send(&mut server, &folder, 1, None);
     server.action(Action::Stop(1));
     reply(&mut server, "thread/start", opened(&folder, "one"));
-    assert!(server.outbox.is_empty());
+    assert!(server.connection.outbox.is_empty());
     send(&mut server, &folder, 2, None);
     reply(&mut server, "thread/start", opened(&folder, "two"));
     server.action(Action::Stop(2));
@@ -308,11 +314,11 @@ fn refuses_weaker_permissions_and_replaced_folders_before_sending() {
     let mut result = opened(&folder, "one");
     result["sandbox"]["type"] = json!("dangerFullAccess");
     reply(&mut server, "thread/start", result);
-    assert!(server.outbox.is_empty());
+    assert!(server.connection.outbox.is_empty());
     fs::rename(&path, temp.path().join("old")).unwrap();
     fs::create_dir(&path).unwrap();
     send(&mut server, &folder, 2, None);
-    assert!(server.outbox.is_empty());
+    assert!(server.connection.outbox.is_empty());
 }
 
 #[test]
@@ -350,7 +356,7 @@ fn resumes_only_castle_history_in_the_selected_project_and_reconciles_items() {
         {"type":"agentMessage","id":"a","text":"Passed"}
     ]}]);
     reply(&mut server, "thread/resume", result);
-    assert!(server.outbox.is_empty());
+    assert!(server.connection.outbox.is_empty());
     let Some(Event::Thread(
         1,
         Update::Opened {
@@ -375,8 +381,8 @@ fn allows_browser_login_after_an_initial_account_error_but_never_sends_a_turn() 
     let emit = |event| events.borrow_mut().push(event);
     let mut server = Server::new(&emit);
     reply(&mut server, "initialize", json!({}));
-    server.outbox.remove(0);
-    let read = server.outbox.remove(0);
+    server.connection.outbox.remove(0);
+    let read = server.connection.outbox.remove(0);
     server
         .message(json!({
             "id": read["id"],
@@ -389,9 +395,9 @@ fn allows_browser_login_after_an_initial_account_error_but_never_sends_a_turn() 
     ));
     let temp = tempfile::tempdir().unwrap();
     send(&mut server, &Workspace::open(temp.path()).unwrap(), 1, None);
-    assert!(server.outbox.is_empty());
+    assert!(server.connection.outbox.is_empty());
     server.action(Action::SignIn);
-    assert_eq!(server.outbox[0]["method"], "account/login/start");
+    assert_eq!(server.connection.outbox[0]["method"], "account/login/start");
 }
 
 #[test]
@@ -508,7 +514,7 @@ fn stop_failure_keeps_both_turns_connected_and_steering_uses_the_active_id() {
         reply(&mut server, "turn/start", json!({"turn":{"id":"live"}}));
     }
     server.action(Action::Stop(1));
-    let rpc = server.outbox.remove(0);
+    let rpc = server.connection.outbox.remove(0);
     server
         .message(json!({"id":rpc["id"],"error":{"message":"Stop failed"}}))
         .unwrap();
@@ -530,10 +536,9 @@ fn stop_failure_keeps_both_turns_connected_and_steering_uses_the_active_id() {
         Some(Event::Thread(2, Update::Steered(_)))
     ));
     server.action(Action::Models);
-    for (at, _) in server.pending.values_mut() {
-        *at -= Duration::from_secs(65);
-    }
-    server.check_timeout().unwrap();
+    server
+        .check_timeout(Instant::now() + Duration::from_secs(65))
+        .unwrap();
     assert_eq!(server.runs.len(), 2);
 }
 
@@ -544,7 +549,7 @@ fn refreshes_visible_models_and_reports_model_failures_separately_from_usage() {
     let mut server = connected(&emit, json!({"type": "chatgpt"}));
     server.action(Action::Models);
     reply(&mut server, "config/read", json!({"config":{}}));
-    let request = server.outbox.remove(1);
+    let request = server.connection.outbox.remove(1);
     assert_eq!(request["method"], "model/list");
     server
         .message(json!({"id":request["id"], "error":{"message":"Offline"}}))
@@ -567,7 +572,7 @@ fn refreshes_visible_models_and_reports_model_failures_separately_from_usage() {
     assert_eq!(primary.remaining_percent, 83);
     server.action(Action::Models);
     reply(&mut server, "config/read", json!({"config":{}}));
-    server.outbox.remove(0);
+    server.connection.outbox.remove(0);
     reply(
         &mut server,
         "model/list",
@@ -598,10 +603,10 @@ fn marks_the_model_set_in_codex_config_as_the_default() {
     let mut server = connected(&emit, json!({"type": "chatgpt"}));
     let mut default = |config: Value| {
         server.action(Action::Models);
-        let request = server.outbox.remove(0);
+        let request = server.connection.outbox.remove(0);
         assert_eq!(request["method"], "config/read");
         // Usage is asked for at the same time and doesn't matter here.
-        server.outbox.clear();
+        server.connection.outbox.clear();
         let mut answer = config;
         answer["id"] = request["id"].clone();
         server.message(answer).unwrap();
@@ -708,7 +713,7 @@ fn replaces_reset_details_on_full_reads_and_distinguishes_zero_from_unknown() {
             json!({"rateLimitResetCredits":summary}),
         );
         assert_ne!(params["excludeResetCreditDetails"], true);
-        server.outbox.clear();
+        server.connection.outbox.clear();
         let Some(Event::Limits(usage)) = events.borrow_mut().pop() else {
             panic!("expected account usage");
         };
@@ -723,7 +728,7 @@ fn hovering_reuses_recent_limits_and_a_failed_read_does_not_invent_a_balance() {
     let mut server = connected(&emit, json!({"type":"chatgpt"}));
     server.action(Action::Limits);
     server.action(Action::Limits);
-    let request = server.outbox.remove(0);
+    let request = server.connection.outbox.remove(0);
     assert_eq!(request["method"], "account/rateLimits/read");
     server
         .message(json!({"id":request["id"], "error":{"message":"Offline"}}))
@@ -732,9 +737,12 @@ fn hovering_reuses_recent_limits_and_a_failed_read_does_not_invent_a_balance() {
         matches!(events.borrow_mut().pop(), Some(Event::Limits(usage)) if usage.groups.is_empty() && usage.resets.is_none())
     );
     server.action(Action::Limits);
-    assert!(server.outbox.is_empty());
+    assert!(server.connection.outbox.is_empty());
     server.action(Action::Models);
-    assert_eq!(server.outbox[1]["method"], "account/rateLimits/read");
+    assert_eq!(
+        server.connection.outbox[1]["method"],
+        "account/rateLimits/read"
+    );
 }
 
 #[test]
@@ -767,14 +775,14 @@ fn streams_plan_and_routes_questions_only_to_their_original_turn() {
         });
     }
     assert_eq!(
-        server.outbox,
+        server.connection.outbox,
         vec![json!({"id":"req","result":{"answers":{"db":{"answers":["SQLite"]}}}})]
     );
-    server.outbox.clear();
+    server.connection.outbox.clear();
     let mut secret = question;
     secret["params"]["questions"][0]["isSecret"] = json!(true);
     server.message(secret).unwrap();
-    assert_eq!(server.outbox[0]["result"]["answers"], json!({}));
+    assert_eq!(server.connection.outbox[0]["result"]["answers"], json!({}));
 }
 
 #[test]
@@ -801,7 +809,7 @@ fn reconnect_reconciles_paginated_history_before_followup_and_restores_patches()
     assert_eq!(params["itemsView"], "full");
     let events = events.borrow();
     assert!(events.iter().any(|e|matches!(e,Event::Thread(1,Update::Restored(turns)) if turns[0].diff.contains("+added")&&turns[0].prompt=="Earlier")));
-    assert_eq!(server.outbox[0]["method"], "turn/start");
+    assert_eq!(server.connection.outbox[0]["method"], "turn/start");
 }
 
 #[test]
@@ -816,14 +824,14 @@ fn unarchiving_lists_the_folder_again_only_after_codex_confirms() {
         id: "one".into(),
     };
     server.action(restore());
-    let request = server.outbox.remove(0);
+    let request = server.connection.outbox.remove(0);
     assert_eq!(request["method"], "thread/unarchive");
     events.borrow_mut().clear();
     server
         .message(json!({"id":request["id"],"error":{"message":"No such thread"}}))
         .unwrap();
     assert!(matches!(&events.borrow()[..], [Event::Notice(_)]));
-    assert!(server.outbox.is_empty());
+    assert!(server.connection.outbox.is_empty());
 
     server.action(restore());
     let params = reply(&mut server, "thread/unarchive", json!({"thread":{}}));
