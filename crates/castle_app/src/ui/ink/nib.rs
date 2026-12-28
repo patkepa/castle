@@ -1,7 +1,7 @@
 //! A Pencil pen has a round pressure-sensitive tip. The highlighter has a
 //! chisel tip whose long axis follows the azimuth plus barrel roll.
-use super::Kind;
-use gpui::{FillOptions, FillRule, PathBuilder, PathStyle, Pixels, Point, point, px};
+use super::{Kind, mark::InkPath};
+use gpui::{Pixels, Point, point, px};
 use std::fmt::Write;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,10 +74,8 @@ pub(super) fn outline(
     kind: Kind,
     width: f32,
     samples: impl Iterator<Item = (Point<Pixels>, Nib)>,
-) -> PathBuilder {
-    let mut path = PathBuilder::default().with_style(PathStyle::Fill(FillOptions {
-        fill_rule: FillRule::NonZero,
-    }));
+) -> InkPath {
+    let mut path = lyon_path::Path::builder().with_svg();
     let mut previous: Option<(Point<Pixels>, Tip)> = None;
     for (center, nib) in samples {
         let radius = width * nib.scale() as f32 * 0.5;
@@ -91,7 +89,7 @@ pub(super) fn outline(
         let b = point(px(-minor * sin), px(minor * cos));
         let tip = Tip(a, b);
         // Four quarter ellipses.
-        path.move_to(center + a);
+        path.move_to((center + a).into());
         let (opposite_a, opposite_b) = (a * -1., b * -1.);
         for (u, v) in [
             (a, b),
@@ -100,9 +98,9 @@ pub(super) fn outline(
             (opposite_b, a),
         ] {
             path.cubic_bezier_to(
-                center + v,
-                center + u + v * 0.5522848,
-                center + v + u * 0.5522848,
+                (center + u + v * 0.5522848).into(),
+                (center + v + u * 0.5522848).into(),
+                (center + v).into(),
             );
         }
         path.close();
@@ -112,10 +110,10 @@ pub(super) fn outline(
                 let normal = point(-delta.y, delta.x);
                 let from = old.edge(normal);
                 let to = tip.edge(normal);
-                path.move_to(start - from);
-                path.line_to(center - to);
-                path.line_to(center + to);
-                path.line_to(start + from);
+                path.move_to((start - from).into());
+                path.line_to((center - to).into());
+                path.line_to((center + to).into());
+                path.line_to((start + from).into());
                 path.close();
             }
         }

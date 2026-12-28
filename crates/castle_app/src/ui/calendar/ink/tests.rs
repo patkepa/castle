@@ -278,6 +278,44 @@ fn phone_calendar_can_move_the_open_tools_above_the_tabs_from_more(cx: &mut Test
 }
 
 #[gpui::test]
+fn wheel_colors_can_be_saved_reused_after_reopening_and_removed(cx: &mut TestAppContext) {
+    let project = Project::new();
+    project.desktop(cx, 1240., |page| {
+        page.click("calendar-draw");
+        page.click("calendar-ink-ink");
+        page.click("ink-wheel");
+        let disk = page.cx.debug_bounds("ink-wheel-disk").unwrap();
+        let cyan = disk.center() - point(disk.size.width, px(0.));
+        page.drag(&[disk.center(), cyan]);
+        page.click("ink-brightness");
+        page.click("ink-save-color");
+        page.receive_preferences();
+        assert!(page.shows("ink-saved-008080"));
+        assert!(page.strokes().is_empty());
+    });
+    project.desktop(cx, 1240., |page| {
+        page.click("calendar-draw");
+        page.click("calendar-ink-highlighter");
+        page.click("calendar-ink-size");
+        page.click("Extra thick");
+        page.click("calendar-ink-ink");
+        page.click("ink-saved-008080");
+        page.click("ink-wheel");
+        page.click("ink-save-color");
+        page.receive_preferences();
+        assert!(!page.shows("ink-saved-008080"));
+        page.click("ink-swatches");
+        assert!(page.shows("Red"));
+        let line = [page.slot(23, 600, 0.3), page.slot(23, 600, 0.7)];
+        page.draw(&line);
+        let strokes = page.strokes();
+        assert_eq!(strokes.len(), 1);
+        assert_eq!(strokes[0]["color"], "#008080");
+        assert_eq!(strokes[0]["width"].as_f64(), Some(40.));
+    });
+}
+
+#[gpui::test]
 fn ink_returns_to_the_same_day_and_time_at_another_window_size(cx: &mut TestAppContext) {
     let project = Project::new();
     project.desktop(cx, 1240., |page| {
@@ -398,6 +436,37 @@ fn moving_or_deleting_an_event_leaves_ink_where_it_was(cx: &mut TestAppContext) 
         assert_eq!(page.strokes(), drawn);
         let there = page.slot(23, 615, 0.5);
         assert!(page.erases(there));
+    });
+}
+
+#[gpui::test]
+fn partial_erasure_survives_reopening_and_resizing_the_calendar(cx: &mut TestAppContext) {
+    let project = Project::new();
+    project.desktop(cx, 1240., |page| {
+        page.click("calendar-draw");
+        let line = [page.slot(22, 480, 0.1), page.slot(22, 480, 0.9)];
+        page.draw(&line);
+        let original = page.strokes();
+        page.click("calendar-ink-eraser");
+        page.click("calendar-ink-size");
+        page.click("Thick");
+        let center = page.slot(22, 480, 0.5);
+        page.draw(&[center]);
+        let cut = page.strokes();
+        assert_eq!(cut.len(), 1);
+        assert_eq!(cut[0]["pin"], original[0]["pin"]);
+        assert_eq!(cut[0]["contours"].as_array().unwrap().len(), 2);
+        page.cx.simulate_keystrokes("cmd-z");
+        assert_eq!(page.strokes(), original);
+        page.cx.simulate_keystrokes("shift-cmd-z");
+        assert_eq!(page.strokes(), cut);
+    });
+    project.desktop(cx, 1520., |page| {
+        page.click("calendar-draw");
+        let middle = page.slot(22, 480, 0.5);
+        assert!(!page.erases(middle));
+        let start = page.slot(22, 480, 0.15);
+        assert!(page.erases(start));
     });
 }
 

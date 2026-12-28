@@ -72,14 +72,14 @@ impl CastleApp {
         let horizontal = matches!(edge, Edge::Top | Edge::Bottom);
         let action = self.metrics().canvas_action;
         let size = action + px(8.);
-        // Wrap the four tools to leave room for the palette and close
+        // Wrap the four tools to leave room for color, size and the close
         // button. The margins, padding and dividers take another 50 px.
         let length = if horizontal {
             state.room.width
         } else {
             state.room.height
         };
-        let along_edge = if length == px(0.) || length >= size * 6. + px(50.) {
+        let along_edge = if length == px(0.) || length >= size * 7. + px(50.) {
             4
         } else if length >= size * 4. + px(50.) {
             2
@@ -100,8 +100,20 @@ impl CastleApp {
             ),
             move |window, cx| toggle(&(), window, cx),
         );
-        let (rail, palette) =
-            tools::panels(tools, name, action, columns, horizontal, Some(button), act);
+        let bar = tools::Toolbar::new(tools, name, action, act);
+        let rail = bar.rail(columns, horizontal, Some(button));
+        let mut room = state.room - gpui::size(px(28.), px(28.));
+        let inset = size * (4 / along_edge) as f32 + px(16.);
+        if horizontal {
+            room.height -= inset;
+        } else {
+            room.width -= inset;
+        }
+        let palette = bar.settings(
+            room,
+            &self.library_state.preferences().saved_drawing_colors,
+            cx,
+        );
         let rail = Dock::rail(
             &dock,
             rail.debug_selector(move || name.into()),

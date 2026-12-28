@@ -395,7 +395,7 @@ impl NoteEditor {
         cx: &mut Context<Self>,
     ) -> bool {
         if matches!(pointer, Pointer::Down(_)) {
-            self.ink.tools.styles_open = false;
+            self.ink.tools.dismiss_panel();
             self.ink.focus.focus(window, cx);
         } else if !self.ink.layer.is_drawing() {
             return false;

@@ -33,10 +33,9 @@ pub(in crate::ui) use ipad::overlay;
 #[cfg(target_os = "ios")]
 mod ipad {
     use super::*;
-    use crate::ui::ink::{ERASER_RADIUS, Nib, Tool, layer::SCREEN, tools};
+    use crate::ui::ink::{Nib, Tool, layer::SCREEN, tools};
     use gpui::{
-        BorderStyle, Bounds, Hitbox, HitboxBehavior, TouchPhase, anchored, canvas, deferred, div,
-        outline, point, prelude::*, px, rgb, size,
+        Hitbox, HitboxBehavior, TouchPhase, anchored, canvas, deferred, div, point, prelude::*, px,
     };
     use gpui_ios::ios::pencil::{self, Event, Sample};
     use objc2_ui_kit::UIPencilPreferredAction as Preferred;
@@ -119,9 +118,8 @@ mod ipad {
                             cx.notify();
                             return true;
                         }
-                        Preferred::ShowColorPalette | Preferred::ShowInkAttributes => {
-                            Action::Palette
-                        }
+                        Preferred::ShowColorPalette => Action::Palette,
+                        Preferred::ShowInkAttributes => Action::Size,
                         Preferred::SwitchEraser | Preferred::SwitchPrevious => {
                             let Some(next) = self.tools.switch(action == Preferred::SwitchEraser)
                             else {
@@ -148,14 +146,7 @@ mod ipad {
                     .tools
                     .mark(kind, 1., (0., 0.), tip(tool, sample))
                     .paint(SCREEN, at, window),
-                Tool::Erase => {
-                    let r = px(ERASER_RADIUS as f32);
-                    let bounds = Bounds::new(at - point(r, r), size(r * 2., r * 2.));
-                    window.paint_quad(
-                        outline(bounds, rgb(crate::theme::TEXT), BorderStyle::Solid)
-                            .corner_radii(r),
-                    );
-                }
+                Tool::Erase => self.tools.eraser(1.).preview(at, window),
             }
         }
     }
@@ -196,7 +187,7 @@ mod ipad {
         });
         state.read(cx).subscription.as_ref()?;
         let palette = state.update(cx, |state, _| {
-            if tools.tool != state.tools.tool || tools.styles_open != state.tools.styles_open {
+            if tools.tool != state.tools.tool || tools.panel != state.tools.panel {
                 state.palette = None;
             }
             state.tools = tools.clone();
@@ -218,24 +209,17 @@ mod ipad {
         let mut layer = div().absolute().inset_0().child(preview);
         if let Some(at) = palette {
             let current = tools.tool;
-            let (rail, _) = tools::panels(
-                tools,
-                "pencil",
-                px(36.),
-                4,
-                true,
-                None,
-                move |action, window, cx| {
-                    state.update(cx, |state, cx| {
-                        state.palette = None;
-                        cx.notify();
-                    });
-                    // The board toggles a selected tool off when tapped on the rail.
-                    if !matches!(action, Action::Tool(t) if Some(t) == current) {
-                        choose(action, window, cx);
-                    }
-                },
-            );
+            let rail = tools::Toolbar::new(tools, "pencil", px(36.), move |action, window, cx| {
+                state.update(cx, |state, cx| {
+                    state.palette = None;
+                    cx.notify();
+                });
+                // The board toggles a selected tool off when tapped on the rail.
+                if !matches!(action, Action::Tool(t) if Some(t) == current) {
+                    choose(action, window, cx);
+                }
+            })
+            .rail(4, true, None);
             layer = layer.child(deferred(
                 anchored()
                     .position(at + point(px(12.), px(12.)))

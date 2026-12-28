@@ -26,7 +26,6 @@ static CGPoint toward(CGPoint p, CGPoint q, CGFloat width) {
     CGContextSetLineJoin(ctx, kCGLineJoinRound);
     for (NSDictionary *stroke in self.strokes) {
         NSArray *points = stroke[@"points"];
-        if (points.count == 0) continue;
         NSUInteger color = [stroke[@"color"] unsignedIntegerValue];
         CGFloat width = [stroke[@"width"] doubleValue];
         NSColor *ink = [NSColor colorWithSRGBRed:((color >> 16) & 255) / 255.
@@ -34,6 +33,22 @@ static CGPoint toward(CGPoint p, CGPoint q, CGFloat width) {
                                             blue:(color & 255) / 255.
                                            alpha:[stroke[@"alpha"] doubleValue]];
         [ink set];
+        NSArray *contours = stroke[@"contours"];
+        if (contours.count) {
+            CGContextBeginPath(ctx);
+            for (NSArray *ring in contours) {
+                CGPoint first = inkPoint(ring.firstObject);
+                CGContextMoveToPoint(ctx, first.x, first.y);
+                for (NSUInteger i = 1; i < ring.count; ++i) {
+                    CGPoint p = inkPoint(ring[i]);
+                    CGContextAddLineToPoint(ctx, p.x, p.y);
+                }
+                CGContextClosePath(ctx);
+            }
+            CGContextEOFillPath(ctx);
+            continue;
+        }
+        if (points.count == 0) continue;
         CGPoint start = inkPoint(points.firstObject);
         if (points.count == 1) {
             CGContextFillEllipseInRect(ctx, CGRectMake(start.x - width / 2., start.y - width / 2., width, width));

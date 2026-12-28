@@ -30,6 +30,7 @@ show_calendar_drawing_tools = true
 note_drawing_edge = "right"
 calendar_drawing_edge = "right"
 canvas_tool_edges = ["bottom", "right"]
+saved_drawing_colors = []
 
 [task_groups]
 "#;
@@ -110,6 +111,9 @@ pub struct ViewPreferences {
     /// Placement and drawing tools, saved together so a swap is atomic.
     #[serde(default = "default_canvas_tool_edges")]
     pub canvas_tool_edges: [DrawingEdge; 2],
+    /// Custom RGB swatches shared by all drawing surfaces in this project.
+    #[serde(default)]
+    pub saved_drawing_colors: Vec<u32>,
 }
 
 fn enabled_by_default() -> bool {
@@ -137,6 +141,7 @@ impl Default for ViewPreferences {
             note_drawing_edge: DrawingEdge::default(),
             calendar_drawing_edge: DrawingEdge::default(),
             canvas_tool_edges: default_canvas_tool_edges(),
+            saved_drawing_colors: Vec::new(),
         }
     }
 }
@@ -154,6 +159,7 @@ pub enum UpdateViewPreference {
     NoteDrawingEdge(DrawingEdge),
     CalendarDrawingEdge(DrawingEdge),
     CanvasToolEdges([DrawingEdge; 2]),
+    DrawingColor { color: u32, saved: bool },
     LibraryMode(LibraryViewMode),
     TaskMode(TaskViewMode),
     ToggleEmptyTaskColumns,
@@ -247,6 +253,15 @@ fn top_level_update(
         UpdateViewPreference::CanvasToolEdges(edges) => {
             ensure!(edges[0] != edges[1], "Canvas toolbars need separate edges");
             ("canvas_tool_edges", serde_json::to_string(&edges)?)
+        }
+        UpdateViewPreference::DrawingColor { color, saved } => {
+            ensure!(color <= 0xffffff, "Invalid drawing color");
+            let mut colors = current.saved_drawing_colors;
+            colors.retain(|&entry| entry != color);
+            if saved {
+                colors.insert(0, color);
+            }
+            ("saved_drawing_colors", serde_json::to_string(&colors)?)
         }
         UpdateViewPreference::LibraryMode(mode) => {
             ("library_view_mode", serde_json::to_string(&mode)?)
@@ -438,6 +453,7 @@ fn parse(source: &str) -> Result<ViewPreferences> {
                 | "note_drawing_edge"
                 | "calendar_drawing_edge"
                 | "canvas_tool_edges"
+                | "saved_drawing_colors"
         ) {
             let value =
                 serde_json::from_str(value).with_context(|| format!("invalid {key} setting"))?;
@@ -466,6 +482,10 @@ fn parse(source: &str) -> Result<ViewPreferences> {
     if preferences.canvas_tool_edges[0] == preferences.canvas_tool_edges[1] {
         preferences.canvas_tool_edges = default_canvas_tool_edges();
     }
+    let mut colors = HashSet::new();
+    preferences
+        .saved_drawing_colors
+        .retain(|&color| color <= 0xffffff && colors.insert(color));
     for entries in [
         &mut preferences.sidebar_hidden_apps,
         &mut preferences.pinned_note_ids,
@@ -516,6 +536,29 @@ mod tests {
     }
 
     #[test]
+    fn saved_drawing_colors_survive_reopening_and_can_be_removed_individually() {
+        let project = tempfile::tempdir().unwrap();
+        let path = project.path();
+        let save = |color, saved| update(path, UpdateViewPreference::DrawingColor { color, saved });
+        for color in [0x00aa11, 0x2157bb, 0x2157bb] {
+            save(color, true).unwrap();
+        }
+        assert_eq!(
+            read(path).unwrap().saved_drawing_colors,
+            [0x2157bb, 0x00aa11]
+        );
+        save(0x2157bb, false).unwrap();
+        assert!(save(0x1000000, true).is_err());
+        assert_eq!(read(path).unwrap().saved_drawing_colors, [0x00aa11]);
+        assert!(
+            read(tempfile::tempdir().unwrap().path())
+                .unwrap()
+                .saved_drawing_colors
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn drawing_tools_default_to_the_right_and_remember_each_views_edge_while_hidden() {
         use DrawingEdge::*;
         use UpdateViewPreference::*;
@@ -531,6 +574,7 @@ mod tests {
         fs::write(&settings, older).unwrap();
         let prefs = read(path).unwrap();
         assert!(prefs.show_note_drawing_tools && prefs.show_calendar_drawing_tools);
+        assert!(prefs.saved_drawing_colors.is_empty());
         assert_eq!(
             (prefs.note_drawing_edge, prefs.calendar_drawing_edge),
             (Right, Right)

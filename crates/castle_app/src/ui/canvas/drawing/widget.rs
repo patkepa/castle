@@ -193,7 +193,7 @@ impl Page {
 pub(super) struct Projection {
     origin: Position,
     scale: Position,
-    clip: Clip,
+    pub(super) clip: Clip,
 }
 
 impl Projection {
@@ -206,7 +206,7 @@ impl Projection {
         })
     }
 
-    fn store(self, mark: &Mark) -> Mark {
+    pub(super) fn store(self, mark: &Mark) -> Mark {
         mark.mapped(|(x, y)| {
             (
                 ((x - self.origin.0) / self.scale.0 * 100.).round() / 100.,
@@ -339,7 +339,7 @@ impl Widget {
         (anchor, saved)
     }
 
-    pub(super) fn project(&self, stroke: &Stored) -> Option<(Clip, Rc<Mark>)> {
+    pub(super) fn project(&self, stroke: &Stored) -> Option<(Projection, Rc<Mark>)> {
         let frame = self.projection(&stroke.anchor, Some(stroke.mark.endpoints().0.0))?;
         // Skip distant map and page strokes before mapping their points.
         // Width and arrowheads stay in board units as the content scales.
@@ -359,11 +359,11 @@ impl Widget {
         if let Some((previous, mark)) = &*stroke.projected.borrow()
             && *previous == frame
         {
-            return Some((frame.clip, mark.clone()));
+            return Some((frame, mark.clone()));
         }
         let mark = Rc::new(frame.restore(&stroke.mark));
         stroke.projected.replace(Some((frame, mark.clone())));
-        Some((frame.clip, mark))
+        Some((frame, mark))
     }
 }
 
@@ -470,9 +470,9 @@ mod tests {
         assert!(!serde_json::to_string(&anchor).unwrap().contains("edition"));
         let stroke = Stored::new(0, local, anchor);
         card.page = Some(Page::new(&format!("{url}#reading"), (50., 800.), size));
-        let (clip, shown) = card.project(&stroke).unwrap();
+        let (frame, shown) = card.project(&stroke).unwrap();
         assert_eq!(shown.endpoints().0, (71., 179.));
-        assert!(!clip.contains((71., 130.)));
+        assert!(!frame.clip.contains((71., 130.)));
         card.page = Some(Page::new(url, (50., 800.), (200., 150.)));
         assert_eq!(card.project(&stroke).unwrap().1.endpoints().0, (111., 219.));
         card.page = Some(Page::new("https://example.test/other", (50., 800.), size));

@@ -5,7 +5,7 @@ use super::{
 use serde_json::Value;
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
     rc::Rc,
 };
 
@@ -73,35 +73,57 @@ impl Drawing {
     }
 }
 
-#[derive(Default)]
-pub(in crate::ui::canvas) struct Removed {
-    pub board: HashSet<usize>,
-    pub widgets: HashMap<String, HashSet<usize>>,
+/// Missing indices are untouched. A changed entry either supplies the
+/// remaining ink or removes the item from the original array.
+type Edits = HashMap<usize, Option<Rc<Stored>>>;
+
+impl Stored {
+    pub(super) fn current<'a>(
+        self: &'a Rc<Self>,
+        edits: Option<&'a Edits>,
+    ) -> Option<&'a Rc<Self>> {
+        edits
+            .and_then(|items| items.get(&self.index))
+            .map_or(Some(self), Option::as_ref)
+    }
 }
 
-impl Removed {
+#[derive(Default)]
+pub(in crate::ui::canvas) struct Erasures {
+    pub(super) board: Edits,
+    pub(super) widgets: HashMap<String, Edits>,
+}
+
+impl Erasures {
     fn apply(self, next: &mut JsonCanvas) {
-        fn remove(properties: &mut Properties, indices: &HashSet<usize>) {
-            if indices.is_empty() {
+        fn update(properties: &mut Properties, edits: &Edits) {
+            if edits.is_empty() {
                 return;
             }
             let Some(items) = properties.get_mut(KEY).and_then(Value::as_array_mut) else {
                 return;
             };
             let mut index = 0;
-            items.retain(|_| {
-                let keep = !indices.contains(&index);
+            items.retain_mut(|item| {
+                let edit = edits.get(&index);
                 index += 1;
-                keep
+                match edit {
+                    None => true,
+                    Some(None) => false,
+                    Some(Some(stroke)) => {
+                        stroke.mark.write_cut(item);
+                        true
+                    }
+                }
             });
             if items.is_empty() {
                 properties.remove(KEY);
             }
         }
-        remove(&mut next.extensions, &self.board);
+        update(&mut next.extensions, &self.board);
         for node in &mut next.nodes {
-            if let Some(indices) = self.widgets.get(&node.id) {
-                remove(&mut node.properties, indices);
+            if let Some(edits) = self.widgets.get(&node.id) {
+                update(&mut node.properties, edits);
             }
         }
     }
@@ -111,9 +133,7 @@ impl Draft {
     pub(super) fn commit(self, board: &mut OpenCanvas) -> anyhow::Result<bool> {
         match &self {
             Self::Draw { mark, .. } if !mark.complete() => return Ok(false),
-            Self::Erase { removed, .. }
-                if removed.board.is_empty() && removed.widgets.is_empty() =>
-            {
+            Self::Erase { edits, .. } if edits.board.is_empty() && edits.widgets.is_empty() => {
                 return Ok(false);
             }
             _ => {}
@@ -145,8 +165,8 @@ impl Draft {
                 items.push(item);
                 Some((id, owner, Stored::new(items.len() - 1, mark, anchor)))
             }
-            Self::Erase { removed, .. } => {
-                removed.apply(&mut next);
+            Self::Erase { edits, .. } => {
+                edits.apply(&mut next);
                 None
             }
         };

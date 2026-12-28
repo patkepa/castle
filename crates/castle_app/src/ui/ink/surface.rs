@@ -1,10 +1,10 @@
 //! Takes the pointer from a page while it is drawn on.
-use super::{Action, Nib, Tool, Tools, pencil};
+use super::{Action, Eraser, Nib, Tool, Tools, pencil};
 use crate::ui::text_input::{Redo, Undo};
 use gpui::{
-    App, CursorStyle, Div, FocusHandle, HitboxBehavior, InteractiveElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
-    Styled, TouchDragEvent, TouchPhase, Window, canvas, div,
+    App, BorderStyle, Bounds, CursorStyle, Div, FocusHandle, HitboxBehavior, InteractiveElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
+    Point, Styled, TouchDragEvent, TouchPhase, Window, canvas, div, outline, point, px, rgb, size,
 };
 use std::rc::Rc;
 
@@ -124,5 +124,50 @@ pub(in crate::ui) fn surface(
     .absolute()
     .inset_0()
     .size_full();
-    div().absolute().inset_0().child(input).children(pencil)
+    div()
+        .absolute()
+        .inset_0()
+        .child(input)
+        .children(pencil)
+        .children(tools.eraser_cursor())
+}
+
+impl Eraser {
+    pub(super) fn preview(self, at: Point<Pixels>, window: &mut Window) {
+        let radius = px(self.radius as f32);
+        for (r, color) in [
+            (radius + px(1.), crate::theme::CANVAS),
+            (radius, crate::theme::TEXT),
+        ] {
+            let bounds = Bounds::new(at - point(r, r), size(r * 2., r * 2.));
+            window.paint_quad(outline(bounds, rgb(color), BorderStyle::Solid).corner_radii(r));
+        }
+    }
+}
+
+impl Tools {
+    /// Show the actual footprint before a mouse press. Pencil supplies its
+    /// own hover location, independent of the last finger tap.
+    pub(in crate::ui) fn eraser_cursor(&self) -> Option<impl gpui::IntoElement + use<>> {
+        let tip = self.eraser(1.);
+        (self.tool == Some(Tool::Erase) && tip.partial).then(|| {
+            canvas(
+                |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+                move |bounds, hitbox, window, _| {
+                    let shown = !window.last_input_was_touch() && hitbox.is_hovered(window);
+                    if shown {
+                        tip.preview(window.mouse_position(), window);
+                    }
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
+                        if phase.capture() && (shown || bounds.contains(&event.position)) {
+                            window.refresh();
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .inset_0()
+            .size_full()
+        })
+    }
 }

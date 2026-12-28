@@ -1,5 +1,8 @@
 //! Stroke geometry in board or content coordinates. Paint and hit testing
 //! use the same projection back into board space.
+mod erase;
+pub(in crate::ui) use erase::Erasure;
+
 use super::{Nib, nib};
 use crate::ui::canvas::{
     geometry::{Rect, SAFE_INTEGER, display},
@@ -7,14 +10,15 @@ use crate::ui::canvas::{
 };
 use castle_runtime::LiveStroke;
 use gpui::{
-    Bounds, LineCap, LineJoin, PathBuilder, PathStyle, Pixels, Point, StrokeOptions, Window, fill,
-    point, px, rgba, size,
+    Bounds, FillOptions, FillRule, LineCap, LineJoin, PathBuilder, PathStyle, Pixels, Point,
+    StrokeOptions, Window, fill, point, px, rgba, size,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{cell::RefCell, fmt::Write, sync::Arc};
 
 pub(in crate::ui) type Position = (f64, f64);
+pub(super) type InkPath = lyon_path::builder::WithSvg<lyon_path::BuilderImpl>;
 
 fn sample((x, y): Position) -> Position {
     let limit = SAFE_INTEGER as f64;
@@ -31,6 +35,9 @@ pub(in crate::ui) struct Mark {
     color: u32,
     width: f64,
     points: Vec<Position>,
+    /// Empty for a centerline. After a partial erase, the points instead
+    /// describe closed contours, with an exclusive end index for each one.
+    contour_ends: Vec<usize>,
     /// Empty for ordinary fixed-width strokes, otherwise one per point.
     nibs: Vec<Nib>,
     // While the pen moves, already finished strokes keep their outlines.
@@ -44,6 +51,7 @@ impl Mark {
             color,
             width,
             points: vec![sample(start)],
+            contour_ends: Vec::new(),
             nibs: Vec::new(),
             outline: RefCell::default(),
         }
@@ -111,6 +119,7 @@ impl Mark {
     pub(in crate::ui) fn mapped(&self, transform: impl Fn(Position) -> Position) -> Self {
         Self {
             points: self.points.iter().copied().map(transform).collect(),
+            contour_ends: self.contour_ends.clone(),
             nibs: self.nibs.clone(),
             outline: RefCell::default(),
             kind: self.kind,
@@ -125,7 +134,9 @@ impl Mark {
     }
 
     pub(in crate::ui) fn complete(&self) -> bool {
-        self.kind != Kind::Arrow || (self.points.len() == 2 && self.points[0] != self.points[1])
+        self.is_cut()
+            || self.kind != Kind::Arrow
+            || (self.points.len() == 2 && self.points[0] != self.points[1])
     }
 
     /// Keep the sampled prefix stable as the stroke grows. Only a change
@@ -158,6 +169,7 @@ impl Mark {
             color: stroke.color,
             width: stroke.width,
             points: stroke.points.clone(),
+            contour_ends: Vec::new(),
             nibs: stroke
                 .nibs
                 .iter()
@@ -173,28 +185,59 @@ impl Mark {
 
     // SVG-style point pairs keep long strokes compact even in pretty-printed
     // JSON and avoid allocating two JSON values per sample in every undo step.
-    pub(in crate::ui) fn write(&self, id: &str) -> Value {
+    fn encode(samples: impl Iterator<Item = Position>) -> String {
         let mut points = String::new();
-        for &(x, y) in &self.points {
+        for (x, y) in samples {
             if !points.is_empty() {
                 points.push(' ');
             }
             write!(points, "{x},{y}").unwrap();
         }
+        points
+    }
+
+    fn encode_contour(ring: &[Position]) -> String {
+        // The clipped vertices come from floating-point intersections.
+        // Retain subpixel precision even in a pin's normalized coordinates.
+        let round = |v: f64| (v * 1_000_000.).round() / 1_000_000. + 0.;
+        Self::encode(ring.iter().map(|&(x, y)| (round(x), round(y))))
+    }
+
+    pub(in crate::ui) fn write(&self, id: &str) -> Value {
         let mut value = json!({
-            "id": id, "kind": self.kind, "version": 1,
-            "color": format!("#{:06x}", self.color), "width": self.width, "points": points
+            "id": id, "kind": self.kind,
+            "color": format!("#{:06x}", self.color), "width": self.width
         });
+        if self.is_cut() {
+            self.write_cut(&mut value);
+            return value;
+        }
+        value["version"] = json!(1);
+        value["points"] = Value::String(Self::encode(self.points.iter().copied()));
         if !self.nibs.is_empty() {
             value["nibs"] = Value::String(Nib::encode(&self.nibs));
         }
         value
     }
 
+    /// Retain the stroke ID, anchor and any metadata from other readers.
+    /// Older readers leave version two intact instead of filling the gap.
+    pub(in crate::ui) fn write_cut(&self, value: &mut Value) {
+        let fields = value.as_object_mut().unwrap();
+        fields.remove("points");
+        fields.remove("nibs");
+        fields.insert("version".into(), json!(2));
+        fields.insert(
+            "contours".into(),
+            Value::Array(
+                self.contours()
+                    .map(|ring| Value::String(Self::encode_contour(ring)))
+                    .collect(),
+            ),
+        );
+    }
+
     pub(in crate::ui) fn read(value: &Value) -> Option<Self> {
-        if value["version"] != 1 {
-            return None;
-        }
         let kind = Kind::deserialize(&value["kind"]).ok()?;
         let color = value["color"].as_str()?.strip_prefix('#')?;
         let width = value["width"].as_f64()?;
@@ -209,19 +252,36 @@ impl Mark {
                 .ok()
                 .filter(|v| v.abs() <= SAFE_INTEGER as f64)
         };
-        let points = value["points"]
-            .as_str()?
-            .split_ascii_whitespace()
-            .map(|pair| {
+        let mut points = Vec::new();
+        let mut contour_ends = Vec::new();
+        let mut append = |path: &Value| {
+            let start = points.len();
+            for pair in path.as_str()?.split_ascii_whitespace() {
                 let (x, y) = pair.split_once(',')?;
-                Some((coordinate(x)?, coordinate(y)?))
-            })
-            .collect::<Option<Vec<_>>>()?;
+                points.push((coordinate(x)?, coordinate(y)?));
+            }
+            Some((start, points.len()))
+        };
+        match value["version"].as_u64()? {
+            1 => {
+                append(&value["points"])?;
+            }
+            2 => {
+                for path in value["contours"].as_array()? {
+                    let (start, end) = append(path)?;
+                    if end - start < 3 {
+                        return None;
+                    }
+                    contour_ends.push(end);
+                }
+            }
+            _ => return None,
+        }
         // Version-one readers still have a complete centerline and width.
         // A bad optional profile should not make otherwise valid ink vanish.
         let nibs = value["nibs"]
             .as_str()
-            .filter(|_| kind != Kind::Arrow)
+            .filter(|_| kind != Kind::Arrow && contour_ends.is_empty())
             .and_then(|data| Nib::decode(data, points.len()))
             .unwrap_or_default();
         let mark = Self {
@@ -229,6 +289,7 @@ impl Mark {
             color: u32::from_str_radix(color, 16).ok()?,
             width,
             points,
+            contour_ends,
             nibs,
             outline: RefCell::default(),
         };
@@ -236,7 +297,7 @@ impl Mark {
     }
 
     fn arrowhead(&self) -> Option<[Position; 3]> {
-        if self.kind != Kind::Arrow || !self.complete() {
+        if self.is_cut() || self.kind != Kind::Arrow || !self.complete() {
             return None;
         }
         let (x, y) = self.points[1];
@@ -251,6 +312,10 @@ impl Mark {
         ])
     }
 
+    fn centerline(&self) -> impl Iterator<Item = Position> + '_ {
+        self.points.iter().copied()
+    }
+
     /// A diagram needs only the validated stroke, without edit metadata.
     pub(in crate::ui) fn write_svg(&self, out: &mut String) {
         let opacity = if self.kind == Kind::Highlighter {
@@ -259,6 +324,18 @@ impl Mark {
             1.
         };
         let color = self.color;
+        if self.is_cut() {
+            write!(
+                out,
+                r##"<path fill="#{color:06x}" fill-rule="evenodd" opacity="{opacity}" d=""##
+            )
+            .unwrap();
+            for ring in self.contours() {
+                write!(out, "M{}Z", Self::encode_contour(ring)).unwrap();
+            }
+            out.push_str("\"/>");
+            return;
+        }
         let width = self.width;
         let (x, y) = self.points[0];
         write!(out, r##"<path stroke="#{color:06x}" stroke-width="{width}" opacity="{opacity}" stroke-linecap="round" stroke-linejoin="round" fill="none" d="M{x},{y} L{x},{y}"##).unwrap();
@@ -273,8 +350,16 @@ impl Mark {
 
     #[cfg(target_os = "macos")]
     pub(in crate::ui) fn web_path(&self) -> Value {
+        let alpha = if self.kind == Kind::Highlighter {
+            0.4
+        } else {
+            1.
+        };
+        if self.is_cut() {
+            return json!({"color": self.color, "alpha": alpha, "contours": self.contours().collect::<Vec<_>>()});
+        }
         json!({
-            "color": self.color, "alpha": if self.kind==Kind::Highlighter {0.4} else {1.},
+            "color": self.color, "alpha": alpha,
             "width": self.width, "points": self.points, "head": self.arrowhead()
         })
     }
@@ -282,7 +367,9 @@ impl Mark {
     // Maximum distance from a sample to any part of the rendered stroke,
     // including the arrowhead and rounded cap.
     pub(in crate::ui) fn reach(&self) -> f64 {
-        if self.kind == Kind::Arrow {
+        if self.is_cut() {
+            0.
+        } else if self.kind == Kind::Arrow {
             self.width * 6.
         } else {
             self.width
@@ -301,6 +388,14 @@ impl Mark {
     }
 
     pub(in crate::ui) fn bounds(&self) -> Rect {
+        if self.is_cut() {
+            return self
+                .points
+                .iter()
+                .map(|&p| Rect::around(p, 0.))
+                .reduce(Rect::union)
+                .unwrap();
+        }
         self.points
             .iter()
             .copied()
@@ -312,6 +407,9 @@ impl Mark {
     }
 
     pub(in crate::ui) fn hit(&self, from: Position, to: Position, radius: f64) -> bool {
+        if self.is_cut() {
+            return self.hit_contours(from, to, radius);
+        }
         if self.points.len() == 1 {
             return distance_to(self.points[0], from, to) <= radius + self.radius(0);
         }
@@ -373,16 +471,32 @@ impl Mark {
             window.paint_path(path.clone(), ink);
             return;
         }
-        let path = if self.nibs.is_empty() {
-            self.uniform_path(width, screen)
+        let path = if self.is_cut() {
+            let mut path = PathBuilder::fill();
+            for ring in self.contours() {
+                path.move_to(screen(ring[0]));
+                for &p in &ring[1..] {
+                    path.line_to(screen(p));
+                }
+                path.close();
+            }
+            path
+        } else if self.nibs.is_empty() {
+            PathBuilder::from(self.uniform_path(width, screen)).with_style(PathStyle::Stroke(
+                StrokeOptions {
+                    line_width: width,
+                    line_cap: LineCap::Round,
+                    line_join: LineJoin::Round,
+                    ..Default::default()
+                },
+            ))
         } else {
-            let samples = self
-                .points
-                .iter()
-                .copied()
-                .map(screen)
-                .zip(self.nibs.iter().copied());
-            nib::outline(self.kind, width, samples)
+            let samples = self.centerline().map(screen).zip(self.nibs.iter().copied());
+            PathBuilder::from(nib::outline(self.kind, width, samples)).with_style(PathStyle::Fill(
+                FillOptions {
+                    fill_rule: FillRule::NonZero,
+                },
+            ))
         };
         if let Ok(path) = path.build() {
             self.outline.replace(Some((view, origin, path.clone())));
@@ -390,33 +504,40 @@ impl Mark {
         }
     }
 
-    fn uniform_path(&self, width: f32, screen: impl Fn(Position) -> Point<Pixels>) -> PathBuilder {
-        let mut path = PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
-            line_width: width,
-            line_cap: LineCap::Round,
-            line_join: LineJoin::Round,
-            ..Default::default()
-        }));
-        path.move_to(screen(self.points[0]));
-        // Round the joins between adjacent samples. Limit the rounding at
-        // sparse samples so a sharp corner stays under the pen and eraser.
-        for triple in self.points.windows(3) {
-            let center = screen(triple[1]);
-            let toward = |p| {
-                let delta = screen(p) - center;
-                center + delta * (width / delta.magnitude() as f32).min(0.5)
-            };
-            path.line_to(toward(triple[0]));
-            path.curve_to(toward(triple[2]), center);
-        }
-        path.line_to(screen(*self.points.last().unwrap()));
+    fn uniform_path(&self, width: f32, screen: impl Fn(Position) -> Point<Pixels>) -> InkPath {
+        let mut path = lyon_path::Path::builder().with_svg();
+        path.move_to(screen(self.points[0]).into());
+        rounded_line(&mut path, self.centerline().map(&screen), width);
         if let Some([left, tip, right]) = self.arrowhead() {
-            path.move_to(screen(left));
-            path.line_to(screen(tip));
-            path.line_to(screen(right));
+            path.move_to(screen(left).into());
+            path.line_to(screen(tip).into());
+            path.line_to(screen(right).into());
         }
         path
     }
+}
+
+/// Join samples with tangent-continuous quadratics. On sparse corners
+/// limit the rounding so the stroke stays under the pen and eraser.
+pub(super) fn rounded_line(
+    path: &mut InkPath,
+    mut points: impl Iterator<Item = Point<Pixels>>,
+    width: f32,
+) {
+    let (Some(mut previous), Some(mut center)) = (points.next(), points.next()) else {
+        return;
+    };
+    for next in points {
+        let toward = |p: Point<Pixels>| {
+            let delta = p - center;
+            center + delta * (width / delta.magnitude() as f32).min(0.5)
+        };
+        path.line_to(toward(previous).into());
+        path.quadratic_bezier_to(center.into(), toward(next).into());
+        previous = center;
+        center = next;
+    }
+    path.line_to(center.into());
 }
 
 fn distance_to(p: Position, a: Position, b: Position) -> f64 {

@@ -382,7 +382,7 @@ impl CastleApp {
         let frame_of = ink.frame_of();
         match pointer {
             Pointer::Down(nib) => {
-                ink.tools.styles_open = false;
+                ink.tools.dismiss_panel();
                 ink.focus.focus(window, cx);
                 if let Some(start) = ink.nearest(view, at) {
                     ink.layer.begin(&ink.tools, at, nib, start, frame_of);

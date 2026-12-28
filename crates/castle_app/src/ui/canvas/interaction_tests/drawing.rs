@@ -51,6 +51,8 @@ fn right_edge_tools_draw_over_cards_and_edges_and_save_in_board_coordinates(
     click(cx, "canvas-pen");
     click(cx, "canvas-ink");
     click(cx, "Blue");
+    click(cx, "canvas-size");
+    assert!(cx.debug_bounds("Blue").is_none());
     click(cx, "Thick");
     cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_move(
@@ -132,7 +134,7 @@ fn short_boards_keep_the_tools_and_palette_above_zoom_controls(cx: &mut TestAppC
     });
     click(cx, "canvas-ink");
     let board = cx.read(|cx| app.read(cx).canvas.active.as_ref().unwrap().scroll.bounds());
-    for id in ["canvas-pen", "canvas-eraser", "canvas-ink", "Red", "Thick"] {
+    let check = |cx: &mut VisualTestContext, id: &'static str| {
         let control = cx
             .debug_bounds(id)
             .unwrap_or_else(|| panic!("missing {id}"));
@@ -144,14 +146,99 @@ fn short_boards_keep_the_tools_and_palette_above_zoom_controls(cx: &mut TestAppC
             control.bottom() < board.bottom() - px(50.),
             "{id} {control:?} in {board:?}"
         );
+    };
+    for id in [
+        "canvas-pen",
+        "canvas-eraser",
+        "canvas-ink",
+        "canvas-size",
+        "Red",
+        "ink-wheel",
+    ] {
+        check(cx, id);
     }
     click(cx, "Red");
+    click(cx, "ink-wheel");
+    for id in ["ink-wheel-disk", "ink-brightness", "ink-save-color"] {
+        check(cx, id);
+    }
+    click(cx, "canvas-size");
+    for id in ["Extra thin", "Thin", "Medium", "Thick", "Extra thick"] {
+        check(cx, id);
+    }
     click(cx, "Thick");
     cx.simulate_click(board.center(), Modifiers::default());
     assert_eq!(
         data(&app, cx).extensions["castleDrawings"][0]["color"],
         "#ff746b"
     );
+}
+
+#[gpui::test]
+fn older_saved_swatches_remain_reachable_from_the_color_wheel(cx: &mut TestAppContext) {
+    let (app, cx, _project) = canvas_window(cx);
+    app.update(cx, |app, cx| {
+        let mut prefs = app.library_state.preferences().clone();
+        prefs.saved_drawing_colors = (0x123450..=0x123456).collect();
+        app.library_state
+            .apply(RuntimeEvent::ViewPreferencesChanged {
+                epoch: app.session.as_ref().unwrap().epoch(),
+                preferences: Ok(prefs),
+            });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click(cx, "canvas-ink");
+    click(cx, "ink-wheel");
+    assert!(cx.debug_bounds("ink-saved-123450").is_some());
+    click(cx, "ink-previous");
+    click(cx, "ink-saved-123456");
+    click(cx, "ink-next");
+    assert!(cx.debug_bounds("ink-saved-123450").is_some());
+    let blank = position(&app, cx, 240, 160);
+    cx.simulate_click(blank, Modifiers::default());
+    let drawn = data(&app, cx);
+    assert_eq!(drawn.extensions["castleDrawings"][0]["color"], "#123456");
+}
+
+#[gpui::test]
+fn touch_adjusts_the_wheel_and_size_without_drawing_on_the_board(cx: &mut TestAppContext) {
+    let (app, cx, _dir) = canvas_window(cx);
+    let before = data(&app, cx);
+    click(cx, "canvas-eraser");
+    click(cx, "canvas-pen");
+    click(cx, "canvas-size");
+    click(cx, "Extra thin");
+    click(cx, "canvas-ink");
+    click(cx, "ink-wheel");
+    let wheel = cx.debug_bounds("ink-wheel-disk").unwrap();
+    let start = wheel.center();
+    let end = start + point(wheel.size.width, px(0.));
+    for (phase, position) in [
+        (TouchPhase::Started, start),
+        (TouchPhase::Moved, end),
+        (TouchPhase::Ended, end),
+    ] {
+        cx.simulate_event(TouchEvent {
+            id: TouchId(1),
+            position,
+            phase,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+    assert_eq!(data(&app, cx), before);
+    let blank = position(&app, cx, 240, 160);
+    cx.simulate_click(blank, Modifiers::default());
+    assert!(cx.debug_bounds("ink-wheel-disk").is_none());
+    let drawn = data(&app, cx);
+    let mark = &drawn.extensions["castleDrawings"][0];
+    assert_eq!(mark["kind"], "pen");
+    assert_eq!(mark["color"], "#ff0000");
+    let zoom = app.read_with(cx, |app, _| {
+        app.canvas.active.as_ref().unwrap().viewport.zoom
+    });
+    assert!((mark["width"].as_f64().unwrap() * zoom - 1.).abs() < 0.01);
 }
 
 #[gpui::test]
@@ -186,6 +273,64 @@ fn an_oversized_stroke_leaves_the_board_and_history_intact(cx: &mut TestAppConte
         );
         assert!(!board.dirty(cx));
     });
+}
+
+#[gpui::test]
+fn partial_eraser_cuts_board_and_card_ink_in_one_undoable_swipe(cx: &mut TestAppContext) {
+    use crate::ui::ink::Mark;
+    let (app, cx, _dir) = canvas_window(cx);
+    click(cx, "canvas-pen");
+    drag(cx, position(&app, cx, 30, 60), position(&app, cx, 420, 60));
+    drag(cx, position(&app, cx, 30, 30), position(&app, cx, 180, 30));
+    let original = data(&app, cx);
+    click(cx, "canvas-eraser");
+    assert!(cx.debug_bounds("ink-erase-object").is_some());
+    click(cx, "ink-erase-partial");
+    click(cx, "Thick");
+    let a = position(&app, cx, 100, 5);
+    let b = position(&app, cx, 100, 95);
+    let touch = |phase, position, cx: &mut VisualTestContext| {
+        cx.simulate_event(TouchEvent {
+            id: TouchId(1),
+            position,
+            phase,
+            ..Default::default()
+        });
+    };
+    touch(TouchPhase::Started, a, cx);
+    touch(TouchPhase::Moved, b, cx);
+    touch(TouchPhase::Cancelled, b, cx);
+    assert_eq!(data(&app, cx), original);
+    drag(cx, a, b);
+    let cut = data(&app, cx);
+    assert!(cx.debug_bounds("ink-erase-partial").is_none());
+    let board = &cut.extensions["castleDrawings"][0];
+    let card = &cut.nodes[0].properties["castleDrawings"][0];
+    assert_eq!(board["id"], original.extensions["castleDrawings"][0]["id"]);
+    assert_eq!(
+        card["anchor"],
+        original.nodes[0].properties["castleDrawings"][0]["anchor"]
+    );
+    assert_eq!(card["contours"].as_array().unwrap().len(), 2);
+    let mark = Mark::read(board).unwrap();
+    let zoom = app.read_with(cx, |app, _| {
+        app.canvas.active.as_ref().unwrap().viewport.zoom
+    });
+    let hits = |offset: f64| {
+        let at = (100. + offset / zoom, 60.);
+        mark.hit(at, at, 0.)
+    };
+    assert!(!hits(0.) && !hits(14.) && hits(18.) && hits(-18.));
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(data(&app, cx), original);
+    cx.simulate_keystrokes("cmd-shift-z");
+    assert_eq!(data(&app, cx), cut);
+    assert_eq!(save_and_read_board(&app, cx).data, cut);
+    click(cx, "canvas-eraser");
+    click(cx, "ink-erase-object");
+    cx.simulate_click(position(&app, cx, 320, 60), Modifiers::default());
+    assert!(!data(&app, cx).extensions.contains_key("castleDrawings"));
+    assert_eq!(data(&app, cx).nodes, cut.nodes);
 }
 
 #[gpui::test]

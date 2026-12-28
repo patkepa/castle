@@ -254,9 +254,26 @@ other swaps their positions. Each project remembers both positions.
 To draw over the board, choose **Pen (P)**,
 **Highlighter (H)** or **Arrow**, then drag across empty space, cards or
 connections. While drawing, press **A** to switch to arrows.
-The color dot opens the ink and thickness controls. Use
-**Eraser (E)** to remove whole strokes. Each stroke or eraser swipe undoes
-in one step. Press **V** or **Esc** to return to selection.
+Press **V** or **Esc** to return to selection.
+
+Click **Eraser** to choose a mode. **Object** (the default) removes a whole
+stroke. **Partial** erases only the ink under the tip. Choose a diameter of
+4, 8, 16, 32 or 64 px in the eraser menu or with the size button. The eraser
+keeps its own size. Press **E** to return to the last eraser mode.
+
+Each stroke or eraser swipe undoes in one step. If you cut a stroke into
+pieces, **Object** still removes those pieces together. Older Castle versions
+preserve partially erased strokes in the project but cannot display them.
+
+The line beside the color dot shows the current stroke size. Click it to
+choose one of five widths. Pen and Arrow share their size and color.
+Highlighter has its own settings.
+
+Click the color dot to choose a swatch or open **Color wheel**. Drag around
+the wheel to change hue, toward the center to soften the color, and along
+the bar below to change brightness. **Save** adds the current color to the
+project's swatches on Canvas, in notes and on the calendar. To remove one,
+select it in the wheel and click **Remove**. Existing strokes keep their color.
 
 Start and finish a stroke on the same card to attach it. The drawing moves,
 copies and deletes with that card. Where cards overlap, the front card
@@ -399,13 +416,13 @@ Castle follows **Settings → Apple Pencil** while drawing.
   tip. Outside hover range, they open in the middle of the page. Squeeze
   again to dismiss them.
 - Set double-tap or squeeze to switch to the eraser and back, return to
-  the last tool, or show the color and thickness controls. Disabled gestures
+  the last tool, or open the color palette or stroke sizes. Disabled gestures
   and system shortcuts stay with iPadOS.
 - Turn on **Only Draw with Apple Pencil** to scroll a note or Calendar
   with one finger while drawing. You can still tap the toolbar with a finger.
 
-Undo removes a whole stroke. Reopening the project on another device keeps
-the stroke's shape. Older versions of Castle show it at a uniform width.
+Reopening the project on another device keeps the stroke's shape. Versions of
+Castle without pressure support show uncut Pencil strokes at a uniform width.
 
 ## Develop on macOS
 

@@ -84,9 +84,9 @@ impl Layout {
             };
             let space = (total - before - after).max(px(0.));
             let (side, columns, length, thickness) = if ink {
-                // Four tools, a divider, then the palette button.
+                // Four tools, a divider, then the color and size buttons.
                 let side = action + px(8.);
-                let lines = if total == px(0.) || space >= side * 5. + px(15.) {
+                let lines = if total == px(0.) || space >= side * 6. + px(15.) {
                     1
                 } else if space >= side * 3. + px(15.) {
                     2
@@ -94,7 +94,7 @@ impl Layout {
                     4
                 };
                 let columns = if across { 4 / lines } else { lines };
-                let length = side * (4 / lines + 1) as f32 + px(15.);
+                let length = side * (4 / lines + 2_usize.div_ceil(lines)) as f32 + px(15.);
                 (side, columns, length, side * lines as f32 + px(8.))
             } else {
                 let available = (space - px(2.)).max(px(0.));
@@ -191,6 +191,23 @@ impl Rail {
                 .flex_col_reverse(),
         }
     }
+
+    fn settings_room(&self, room: Size<Pixels>, insets: &Edges<Pixels>) -> Size<Pixels> {
+        if horizontal(self.edge) {
+            size(
+                room.width - px(28.),
+                room.height - insets.top - insets.bottom - px(12.),
+            )
+        } else {
+            let center = self.bounds.center().y;
+            let above = center - insets.top - px(6.);
+            let below = room.height - insets.bottom - center - px(4.);
+            size(
+                room.width - insets.left - insets.right - px(20.),
+                above.min(below) * 2.,
+            )
+        }
+    }
 }
 
 impl CastleApp {
@@ -220,19 +237,18 @@ impl CastleApp {
         ));
 
         let app = cx.weak_entity();
-        let drawing = &layout.drawing;
-        let (rail, palette) = ink::panels(
+        let ink = ink::Toolbar::new(
             &active.drawing,
             "canvas",
             self.metrics().canvas_action,
-            drawing.columns,
-            horizontal(drawing.edge),
-            None,
             move |action, window, cx| {
                 let _ = app.update(cx, |this, cx| this.use_drawing_tools(action, window, cx));
             },
         );
-        let rail = rail.debug_selector(|| "canvas-drawing-tools".into());
+        let drawing = &layout.drawing;
+        let rail = ink
+            .rail(drawing.columns, horizontal(drawing.edge), None)
+            .debug_selector(|| "canvas-drawing-tools".into());
         let drawing = drawing
             .container()
             .child(Dock::rail(
@@ -243,7 +259,11 @@ impl CastleApp {
                 self,
                 cx,
             ))
-            .children(palette);
+            .children(ink.settings(
+                drawing.settings_room(room, &layout.insets),
+                &self.library_state.preferences().saved_drawing_colors,
+                cx,
+            ));
         let layer = div()
             .absolute()
             .inset_0()
