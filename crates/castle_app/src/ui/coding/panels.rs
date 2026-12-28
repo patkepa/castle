@@ -82,13 +82,12 @@ impl CastleApp {
             ("Stop a turn", "⌘."),
             ("Attach files or Castle items", "@"),
             ("Agent skills", "$"),
-            (
-                "Review a branch or commit changes",
-                "/review   /commit   ·   Tab to complete",
-            ),
+            ("Complete a command or value", "Tab"),
+            ("Change thread settings", "/model   /effort   /permissions"),
+            ("Review a branch or commit changes", "/review   /commit"),
             (
                 "Changes, settings and compaction",
-                "/diff   /model   /compact",
+                "/diff   /settings   /compact",
             ),
         ] {
             keys = keys.child(

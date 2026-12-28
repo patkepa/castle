@@ -15,7 +15,6 @@ mod model;
 mod normalization;
 mod note_document;
 mod note_links;
-mod obsidian;
 mod properties;
 mod records;
 mod references;
@@ -27,6 +26,7 @@ mod snapshot;
 mod source_storage;
 mod structured_mutations;
 mod tasks;
+mod wiki_links;
 
 pub use calendar_mutations::{CalendarEventEdit, CalendarEventFields};
 pub use canvas::{
@@ -37,7 +37,7 @@ pub use canvas_media::{CanvasMediaKind, import_canvas_media, resolve_canvas_medi
 pub use castle_actions::{CastleCreation, CastleCreationResult};
 pub use compiler::{
     CompileOptions, NO_EXCERPT, TitleSource, compile_changed_sources, compile_library,
-    compile_source_overrides, is_custom_collection, is_library_section,
+    compile_source_overrides, import_project, is_custom_collection, is_library_section,
 };
 pub use configuration::{CastleConfiguration, load_castle_configuration};
 pub use drawings::{DrawingChange, DrawingFile, DrawingPage};

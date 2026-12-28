@@ -13,7 +13,7 @@ static FENCES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)```.*?```").u
 static INLINE_CODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"`([^`]+)`").unwrap());
 static MARKS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[#>*_|~\-]").unwrap());
 static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").unwrap());
-static OBSIDIAN_INLINE: LazyLock<Regex> =
+static WIKI_LINK_INLINE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\[\[([^\]|]+)(?:\|([^\]]+))?\]\]").unwrap());
 static WORD_SEPARATORS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[-_]+").unwrap());
 static COLLATOR: LazyLock<CollatorBorrowed<'static>> = LazyLock::new(|| {
@@ -53,7 +53,7 @@ pub(crate) fn normalize_list(value: Option<&Value>) -> Vec<String> {
 }
 
 pub(crate) fn clean_inline_markdown(value: &str) -> String {
-    let value = OBSIDIAN_INLINE.replace_all(value, |captures: &regex::Captures<'_>| {
+    let value = WIKI_LINK_INLINE.replace_all(value, |captures: &regex::Captures<'_>| {
         captures
             .get(2)
             .map(|value| value.as_str())

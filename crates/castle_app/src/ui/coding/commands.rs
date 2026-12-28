@@ -1,15 +1,41 @@
-//! Git commands in the Agents composer. The command keeps its checkout while
-//! the normal send path waits for Git status and the agent connection.
+//! Slash commands in the Agents composer. Only Git commands start a turn.
 use super::*;
 use castle_runtime::coding::{BranchReview, git};
+use settings::Setting;
 
 pub(super) const REVIEW: &str = "/review";
 pub(super) const COMMIT: &str = "/commit";
 
-pub(super) const COMMANDS: [(&str, &str); 2] = [
+pub(super) const COMMANDS: &[(&str, &str)] = &[
     (REVIEW, "Review changes against a branch"),
     (COMMIT, "Create a local commit with the agent"),
+    (Setting::Model.name(), "Change the model for this thread"),
+    (Setting::Effort.name(), "Change reasoning effort"),
+    (
+        Setting::Permissions.name(),
+        "Change permissions for this thread",
+    ),
+    ("/settings", "Open agent settings"),
+    ("/diff", "Show changes"),
+    ("/compact", "Compact this conversation"),
 ];
+
+pub(super) enum LocalCommand<'a> {
+    Setting(Setting, &'a str),
+    Panel(Panel),
+    Compact,
+}
+
+impl<'a> LocalCommand<'a> {
+    pub(super) fn parse(text: &'a str) -> Option<Self> {
+        match text {
+            "/settings" => Some(Self::Panel(Panel::Settings)),
+            "/diff" => Some(Self::Panel(Panel::Changes)),
+            "/compact" => Some(Self::Compact),
+            _ => Setting::parse(text).map(|(setting, query)| Self::Setting(setting, query)),
+        }
+    }
+}
 
 /// Only a single Git ref can follow /review. Leave prose and paths alone.
 pub(super) fn branch_query(text: &str) -> Option<&str> {

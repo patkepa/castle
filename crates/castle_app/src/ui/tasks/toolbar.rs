@@ -161,7 +161,7 @@ impl CastleApp {
     fn filter_tasks(&mut self, status: Option<TaskStatus>, cx: &mut Context<Self>) {
         self.tasks.completing.clear();
         self.tasks.filter = status;
-        self.tasks.list_scroll = gpui::ScrollHandle::new();
+        self.tasks.list_scroll = Default::default();
         self.reconcile_task_selection(cx);
         cx.notify();
     }

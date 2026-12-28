@@ -404,6 +404,7 @@ impl CastleApp {
                 self.check_open_note(cx);
                 self.select_created_folder(cx);
                 self.refresh_palette_search(cx);
+                self.refresh_phone_results(cx);
                 self.reconcile_task_selection(cx);
                 self.sync_canvas_task_relations(cx);
             }
@@ -426,7 +427,7 @@ impl CastleApp {
             .background_executor()
             .spawn(async move { client.prepare_search_index(&snapshot) });
         self.search_index_update = Some(cx.spawn(async move |this, cx| {
-            let _ = update.await;
+            let indexed = update.await.is_ok();
             let _ = this.update(cx, |this, cx| {
                 if this.library_state.active_epoch() != Some(epoch) {
                     return;
@@ -438,6 +439,9 @@ impl CastleApp {
                     .is_some_and(|snapshot| snapshot.sequence() != sequence)
                 {
                     this.update_search_index(cx);
+                } else if indexed {
+                    this.rank_palette_results(cx);
+                    this.refresh_phone_results(cx);
                 }
             });
         }));

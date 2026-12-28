@@ -66,8 +66,7 @@ pub use castle_core::{
     folder_label, is_custom_collection, is_library_section, locale_compare, normalize_search_text,
     read_person_fields,
 };
-use castle_index::KnowledgeIndex;
-pub use castle_index::{SearchRequest, SearchResponse};
+pub use castle_index::{MAXIMUM_SEARCH_RESULTS, SearchRequest, SearchResponse, SearchScope};
 pub use library_registry::{LibraryRegistry, RecentLibrary};
 pub use playlist_state::{PlaylistFolderState, PlaylistProgress, PlaylistState, PlaylistStore};
 pub use relationship_views::{
@@ -135,6 +134,7 @@ pub struct AppSnapshot {
     relationship_views: Arc<OnceLock<Option<RelationshipViews>>>,
     normalized_search_entries: OnceLock<Vec<String>>,
     recent_note_indexes: OnceLock<Vec<usize>>,
+    task_indexes_by_id: OnceLock<HashMap<String, usize>>,
     indexes: Arc<SnapshotIndexes>,
 }
 
@@ -291,6 +291,7 @@ impl AppSnapshot {
             relationship_views,
             normalized_search_entries: OnceLock::new(),
             recent_note_indexes: OnceLock::new(),
+            task_indexes_by_id: OnceLock::new(),
             indexes,
         }
     }
@@ -368,6 +369,21 @@ impl AppSnapshot {
             .note_indexes_by_source
             .get(source)
             .and_then(|index| self.notes.get(*index))
+    }
+
+    /// Task order can change independently of the catalog, so this lookup
+    /// belongs to the individual snapshot rather than the shared note indexes.
+    pub fn task_index_by_id(&self, id: &str) -> Option<usize> {
+        self.task_indexes_by_id
+            .get_or_init(|| {
+                self.tasks
+                    .iter()
+                    .enumerate()
+                    .map(|(index, task)| (task.id.clone(), index))
+                    .collect()
+            })
+            .get(id)
+            .copied()
     }
 
     pub fn task_source_revision(&self, note_id: &str) -> Option<&str> {
@@ -822,6 +838,7 @@ pub struct LibraryClient {
     commands: SyncSender<LibraryCommand>,
 }
 
+pub use castle_core::import_project;
 pub use castle_project::{
     CloudClient, CloudConflict, CloudContent, CloudDevice, CloudEntry, CloudHistory, CloudMember,
     CloudProjectInfo, CloudRequest, InkKind, LivePeer, LiveStroke, LiveView, NoteCaret,
@@ -829,9 +846,6 @@ pub use castle_project::{
     cloud_response_status, merge_canvas, merge_markdown,
 };
 pub use castle_project::{RecoverySummary, import_recovery, is_project};
-pub fn import_project(source: &Path, destination: &Path) -> Result<()> {
-    castle_project::Project::import(source, destination)
-}
 pub fn install_sample_project(source: &Path, destination: &Path) -> Result<()> {
     open_project_on_thread(|| castle_project::Project::install_sample(source, destination))
 }
@@ -977,8 +991,31 @@ impl LibraryClient {
     }
 
     pub fn search(&self, snapshot: &AppSnapshot, request: SearchRequest) -> Result<SearchResponse> {
+        self.search.with_index(snapshot, |index| {
+            index.search_in(request, SearchScope::AllNotes)
+        })
+    }
+
+    pub fn search_library_notes(
+        &self,
+        snapshot: &AppSnapshot,
+        request: SearchRequest,
+    ) -> Result<SearchResponse> {
+        self.search.with_index(snapshot, |index| {
+            index.search_in(request, SearchScope::LibraryNotes)
+        })
+    }
+
+    /// Returns None when the UI should search the snapshot directly while
+    /// the background publisher catches up. Never builds an index on demand.
+    pub fn search_if_ready(
+        &self,
+        snapshot: &AppSnapshot,
+        request: SearchRequest,
+        scope: SearchScope,
+    ) -> Result<Option<SearchResponse>> {
         self.search
-            .with_index(snapshot, |index| index.search(request))
+            .with_ready_index(snapshot, |index| index.search_in(request, scope))
     }
 
     pub fn prepare_search_index(&self, snapshot: &AppSnapshot) -> Result<()> {
@@ -2233,6 +2270,9 @@ mod tests {
             limit: Some(12),
             ..Default::default()
         };
+        let ready =
+            |snapshot| client.search_if_ready(snapshot, request.clone(), SearchScope::AllNotes);
+        assert!(ready(&initial).unwrap().is_none());
         let first = client.search(&initial, request.clone()).unwrap();
         assert!(first.results.is_empty());
         assert_eq!(
@@ -2245,7 +2285,14 @@ mod tests {
             .unwrap();
         let updated = receive_change(&session, &events);
         assert_eq!(updated.notes.len(), initial.notes.len() + 1);
-        let response = client.search(&updated, request.clone()).unwrap();
+        assert!(ready(&updated).unwrap().is_none());
+        assert_eq!(
+            ready(&initial).unwrap().unwrap().generation,
+            first.generation
+        );
+        client.prepare_search_index(&updated).unwrap();
+        let response = ready(&updated).unwrap().unwrap();
+        assert!(ready(&initial).is_err());
         assert_ne!(response.generation, first.generation);
         assert_eq!(response.results[0].note_id, created.note_id);
         assert_eq!(response.results[0].route, "/note/notes/cobalt_chevron");
@@ -2406,6 +2453,55 @@ mod tests {
                 .contains("Welcome to the Neighborhood Atlas")
         );
         session.shutdown();
+    }
+
+    #[test]
+    fn a_live_save_updates_recents_and_respects_explicit_dates() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let notes = root.join("source/notes");
+        fs::create_dir_all(&notes)?;
+        fs::write(notes.join("old.md"), "# Old\n\nOriginal.")?;
+        fs::File::open(notes.join("old.md"))?
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(946_684_800))?;
+        fs::write(
+            notes.join("new.md"),
+            "---\nupdated: '2001-01-01'\n---\n# New",
+        )?;
+        let project = import_fixture(&root.join("source"));
+        let start = || {
+            LibrarySession::spawn(LibrarySessionOptions::new(
+                &project,
+                root,
+                root.join("cache"),
+            ))
+        };
+        let (session, events) = start();
+        let initial = receive_ready(&events);
+        assert_eq!(initial.recent_notes(1)[0].id, "notes/new");
+        let client = session.client();
+        let edit = |id: &str| -> Result<_> {
+            let note = client.read_source(id)?;
+            client.save_source(SaveSourceInput {
+                note_id: note.note_id,
+                source_file: note.source_file,
+                expected_revision: note.revision,
+                markdown: format!("{}\n\nRevised.", note.markdown),
+            })
+        };
+        edit("notes/old")?;
+        let saved = receive_change(&session, &events);
+        assert_eq!(saved.recent_notes(1)[0].id, "notes/old");
+        edit("notes/new")?;
+        let dated = receive_change(&session, &events);
+        assert_eq!(dated.recent_notes(1)[0].id, "notes/old");
+        assert_eq!(initial.recent_notes(1)[0].id, "notes/new");
+        session.shutdown();
+        let (reopened, events) = start();
+        let fresh = receive_ready(&events);
+        assert_eq!(dated.notes, fresh.notes);
+        reopened.shutdown();
+        Ok(())
     }
 
     #[test]

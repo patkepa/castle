@@ -280,10 +280,19 @@ pub fn canvas_address(relative: &str) -> String {
 
 /// Points the links to `old` in `text` at `new`. Web addresses that end alike
 /// and longer filenames that start alike are left as they are.
-pub(crate) fn replace_canvas_address(text: &str, old: &str, new: &str) -> Option<String> {
+pub(crate) fn replace_canvas_address(
+    text: &str,
+    old: &str,
+    new: &str,
+    markdown: bool,
+) -> Option<String> {
+    let literals = std::cell::LazyCell::new(|| crate::markdown_math::literal_ranges(text, false));
     let mut changed = String::new();
     let mut copied = 0;
     for (at, _) in text.match_indices(old) {
+        if markdown && crate::markdown_math::contains_offset(&literals, at) {
+            continue;
+        }
         let end = at + old.len();
         let continues = |ch: char| ch.is_alphanumeric() || matches!(ch, '%' | '-' | '_');
         if text[..at].ends_with(continues)
@@ -552,15 +561,26 @@ mod tests {
     }
 
     #[test]
+    fn renaming_canvas_preserves_markdown_examples() {
+        let old = canvas_address("sample.canvas");
+        let examples = format!("`{old}`\n\n~~~md\n[demo]({old})\n~~~\n\n${old}$");
+        let text = format!("{examples}\n\n[plan]({old}) and {old}.");
+        assert_eq!(
+            replace_canvas_address(&text, &old, "/new", true).unwrap(),
+            format!("{examples}\n\n[plan](/new) and /new.")
+        );
+    }
+
+    #[test]
     fn only_links_to_the_renamed_canvas_change() {
         let old = canvas_address("plans/road map.canvas");
         assert_eq!(old, "/canvas?file=plans%2Froad%20map.canvas");
         let text = format!("[a]({old}), {old}. https://x.test{old} {old}.canvas {old}-2");
         assert_eq!(
-            replace_canvas_address(&text, &old, "/new").unwrap(),
+            replace_canvas_address(&text, &old, "/new", true).unwrap(),
             format!("[a](/new), /new. https://x.test{old} {old}.canvas {old}-2")
         );
-        assert!(replace_canvas_address("[a](/canvas?file=b.canvas)", &old, "/new").is_none());
+        assert!(replace_canvas_address("[a](/canvas?file=b.canvas)", &old, "/new", true).is_none());
     }
 
     #[cfg(unix)]

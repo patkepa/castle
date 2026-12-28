@@ -15,7 +15,7 @@ use crate::model::{
     CatalogNote, KnowledgeBase, NoteContent, NoteResource, SearchEntry, SearchIndex,
 };
 
-pub const INDEX_PROJECTION_SCHEMA_VERSION: u32 = 5;
+pub const INDEX_PROJECTION_SCHEMA_VERSION: u32 = 6;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -151,7 +151,8 @@ pub fn build_index_projection(compilation: &CastleCompilation) -> IndexProjectio
         .knowledge_base
         .notes
         .iter()
-        .filter_map(|catalog| {
+        .zip(&compilation.compiled_notes)
+        .filter_map(|(catalog, compiled)| {
             let content = resources.get(catalog.id.as_str())?;
             let source = sources.get(catalog.id.as_str())?;
             Some(IndexNote {
@@ -172,7 +173,7 @@ pub fn build_index_projection(compilation: &CastleCompilation) -> IndexProjectio
                     .unwrap_or_default()
                     .to_owned(),
                 source_revision: source_projection_revision(source),
-                source_line_offset: source.content_line_offset,
+                source_line_offset: compiled.content_line_offset,
                 modified_at: catalog.modified_at.clone(),
                 word_count: catalog.word_count,
                 reading_minutes: catalog.reading_minutes,
@@ -493,6 +494,9 @@ fn projection_fingerprint(notes: &[IndexNote], links: &[IndexLink]) -> String {
         digest.update(note.note_id.as_bytes());
         digest.update([0]);
         digest.update(note.source_revision.as_bytes());
+        digest.update([0]);
+        digest.update((note.source_line_offset as u64).to_le_bytes());
+        digest.update(note.modified_at.as_bytes());
         digest.update([0]);
     }
     for link in links {

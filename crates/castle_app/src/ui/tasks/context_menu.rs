@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
     route::Route,
-    ui::library_context::{castle_link, obsidian_link},
+    ui::library_context::{castle_link, wiki_link},
 };
 
 #[derive(Clone)]
@@ -26,7 +26,7 @@ enum TaskMenuAction {
     /// Opens the phone's task screen on its date.
     PickDate,
     CopyCastleLink,
-    CopyObsidianLink,
+    CopyWikiLink,
     CopyId,
     Edit,
     SetStatus(TaskStatus),
@@ -111,7 +111,7 @@ impl CastleApp {
                 .item(item("Open", TaskMenuAction::Open))
                 .separator()
                 .item(item("Copy Castle link", TaskMenuAction::CopyCastleLink))
-                .item(item("Copy Obsidian link", TaskMenuAction::CopyObsidianLink))
+                .item(item("Copy wiki link", TaskMenuAction::CopyWikiLink))
                 .item(item("Copy record ID", TaskMenuAction::CopyId));
             let code = |menu: PopupMenu| {
                 if castle_runtime::coding::SUPPORTED {
@@ -197,13 +197,13 @@ impl CastleApp {
                 return;
             }
             TaskMenuAction::CopyCastleLink => (castle_link(&task.route), "Castle link copied"),
-            TaskMenuAction::CopyObsidianLink => {
+            TaskMenuAction::CopyWikiLink => {
                 let Some(note) = library.note_by_id(&task.note_id) else {
                     return;
                 };
                 (
-                    obsidian_link(&note.source_file, &task.title),
-                    "Obsidian link copied",
+                    wiki_link(&note.source_file, &task.title),
+                    "Wiki link copied",
                 )
             }
             TaskMenuAction::CopyId => (id.to_owned(), "Task ID copied"),
@@ -232,7 +232,7 @@ fn phone_menu(
     let copy = item.clone();
     let copy_menu = move |menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
         menu.item(copy("Castle link", TaskMenuAction::CopyCastleLink))
-            .item(copy("Obsidian link", TaskMenuAction::CopyObsidianLink))
+            .item(copy("Wiki link", TaskMenuAction::CopyWikiLink))
             .item(copy("Record ID", TaskMenuAction::CopyId))
     };
     if !can_edit {

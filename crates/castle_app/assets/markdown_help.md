@@ -37,7 +37,7 @@ Standard Markdown links work for the web and for Castle routes.
 [A website](https://example.com)
 ```
 
-You can also use Obsidian links such as `[[wiki/my_note]]` in library files. Castle resolves them when it generates the catalog.
+You can also use wiki links such as `[[wiki/my_note]]` in library files. Castle resolves them when it generates the catalog.
 
 ## Checklists
 

@@ -185,22 +185,23 @@ pub(super) fn find(client: &LibraryClient, library: &AppSnapshot, query: &str) -
         };
     }
 
-    let backend = match client.search(
+    let backend = match client.search_if_ready(
         library,
         SearchRequest {
             query: query.to_owned(),
             limit: Some(remaining),
             ..Default::default()
         },
+        castle_runtime::SearchScope::AllNotes,
     ) {
-        Ok(response) => {
+        Ok(Some(response)) => {
             rows.extend(response.results.iter().filter_map(|result| {
                 let note = library.note_by_id(&result.note_id)?;
                 Some(ResultRow::note(library, note, &result.excerpt))
             }));
             None
         }
-        Err(_) => {
+        Ok(None) | Err(_) => {
             rows.extend(
                 library
                     .fallback_search(query, remaining)
@@ -430,6 +431,10 @@ mod tests {
                 .iter()
                 .all(|row| matches!(row.target, PaletteTarget::Route(Route::Library { .. })))
         );
+        let basic = find(&client, &snapshot, "cobalt");
+        assert!(basic.backend.is_some());
+        assert_eq!(basic.rows.len(), CONTENT_LIMIT);
+        client.prepare_search_index(&snapshot).unwrap();
         let indexed = find(&client, &snapshot, "cobalt");
         assert_eq!(indexed.rows.len(), CONTENT_LIMIT);
         assert!(indexed.backend.is_none());

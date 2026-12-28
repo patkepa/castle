@@ -11,7 +11,8 @@ pub use publisher::{
 };
 pub use queries::{
     CountBucket, EntityAnalytics, EntityKind, EntityQuery, KnowledgeIndex, KnowledgeOverview,
-    NoteAnalytics, NoteContext, NoteContextRequest, RelatedNotesRequest, SearchFilters,
-    SearchRequest, SearchResponse, SearchResult, StructuredQueryResponse, TursoKnowledgeIndex,
+    MAXIMUM_SEARCH_RESULTS, NoteAnalytics, NoteContext, NoteContextRequest, RelatedNotesRequest,
+    SearchFilters, SearchRequest, SearchResponse, SearchResult, SearchScope,
+    StructuredQueryResponse, TursoKnowledgeIndex,
 };
 pub use tools::{CastleToolService, ToolServerMetadata};

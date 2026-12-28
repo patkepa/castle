@@ -129,7 +129,9 @@ fn crossing_columns_with_native_fonts_keeps_the_card_size_and_path(cx: &mut gpui
     exercise_with_events(&mut native, |app, cx, session, events| {
         show_board(&app, cx, session);
         let source = cx.debug_bounds(CARD).unwrap();
-        let column = app.read_with(cx, |app, _| app.tasks.board_scroll[1].bounds());
+        let column = app.read_with(cx, |app, _| {
+            app.tasks.board_scroll[1].state.viewport_bounds()
+        });
         let end = column.center() + point(px(44.), px(0.));
         let preview = drag(cx, source, end);
         let slot = cx.debug_bounds(SLOT).unwrap();
@@ -198,7 +200,9 @@ fn a_card_dropped_into_cancelled_is_filterable_and_stays_cancelled_on_reopen(
             .iter()
             .position(|status| *status == TaskStatus::Cancelled)
             .unwrap();
-        let target = app.read_with(cx, |app, _| app.tasks.board_scroll[column].bounds());
+        let target = app.read_with(cx, |app, _| {
+            app.tasks.board_scroll[column].state.viewport_bounds()
+        });
         let source = cx.debug_bounds(CARD).unwrap();
         drag(cx, source, target.center());
         release(cx, target.center());
@@ -259,7 +263,9 @@ fn empty_column_previews_the_first_slot_even_with_reduced_motion(cx: &mut gpui::
         show_board(&app, cx, session);
         cx.update(|_, cx| cx.set_reduce_motion(true));
         let source = cx.debug_bounds(CARD).unwrap();
-        let column = app.read_with(cx, |app, _| app.tasks.board_scroll[1].bounds());
+        let column = app.read_with(cx, |app, _| {
+            app.tasks.board_scroll[1].state.viewport_bounds()
+        });
         let end = column.center();
         drag(cx, source, end);
         let slot = cx.debug_bounds(SLOT).unwrap();

@@ -110,22 +110,55 @@ impl CastleApp {
             if !beside || !has_aside {
                 return editor;
             }
+            let count = outline_rows(content, outline);
+            let state = window.use_keyed_state(
+                SharedString::from(format!("editor-outline-{note_id}")),
+                cx,
+                |_, _| {
+                    gpui::ListState::new(count, gpui::ListAlignment::Top, px(120.))
+                        .with_uniform_item_height(px(30.))
+                },
+            );
+            let state = state.read(cx).clone();
+            if state.item_count() != count {
+                let top = state.logical_scroll_top();
+                state.reset_with_uniform_height(count, px(30.));
+                state.scroll_to(top);
+            }
+            let library = self
+                .library_state
+                .snapshot()
+                .expect("open note has a library")
+                .clone();
+            let id = note_id.to_owned();
+            let items = gpui::list(
+                state,
+                cx.processor(move |this, index: usize, _, cx| {
+                    let Some(content) = library.note_content(&id) else {
+                        return div().into_any_element();
+                    };
+                    let row = this.outline_row(&library, content, outline, index, cx);
+                    let row = div()
+                        .border_l_1()
+                        .border_color(rgb(LINE))
+                        .px_5()
+                        .when(index == 0, |row| row.pt_5())
+                        .when(index + 1 == count, |row| row.pb_5())
+                        .child(row);
+                    div()
+                        .when(index == 0, |row| row.pt_12())
+                        .child(row)
+                        .into_any_element()
+                }),
+            )
+            .size_full();
             let aside = div()
                 .id("editor-outline")
                 .debug_selector(|| "note-outline".into())
                 .h_full()
-                .overflow_y_scroll()
                 .flex_none()
                 .w(px(280.))
                 .mr_8();
-            let items = self.outline_items(
-                div().mt_12().p_5().border_l_1().border_color(rgb(LINE)),
-                library,
-                note_id,
-                content,
-                outline,
-                cx,
-            );
             return div()
                 .w_full()
                 .h_full()
@@ -275,13 +308,7 @@ impl CastleApp {
                     })
                     .child(article)
                     .when(outline_beside || outline_below, |layout| {
-                        layout.child(self.note_outline(
-                            library,
-                            note_id,
-                            content,
-                            outline_beside,
-                            cx,
-                        ))
+                        layout.child(self.note_outline(library, content, outline_beside, cx))
                     }),
             );
         div()
@@ -1061,7 +1088,6 @@ impl CastleApp {
     fn note_outline(
         &self,
         library: &AppSnapshot,
-        note_id: &str,
         content: &NoteContent,
         beside: bool,
         cx: &mut Context<Self>,
@@ -1083,145 +1109,149 @@ impl CastleApp {
             });
 
         let show_outline = beside && !content.headings.is_empty();
-        self.outline_items(aside, library, note_id, content, show_outline, cx)
+        aside.children(
+            (0..outline_rows(content, show_outline))
+                .map(|index| self.outline_row(library, content, show_outline, index, cx)),
+        )
     }
 
-    pub(super) fn outline_items(
+    fn outline_row(
         &self,
-        mut aside: Div,
         library: &AppSnapshot,
-        note_id: &str,
         content: &NoteContent,
         show_outline: bool,
+        index: usize,
         cx: &mut Context<Self>,
-    ) -> Div {
-        aside = aside.when(show_outline, |aside| {
-            aside.child(self.outline_label("On this page"))
-        });
-        for heading in content.headings.iter().filter(|_| show_outline) {
+    ) -> AnyElement {
+        if show_outline && index == 0 {
+            return self.outline_label("On this page").into_any_element();
+        }
+        if show_outline && let Some(heading) = content.headings.get(index - 1) {
             let heading_id = heading.id.clone();
-            let route = Route::Note(note_id.to_owned());
-            aside = aside.child(
-                div()
-                    .id(SharedString::from(format!("outline-{}", heading.id)))
-                    .tab_index(0)
-                    .mt_2()
-                    .ml(px((heading.depth.saturating_sub(1) * 10) as f32))
-                    .truncate()
-                    .text_xs()
-                    .text_color(rgb(TEXT_SECONDARY))
-                    .cursor_pointer()
-                    .hover(|style| style.text_color(rgb(TEXT)))
-                    .focus(|style| style.text_color(rgb(TEXT)))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.follow_reader_route(
-                            route.clone(),
-                            Some(heading_id.clone()),
-                            window,
-                            cx,
-                        );
-                    }))
-                    .child(heading.label.clone()),
-            );
+            let route = Route::Note(content.id.clone());
+            return div()
+                .id(SharedString::from(format!("outline-{}", heading.id)))
+                .tab_index(0)
+                .mt_2()
+                .ml(px((heading.depth.saturating_sub(1) * 10) as f32))
+                .truncate()
+                .text_xs()
+                .text_color(rgb(TEXT_SECONDARY))
+                .cursor_pointer()
+                .hover(|style| style.text_color(rgb(TEXT)))
+                .focus(|style| style.text_color(rgb(TEXT)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.follow_reader_route(route.clone(), Some(heading_id.clone()), window, cx);
+                }))
+                .child(heading.label.clone())
+                .into_any_element();
         }
 
-        if content.backlinks.is_empty() {
-            return aside;
+        let headings = if show_outline {
+            content.headings.len() + 1
+        } else {
+            0
+        };
+        self.connection_row(library, content, index - headings, cx)
+    }
+
+    pub(super) fn connection_row(
+        &self,
+        library: &AppSnapshot,
+        content: &NoteContent,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if index == 0 {
+            return div()
+                .pt_6()
+                .pb_1()
+                .child(self.outline_label(format!("Connections ({})", content.backlinks.len())))
+                .into_any_element();
         }
-        aside = aside.child(
-            div()
-                .mt_6()
-                .mb_1()
-                .child(self.outline_label(format!("Connections ({})", content.backlinks.len()))),
-        );
-        for backlink in &content.backlinks {
-            let Some(note) = library.note_by_id(&backlink.source_note_id) else {
-                continue;
-            };
-            let route = Route::Note(note.id.clone());
-            let id = note.id.clone();
-            let expanded = self.expanded_backlink.as_ref() == Some(&id);
-            let count = backlink.occurrences.len();
-            let title = markdown_link("source-note".into(), false)
-                .min_w_0()
-                .flex_1()
-                .truncate()
-                .text_size(px(13.))
-                .font_weight(FontWeight::MEDIUM)
-                .on_click(cx.listener({
-                    let route = route.clone();
-                    move |this, _, window, cx| {
-                        this.follow_reader_route(route.clone(), None, window, cx)
-                    }
-                }))
-                .child(note.title.clone());
-            let toggle =
-                super::controls::toolbar_button(SharedString::from(format!("mentions-{id}")))
-                    .size(px(26.))
-                    .p_0()
-                    .accessibility_label(format!(
-                        "{} mentions in {}",
-                        if expanded { "Hide" } else { "Show" },
-                        note.title
-                    ))
-                    .aria_expanded(expanded)
-                    .child(super::icons::motion::disclosure(expanded, 14, MUTED))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.expanded_backlink = (!expanded).then(|| id.clone());
-                        if let Some(open) = &this.open_note {
-                            open.refresh_connections(cx);
-                        }
-                        cx.notify();
-                    }));
-            let mut group = div()
-                .id(SharedString::from(format!("backlink-{}", note.id)))
-                .child(
-                    div()
-                        .flex()
-                        .gap_1()
-                        .items_center()
-                        .min_h(px(30.))
-                        .child(title)
-                        .when(count > 1, |row| {
-                            row.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(MUTED))
-                                    .child(count.to_string()),
-                            )
-                        })
-                        .when(count > 0, |row| row.child(toggle)),
-                );
-            if expanded {
-                for (index, occurrence) in backlink.occurrences.iter().enumerate() {
-                    let anchor = occurrence.anchor_id.clone();
-                    let route = route.clone();
-                    let excerpt = super::preview::plain_preview(&occurrence.context);
-                    group = group.child(
-                        markdown_link(anchor.clone(), false)
-                            .mb_2()
-                            .text_xs()
-                            .text_color(rgb(TEXT_SECONDARY))
-                            .line_clamp(4)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.follow_reader_route(
-                                    route.clone(),
-                                    Some(anchor.clone()),
-                                    window,
-                                    cx,
-                                );
-                            }))
-                            .child(if excerpt.is_empty() {
-                                format!("Mention {}", index + 1)
-                            } else {
-                                excerpt
-                            }),
-                    );
+        let backlink = &content.backlinks[index - 1];
+        let Some(note) = library.note_by_id(&backlink.source_note_id) else {
+            return div().into_any_element();
+        };
+        let route = Route::Note(note.id.clone());
+        let id = note.id.clone();
+        let expanded = self.expanded_backlink.as_ref() == Some(&id);
+        let count = backlink.occurrences.len();
+        let title = markdown_link("source-note".into(), false)
+            .min_w_0()
+            .flex_1()
+            .truncate()
+            .text_size(px(13.))
+            .font_weight(FontWeight::MEDIUM)
+            .on_click(cx.listener({
+                let route = route.clone();
+                move |this, _, window, cx| this.follow_reader_route(route.clone(), None, window, cx)
+            }))
+            .child(note.title.clone());
+        let toggle = super::controls::toolbar_button(SharedString::from(format!("mentions-{id}")))
+            .size(px(26.))
+            .p_0()
+            .accessibility_label(format!(
+                "{} mentions in {}",
+                if expanded { "Hide" } else { "Show" },
+                note.title
+            ))
+            .aria_expanded(expanded)
+            .child(super::icons::motion::disclosure(expanded, 14, MUTED))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.expanded_backlink = (!expanded).then(|| id.clone());
+                if let Some(open) = &this.open_note {
+                    open.refresh_connections(cx);
                 }
+                cx.notify();
+            }));
+        let mut group = div()
+            .id(SharedString::from(format!("backlink-{}", note.id)))
+            .child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .items_center()
+                    .min_h(px(30.))
+                    .child(title)
+                    .when(count > 1, |row| {
+                        row.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(MUTED))
+                                .child(count.to_string()),
+                        )
+                    })
+                    .when(count > 0, |row| row.child(toggle)),
+            );
+        if expanded {
+            for (index, occurrence) in backlink.occurrences.iter().enumerate() {
+                let anchor = occurrence.anchor_id.clone();
+                let route = route.clone();
+                let excerpt = super::preview::plain_preview(&occurrence.context);
+                group = group.child(
+                    markdown_link(anchor.clone(), false)
+                        .mb_2()
+                        .text_xs()
+                        .text_color(rgb(TEXT_SECONDARY))
+                        .line_clamp(4)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.follow_reader_route(
+                                route.clone(),
+                                Some(anchor.clone()),
+                                window,
+                                cx,
+                            );
+                        }))
+                        .child(if excerpt.is_empty() {
+                            format!("Mention {}", index + 1)
+                        } else {
+                            excerpt
+                        }),
+                );
             }
-            aside = aside.child(group);
         }
-        aside
+        group.into_any_element()
     }
 
     fn outline_label(&self, label: impl Into<SharedString>) -> impl IntoElement {
@@ -1231,6 +1261,15 @@ impl CastleApp {
             .text_color(rgb(MUTED))
             .child(label.into())
     }
+}
+
+fn outline_rows(content: &NoteContent, show_outline: bool) -> usize {
+    let headings = if show_outline {
+        content.headings.len() + 1
+    } else {
+        0
+    };
+    headings + content.backlinks.len() + usize::from(!content.backlinks.is_empty())
 }
 
 pub(super) fn reader_note<'a>(library: &'a AppSnapshot, note_id: &str) -> Option<&'a CatalogNote> {

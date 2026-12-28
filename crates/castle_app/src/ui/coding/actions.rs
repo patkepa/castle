@@ -1,6 +1,7 @@
 use super::*;
 use crate::ui::media::clipboard;
 use castle_runtime::coding::git;
+use commands::LocalCommand;
 use gpui::{ExternalPaths, KeyDownEvent};
 
 impl Thread {
@@ -165,30 +166,20 @@ impl CastleApp {
             return;
         }
         let draft = thread.draft.read(cx).value();
-        match draft.trim() {
-            // The panels need the account.
-            "/diff" | "/compact" | "/model" if !self.coding.ready() => return,
-            "/diff" | "/compact" | "/model" => {
-                let command = draft.trim().to_owned();
-                self.coding
-                    .current_mut()
-                    .set_draft(String::new(), window, cx);
-                if command == "/compact" {
-                    self.compact_code(cx);
-                } else {
-                    self.set_code_panel(
-                        if command == "/diff" {
-                            Panel::Changes
-                        } else {
-                            Panel::Settings
-                        },
-                        window,
-                        cx,
-                    );
+        if let Some(command) = LocalCommand::parse(draft.trim()) {
+            match command {
+                LocalCommand::Setting(setting, query) => {
+                    return self.submit_setting(setting, query, window, cx);
                 }
-                return;
+                _ if !self.coding.ready() => return,
+                LocalCommand::Panel(panel) => self.set_code_panel(panel, window, cx),
+                LocalCommand::Compact => self.compact_code(cx),
             }
-            _ => {}
+            self.coding
+                .current_mut()
+                .set_draft(String::new(), window, cx);
+            self.coding.dirty = true;
+            return;
         }
         let t = self.coding.current_mut();
         let message = if t.git_command(draft.trim()) {
@@ -223,7 +214,7 @@ impl CastleApp {
         }
         let key = t.key();
         let text = t.draft.read(cx).value();
-        if t.git_command(text.trim()) || matches!(text.trim(), "/compact" | "/diff" | "/model") {
+        if t.git_command(text.trim()) || LocalCommand::parse(text.trim()).is_some() {
             t.notice = Some("Wait for this turn to finish before running a slash command.".into());
             cx.notify();
             return;

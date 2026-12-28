@@ -138,6 +138,16 @@ impl CastleApp {
         self.refresh_phone_search(true, cx);
     }
 
+    pub(in crate::ui) fn refresh_phone_results(&mut self, cx: &mut Context<Self>) {
+        if self
+            .phone_search
+            .as_ref()
+            .is_some_and(|search| !search.query.is_empty())
+        {
+            self.refresh_phone_search(true, cx);
+        }
+    }
+
     /// Searches again for the field's text: at once when `force` is set, as
     /// when the library may have changed, or else only once it differs.
     pub(super) fn refresh_phone_search(&mut self, force: bool, cx: &mut Context<Self>) {

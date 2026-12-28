@@ -16,7 +16,7 @@ use crate::{
 };
 
 const MAXIMUM_QUERY_CHARACTERS: usize = 512;
-const MAXIMUM_SEARCH_RESULTS: usize = 50;
+pub const MAXIMUM_SEARCH_RESULTS: usize = 50;
 const DEFAULT_SEARCH_RESULTS: usize = 12;
 const MAXIMUM_CONTEXT_BYTES: usize = 64 * 1024;
 const DEFAULT_CONTEXT_BYTES: usize = 16 * 1024;
@@ -31,6 +31,15 @@ struct QueryDatabase {
 }
 
 type SharedQueryDatabase = Arc<Mutex<QueryDatabase>>;
+
+/// Navigation uses one preview per document. Knowledge tools can return
+/// multiple matching passages from the same document.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SearchScope {
+    Passages,
+    AllNotes,
+    LibraryNotes,
+}
 
 static QUERY_DATABASE_CACHE: OnceLock<Mutex<VecDeque<(PathBuf, SharedQueryDatabase)>>> =
     OnceLock::new();
@@ -217,6 +226,12 @@ pub struct TursoKnowledgeIndex {
 }
 
 impl TursoKnowledgeIndex {
+    pub fn search_in(&self, request: SearchRequest, scope: SearchScope) -> Result<SearchResponse> {
+        validate_search_request(&request)?;
+        let manifest = self.resolved.manifest.clone();
+        self.run(async move |connection| search_async(connection, &manifest, request, scope).await)
+    }
+
     pub fn open(publisher: &IndexPublisher) -> Result<Self> {
         let resolved = publisher.resolve_current()?;
         let query_database = open_query_database(&resolved.database_path)?;
@@ -317,9 +332,7 @@ impl KnowledgeIndex for TursoKnowledgeIndex {
     }
 
     fn search(&self, request: SearchRequest) -> Result<SearchResponse> {
-        validate_search_request(&request)?;
-        let manifest = self.resolved.manifest.clone();
-        self.run(async move |connection| search_async(connection, &manifest, request).await)
+        self.search_in(request, SearchScope::Passages)
     }
 
     fn read_note(&self, request: NoteContextRequest) -> Result<NoteContext> {
@@ -433,6 +446,7 @@ async fn search_async(
     connection: &Connection,
     manifest: &CurrentIndexManifest,
     request: SearchRequest,
+    scope: SearchScope,
 ) -> Result<SearchResponse> {
     let normalized_query = normalize_search_text(&request.query);
     let tokens = normalized_query.split_whitespace().collect::<Vec<_>>();
@@ -444,15 +458,16 @@ async fn search_async(
     let reference_filters = load_reference_filters(connection, &request.filters).await?;
     let graph_neighbors = load_graph_neighbors(connection, &request).await?;
     let token_predicates = (1..=tokens.len())
-        .map(|index| {
-            format!(
+        .map(|index| match scope {
+            SearchScope::Passages => format!(
                 "(instr(c.search_text, ?{index}) > 0 OR instr(s.normalized_text, ?{index}) > 0)"
-            )
+            ),
+            _ => format!("instr(s.normalized_text, ?{index}) > 0"),
         })
         .collect::<Vec<_>>()
         .join(" AND ");
     let token_filter = if token_predicates.is_empty() {
-        String::new()
+        " WHERE 0".to_owned()
     } else {
         format!(" WHERE {token_predicates}")
     };
@@ -481,8 +496,8 @@ async fn search_async(
         .iter()
         .map(String::as_str)
         .collect::<std::collections::HashSet<_>>();
-    let mut results = Vec::<(f64, String, SearchResult)>::new();
-    let mut per_note = HashMap::<String, usize>::new();
+    let mut results = Vec::new();
+    let mut previews = HashMap::<String, (String, SearchResult)>::new();
     while let Some(row) = rows.next().await? {
         let candidate = Candidate {
             chunk_key: row.get(0)?,
@@ -505,7 +520,10 @@ async fn search_async(
             plain_text: row.get(17)?,
             search_text: row.get(18)?,
         };
-        if !passes_filters(&candidate, &request.filters, &reference_filters) {
+        if (scope == SearchScope::LibraryNotes
+            && !castle_core::is_library_section(&candidate.section))
+            || !passes_filters(&candidate, &request.filters, &reference_filters)
+        {
             continue;
         }
         let title = normalize_search_text(&candidate.title);
@@ -516,9 +534,13 @@ async fn search_async(
             "{title} {aliases} {tags} {heading} {}",
             candidate.search_text
         );
-        if !tokens.iter().all(|token| searchable.contains(token)) {
-            continue;
-        }
+        // The SQL predicate already matched every word in the document.
+        // A filename or words in different sections may match no single chunk.
+        let matched = tokens
+            .iter()
+            .filter(|&&token| searchable.contains(token))
+            .count();
+        let whole_passage = matched == tokens.len();
 
         let mut lexical_score = tokens.len() as f64 * 25.0;
         let mut structured_score = 0.0;
@@ -547,9 +569,12 @@ async fn search_async(
         } else if tokens.iter().all(|token| tags.contains(token)) {
             lexical_score += 350.0;
             explanations.push("tag_match".to_owned());
-        } else {
+        } else if whole_passage {
             lexical_score += 100.0;
             explanations.push("content_match".to_owned());
+        } else {
+            lexical_score += 50.0 * matched as f64 / tokens.len() as f64;
+            explanations.push("document_match".to_owned());
         }
         if request.current_note_id.as_deref() == Some(candidate.note_id.as_str()) {
             structured_score += 80.0;
@@ -568,8 +593,17 @@ async fn search_async(
             explanations.push("pinned".to_owned());
         }
         let final_score = lexical_score + structured_score;
-        results.push((
-            final_score,
+        // Keep only the best preview while scanning a document. On a
+        // filename or title match, prefer its opening over an arbitrary chunk.
+        let preview = scope != SearchScope::Passages || !whole_passage;
+        if preview
+            && let Some((_, best)) = previews.get(&candidate.note_id)
+            && (best.final_score > final_score
+                || (best.final_score == final_score && best.start_line <= candidate.start_line))
+        {
+            continue;
+        }
+        let ranked = (
             format!("{}:{}", candidate.modified_at, candidate.chunk_key),
             SearchResult {
                 note_id: candidate.note_id,
@@ -580,7 +614,7 @@ async fn search_async(
                 heading_path: candidate.heading_path,
                 start_line: candidate.start_line,
                 end_line: candidate.end_line,
-                excerpt: plain_excerpt(&candidate.plain_text, 360),
+                excerpt: candidate.plain_text,
                 lexical_score,
                 structured_score,
                 final_score,
@@ -588,21 +622,41 @@ async fn search_async(
                 source_revision: candidate.source_revision,
                 index_generation: manifest.generation.clone(),
             },
-        ));
+        );
+        if preview {
+            previews.insert(ranked.1.note_id.clone(), ranked);
+        } else {
+            results.push(ranked);
+        }
     }
-    results.sort_by(|left, right| {
+    // Knowledge tools only need a document preview if no single passage matched.
+    for (_, passage) in &results {
+        previews.remove(&passage.note_id);
+    }
+    results.extend(previews.into_values());
+    let rank = |left: &(String, SearchResult), right: &(String, SearchResult)| {
         right
-            .0
-            .total_cmp(&left.0)
-            .then_with(|| right.1.cmp(&left.1))
-    });
+            .1
+            .final_score
+            .total_cmp(&left.1.final_score)
+            .then_with(|| right.0.cmp(&left.0))
+    };
+    // Navigation has one candidate per note. Passage search still needs
+    // the full ordering to apply its two-results-per-note rule.
+    if scope != SearchScope::Passages && results.len() > limit {
+        results.select_nth_unstable_by(limit, rank);
+        results.truncate(limit);
+    }
+    results.sort_by(rank);
+    let mut per_note = HashMap::<String, usize>::new();
     let mut deduplicated = Vec::new();
-    for (_, _, result) in results {
+    for (_, mut result) in results {
         let count = per_note.entry(result.note_id.clone()).or_default();
         if *count >= 2 {
             continue;
         }
         *count += 1;
+        result.excerpt = plain_excerpt(&result.excerpt, 360);
         deduplicated.push(result);
         if deduplicated.len() == limit {
             break;
@@ -1158,6 +1212,59 @@ mod tests {
             .unwrap()
             .join()
             .unwrap();
+    }
+
+    #[test]
+    fn document_matches_choose_one_passage_and_preserve_original_source_lines() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let library = root.path().join("library");
+        fs::create_dir_all(library.join("notes"))?;
+        let source = "---\ntags: [places, travel]\n---\n# Itinerary\n\n## Spring\n\nCobalt river.\n\n## Winter\n\nSilver key.\n";
+        fs::write(
+            library.join("notes/northern_route.md"),
+            source.replace('\n', "\r\n"),
+        )?;
+        let options = CompileOptions::new(&library, root.path());
+        let projection = build_index_projection(&compile_library(&options)?);
+        let publisher = IndexPublisher::new(IndexPublisherOptions {
+            indexes_root: root.path().join("indexes"),
+            library_key: create_library_key(&library)?,
+        })?;
+        publisher.publish(&projection)?;
+        let index = TursoKnowledgeIndex::open(&publisher)?;
+        let request = |text: &str| SearchRequest {
+            query: text.into(),
+            ..Default::default()
+        };
+        for word in ["northern_route", "cobalt silver", "itinerary"] {
+            let hits = index
+                .search_in(request(word), SearchScope::AllNotes)?
+                .results;
+            assert_eq!(hits.len(), 1, "{word}");
+            assert_eq!(hits[0].note_id, "notes/northern_route");
+            assert_eq!(hits[0].start_line, 8);
+        }
+        assert_eq!(index.search(request("itinerary"))?.results.len(), 2);
+        assert_eq!(index.search(request("cobalt silver"))?.results.len(), 1);
+        assert!(
+            index
+                .search_in(request("missing"), SearchScope::AllNotes)?
+                .results
+                .is_empty()
+        );
+        for (word, line) in [("cobalt", 8), ("silver", 12)] {
+            let hits = index.search(request(word))?.results;
+            assert_eq!(hits.len(), 1);
+            assert_eq!((hits[0].start_line, hits[0].end_line), (line, line));
+            let context = index.read_note(NoteContextRequest {
+                note_id: hits[0].note_id.clone(),
+                start_line: Some(line),
+                end_line: Some(line),
+                max_bytes: None,
+            })?;
+            assert_eq!(context.markdown, source.lines().nth(line - 1).unwrap());
+        }
+        Ok(())
     }
 
     #[test]
