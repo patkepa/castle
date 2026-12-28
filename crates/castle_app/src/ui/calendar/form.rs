@@ -174,6 +174,7 @@ impl CastleApp {
             return;
         }
         self.calendar_ink.stop();
+        self.calendar.clear_selection();
         self.calendar.selected_event = None;
         self.calendar.popover = EventAnchor::new(selection.pointer_day());
         // A trailing or leading day belongs to the grid already on screen.
@@ -195,6 +196,7 @@ impl CastleApp {
             return;
         }
         self.calendar_ink.stop();
+        self.calendar.clear_selection();
         let Some(client) = self.client.clone() else {
             return;
         };

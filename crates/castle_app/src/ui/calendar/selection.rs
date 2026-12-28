@@ -150,7 +150,13 @@ impl CastleApp {
         area.cursor_pointer()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
+                cx.listener(move |this, _, window, cx| {
+                    if this.calendar.touch_event.take().is_some() && window.last_input_was_touch() {
+                        // A tap dismisses the handles. A recognized hold on an
+                        // empty spot can still start a new event immediately.
+                        cx.notify();
+                        return;
+                    }
                     if !this.calendar.busy() && this.can_leave_calendar_form(cx) {
                         this.calendar.selection = Some(Selection::at(spot));
                         cx.notify();
@@ -181,7 +187,10 @@ impl CastleApp {
         } else {
             area
         };
-        area.on_mouse_up(
+        area.when(self.policy().hold_to_move_events, |area| {
+            area.child(self.event_touch_continuation(cx))
+        })
+        .on_mouse_up(
             MouseButton::Left,
             cx.listener(|this, _, window, cx| {
                 if let Some(selection) = this.calendar.selection.take() {
@@ -205,9 +214,11 @@ impl CastleApp {
         if self.calendar.saving {
             return false;
         }
-        let cancelled =
-            self.calendar.selection.take().is_some() || self.calendar.event_drag.take().is_some();
+        let cancelled = self.calendar.selection.is_some()
+            || self.calendar.event_drag.is_some()
+            || self.calendar.touch_event.is_some();
         if cancelled {
+            self.calendar.clear_selection();
             cx.notify();
         }
         cancelled

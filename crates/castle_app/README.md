@@ -378,6 +378,23 @@ The iOS app keeps opening web links externally.
 Castle saves changes automatically. When you switch boards, Castle remembers
 your position and zoom for the rest of the session.
 
+## Moving calendar events by touch
+
+On iPhone and iPad, tap an event to edit it or hold it until the blue handles
+appear. Drag the middle to move it. You can lift your finger and drag again
+while the event stays selected. Tap empty space to clear the selection.
+
+In [Day](../../docs/screenshots/calendar-phone.png) and
+[Week](../../docs/screenshots/calendar-tablet.png), drag the top handle to
+change the start or the bottom handle to change the end. You can also hold
+either edge and drag in one gesture. Times move in 15-minute steps. Pause
+near the top or bottom while dragging to scroll through more hours.
+
+On iPad, drag between Week columns to change days. In Month, drag between
+dates or use the left and right handles to adjust the start and end dates.
+Release inside the grid to save or outside it to cancel. Moving or resizing
+a repeating event changes the series.
+
 ## Drawing on the calendar and notes
 
 Click **Draw**, the pencil on the right edge of a note or the calendar's Day,

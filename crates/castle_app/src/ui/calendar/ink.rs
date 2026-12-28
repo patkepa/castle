@@ -99,6 +99,20 @@ impl CalendarInk {
         self.layer.any(|pin| *pin == place)
     }
 
+    /// The grid measures these regions even with drawing off. A drop must
+    /// land inside a visible column or cell, never on a heading or hour label.
+    pub(super) fn day_at(&self, view: View, at: Point<Pixels>) -> Option<NaiveDate> {
+        let strip = if view == View::Month {
+            Strip::Cell
+        } else {
+            Strip::Hours
+        };
+        self.regions.borrow().iter().find_map(|(pin, region)| {
+            (pin.view == view && pin.strip == strip && region.area.contains(&at))
+                .then_some(pin.date)
+        })
+    }
+
     fn frame_of(&self) -> impl Fn(&Pin) -> Option<Frame> + use<> {
         let regions = self.regions.clone();
         move |pin| regions.borrow().get(pin).map(|region| region.frame)
@@ -264,6 +278,7 @@ impl CastleApp {
                 return;
             }
             self.dismiss_calendar_details(window, cx);
+            self.calendar.clear_selection();
             self.calendar.hovered_slot = None;
             self.calendar.error = None;
             self.calendar_ink.tools.tool = Some(Tool::Draw(ink::Kind::Pen));

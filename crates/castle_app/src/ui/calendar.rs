@@ -112,6 +112,9 @@ pub(super) struct CalendarState {
     error: Option<String>,
     /// What a press or drag on the calendar covers until it is released.
     selection: Option<Selection>,
+    /// An event with touch handles on the grid. Unlike `selected_event`, this
+    /// doesn't open an inspector or push a screen on the phone.
+    touch_event: Option<String>,
     event_drag: Option<Box<resize::EventDrag>>,
     hovered_slot: Option<Spot>,
     browsed: Option<sidebar::BrowsedMonth>,
@@ -160,6 +163,7 @@ impl CalendarState {
     }
 
     fn browse(&mut self, anchor: NaiveDate, view: View) {
+        self.clear_selection();
         if self.period() != (CalendarPeriod { anchor, view }) {
             self.tab_return = None;
         }
@@ -197,6 +201,7 @@ impl CalendarState {
             saving: false,
             error: None,
             selection: None,
+            touch_event: None,
             event_drag: None,
             hovered_slot: None,
             browsed: None,
@@ -242,8 +247,7 @@ impl CalendarState {
     /// transient event sheet. Direct links still choose their own date.
     pub(super) fn resume(&mut self, cx: &mut Context<CastleApp>) {
         self.form = None;
-        self.selection = None;
-        self.event_drag = None;
+        self.clear_selection();
         self.hovered_slot = None;
         self.open_linked_event = false;
         self.selected_event = None;
@@ -252,7 +256,16 @@ impl CalendarState {
     }
 
     pub(super) fn stop_clock(&mut self) {
+        self.clear_selection();
         self.clock = None;
+    }
+
+    fn clear_selection(&mut self) {
+        self.selection = None;
+        self.touch_event = None;
+        if !self.saving {
+            self.event_drag = None;
+        }
     }
 }
 
@@ -864,12 +877,17 @@ impl CastleApp {
                             });
                         self.selects_spot(slot, spot, cx)
                     }));
-                for placed in place(
+                let mut placements = place(
                     day.items
                         .into_iter()
                         .filter(|item| !item.all_day())
                         .collect(),
-                ) {
+                );
+                // Draw the handles above adjacent entries without changing lanes.
+                if self.calendar.touch_event.is_some() {
+                    placements.sort_by_key(|placed| self.touch_selected(&placed.item));
+                }
+                for placed in placements {
                     let width = 1.0 / placed.lanes as f32;
                     let offset = placed.lane as f32 * width;
                     let height = (placed.item.end - placed.item.start) as f32 * HOUR_HEIGHT / 60.0;
@@ -937,6 +955,10 @@ impl CastleApp {
             && self.calendar.selected_event.as_deref() == Some(item.note_id)
     }
 
+    fn touch_selected(&self, item: &Item<'_>) -> bool {
+        item.kind == ItemKind::Event && self.calendar.touch_event.as_deref() == Some(item.note_id)
+    }
+
     /// Keeps presses on what lies over a day from starting an event beneath
     /// it. A drag already under way passes through.
     fn covers_spots<E: InteractiveElement>(&self, element: E) -> E {
@@ -987,8 +1009,11 @@ impl CastleApp {
             .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
             .tab_index(0)
             .cursor_pointer()
-            .hover(|style| style.bg(rgb(HOVER)))
-            .focus(|style| style.bg(rgb(HOVER)))
+            .when(!self.touch_selected(&item), |entry| {
+                entry
+                    .hover(|style| style.bg(rgb(HOVER)))
+                    .focus(|style| style.bg(rgb(HOVER)))
+            })
             .on_click(cx.listener(move |this, _, window, cx| {
                 if is_event {
                     if let Some(drag) = &this.calendar.event_drag {
@@ -1017,6 +1042,7 @@ impl CastleApp {
             .as_ref()
             .is_some_and(|drag| drag.original.note_id == item.note_id);
         let short = height.is_some_and(|height| height < px(38.));
+        let selected = self.touch_selected(&item);
         let entry = self
             .calendar_entry(item, day, cx)
             .when_some(height, |entry, height| entry.h(height.max(px(14.))))
@@ -1029,13 +1055,19 @@ impl CastleApp {
             } else {
                 ACTIVE
             }))
+            .when(selected && !short, |entry| entry.pt(px(4.)))
+            .when(selected && height.is_some_and(|h| h < px(24.)), |entry| {
+                entry.px(px(20.))
+            })
             .child(
                 div()
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .truncate()
                     .line_height(px(14.))
-                    .child(if short && (item.kind == ItemKind::Draft || dragging) {
+                    .child(if short && selected && self.calendar.view == View::Week {
+                        item.time()
+                    } else if short && (item.kind == ItemKind::Draft || dragging || selected) {
                         format!("{} · {}", item.time(), item.title)
                     } else if short {
                         format!("{} · {}", minutes_label(item.start), item.title)
@@ -1047,7 +1079,7 @@ impl CastleApp {
                 entry.child(
                     div()
                         .text_xs()
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(if selected { TEXT_SECONDARY } else { MUTED }))
                         .truncate()
                         .child(item.time()),
                 )
@@ -1059,22 +1091,28 @@ impl CastleApp {
         } else {
             entry
         };
-        self.calendar_entry_menu(entry, item, cx)
+        self.calendar_entry_menu(entry, item, day, cx)
     }
 
-    /// Adds an event's context menu. Tasks have none here.
+    /// Add the event menu and touch controls to both timed and Month entries.
     fn calendar_entry_menu(
         &self,
         entry: Stateful<Div>,
         item: Item<'_>,
+        day: NaiveDate,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if item.kind != ItemKind::Event {
             return entry.into_any_element();
         }
+        let entry = entry.when(self.touch_selected(&item), |entry| {
+            entry
+                .aria_selected(true)
+                .bg(rgb(ACTIVE).blend(rgb(ACCENT).opacity(0.28)))
+        });
         let note_id = item.note_id.to_owned();
         let app = cx.weak_entity();
-        entry
+        let entry = entry
             .key_context("CastleCalendarEntry")
             .context_menu(move |menu, _, cx| {
                 let Some(app) = app.upgrade() else {
@@ -1124,7 +1162,12 @@ impl CastleApp {
                     "Event ID copied",
                 ))
             })
-            .into_any_element()
+            .into_any_element();
+        if self.policy().hold_to_move_events && !self.calendar_ink.on() {
+            self.touch_calendar_entry(entry, item, day, cx)
+        } else {
+            entry
+        }
     }
 }
 
