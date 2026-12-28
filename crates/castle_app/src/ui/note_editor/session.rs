@@ -318,10 +318,8 @@ impl CastleApp {
             Some(State::Ready(ready)) => {
                 ready.editor.update(cx, |editor, cx| {
                     let below = !beside && !self.on_phone();
-                    let progress = self.library_state.preferences().reading_progress;
-                    if editor.connections_below != below || editor.reading_progress != progress {
+                    if editor.connections_below != below {
                         editor.connections_below = below;
-                        editor.reading_progress = progress;
                         let footer = editor.list.item_count() - 1;
                         editor.list.remeasure_items(footer..footer + 1);
                         cx.notify();

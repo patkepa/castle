@@ -75,6 +75,9 @@ fn default_canvas_tool_edges() -> [DrawingEdge; 2] {
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct ViewPreferences {
+    /// Optional display name. The file path and sync identity stay unchanged.
+    #[serde(default)]
+    pub project_name: String,
     /// The project's top bar icon. Older projects use the app's default mark.
     #[serde(default)]
     pub project_icon: String,
@@ -123,6 +126,7 @@ fn enabled_by_default() -> bool {
 impl Default for ViewPreferences {
     fn default() -> Self {
         Self {
+            project_name: String::new(),
             project_icon: String::new(),
             sidebar_hidden_apps: Vec::new(),
             auto_hide_sidebar: false,
@@ -148,6 +152,7 @@ impl Default for ViewPreferences {
 
 #[derive(Debug)]
 pub enum UpdateViewPreference {
+    ProjectName(String),
     ProjectIcon(String),
     LastOpenedCanvas(String),
     ToggleAppSidebar(String),
@@ -216,6 +221,9 @@ fn top_level_update(
     update: UpdateViewPreference,
 ) -> Result<(&'static str, String)> {
     let (key, value) = match update {
+        UpdateViewPreference::ProjectName(name) => {
+            ("project_name", serde_json::to_string(name.trim())?)
+        }
         UpdateViewPreference::ProjectIcon(icon) => ("project_icon", serde_json::to_string(&icon)?),
         UpdateViewPreference::LastOpenedCanvas(path) => {
             ("last_opened_canvas", serde_json::to_string(&path)?)
@@ -435,6 +443,7 @@ fn parse(source: &str) -> Result<ViewPreferences> {
         if matches!(
             key.as_ref(),
             "schema_version"
+                | "project_name"
                 | "project_icon"
                 | "sidebar_collapsed"
                 | "auto_hide_sidebar"
@@ -596,6 +605,19 @@ mod tests {
             (prefs.note_drawing_edge, prefs.calendar_drawing_edge),
             (Left, Bottom)
         );
+    }
+
+    #[test]
+    fn project_display_name_can_be_saved_and_reset() {
+        let project = tempfile::tempdir().unwrap();
+        for name in ["  Castle Notes  ", ""] {
+            update(
+                project.path(),
+                UpdateViewPreference::ProjectName(name.into()),
+            )
+            .unwrap();
+            assert_eq!(read(project.path()).unwrap().project_name, name.trim());
+        }
     }
 
     #[test]

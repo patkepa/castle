@@ -218,7 +218,7 @@ impl CastleApp {
             return;
         };
         let title = panel.project_title(project);
-        if !title.trim().is_empty() && self.project_name() != Some(&title) {
+        if !title.trim().is_empty() && self.default_project_name() != Some(&title) {
             self.project_cloud.replica_title = Some(title);
             self.remember_library(active.project_path.clone(), cx);
         }

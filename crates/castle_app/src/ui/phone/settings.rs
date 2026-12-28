@@ -4,12 +4,11 @@
 //! Each card is a [`Section`] of [`Row`]s. A new option is one more row in a
 //! section, or one more section in [`CastleApp::phone_settings_sections`].
 
-use castle_runtime::{AppSnapshot, UpdateViewPreference};
+use castle_runtime::AppSnapshot;
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, ElementId, FontWeight, Hsla, SharedString, Stateful,
-    Window, div, prelude::*, px, rgb, rgba,
+    AnyElement, ClickEvent, Context, Div, ElementId, FontWeight, SharedString, Stateful, Window,
+    div, prelude::*, px, rgb, rgba,
 };
-use gpui_kit::component::{Disableable, switch::Switch};
 
 use super::{TopBar, navigation::MoreMenu, tab_bar_clearance};
 use crate::{
@@ -62,7 +61,6 @@ struct Row {
     tint: u32,
     label: SharedString,
     value: Option<SharedString>,
-    trailing: Option<AnyElement>,
     on_click: Option<ClickHandler>,
 }
 
@@ -79,25 +77,17 @@ impl Row {
             tint,
             label: label.into(),
             value: None,
-            trailing: None,
             on_click: None,
         }
     }
 
-    /// Muted text before the trailing control, such as the current choice.
+    /// Muted text showing the current value.
     fn value(mut self, value: impl Into<SharedString>) -> Self {
         self.value = Some(value.into());
         self
     }
 
-    /// A control at the row's end, such as a switch, in place of a chevron.
-    fn trailing(mut self, trailing: impl IntoElement) -> Self {
-        self.trailing = Some(trailing.into_any_element());
-        self
-    }
-
-    /// Makes the row open something; it shows a chevron unless it trails a
-    /// control of its own.
+    /// Makes the row tappable and shows a chevron.
     fn on_click(
         mut self,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
@@ -110,8 +100,7 @@ impl Row {
 impl RenderOnce for Row {
     fn render(self, _: &mut Window, _: &mut gpui::App) -> impl IntoElement {
         let tappable = self.on_click.is_some();
-        let chevron =
-            (tappable && self.trailing.is_none()).then(|| icon("chevron-right", 16, LINE));
+        let chevron = tappable.then(|| icon("chevron-right", 16, LINE));
         div()
             .id(self.id)
             .h(px(ROW_HEIGHT))
@@ -148,7 +137,6 @@ impl RenderOnce for Row {
                     .text_color(rgb(MUTED))
                     .child(value)
             }))
-            .children(self.trailing)
             .children(chevron)
             .when_some(self.on_click, |row, on_click| {
                 row.cursor_pointer()
@@ -186,13 +174,17 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> Vec<Section> {
         let project = &library.project_path;
-        let library_name = project
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
+        let library_name = self
+            .project_name()
+            .map(str::to_owned)
+            .or_else(|| {
+                project
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+            })
             .unwrap_or_else(|| project.display().to_string());
         let cloud = self.project_cloud.label().unwrap_or("Off").to_owned();
-        let available = self.client.is_some();
-        let preferences = self.library_state.preferences();
+
         vec![
             Section::new("Library")
                 .row(
@@ -240,24 +232,6 @@ impl CastleApp {
                     })),
                 )
                 .footer("The first four tabs appear in the tab bar; the rest wait under More."),
-            Section::new("Notes").row(
-                Row::new(
-                    "settings-reading-progress",
-                    "timeline-line-chart",
-                    0x4ade80,
-                    "Reading Progress",
-                )
-                .trailing(
-                    Switch::new("settings-reading-progress-switch")
-                        .checked(preferences.reading_progress)
-                        .accessibility_label("Reading Progress")
-                        .color(Hsla::from(rgb(ACCENT)))
-                        .disabled(!available)
-                        .on_change(cx.listener(|this, _: &bool, _, cx| {
-                            this.update_preference(UpdateViewPreference::ToggleReadingProgress, cx);
-                        })),
-                ),
-            ),
             Section::new("Dictation")
                 .row(
                     Row::new(
