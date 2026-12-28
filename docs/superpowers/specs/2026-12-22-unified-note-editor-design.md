@@ -6,7 +6,7 @@ Items marked **(call)** are choices made while writing this document, not someth
 
 ## Intent
 
-Opening a note in Castle shows a reader. Changing it means switching to a separate source editor: a boxed, monospace view of the raw file with its own Save and Read buttons. Patryk finds it ugly and wants reading and editing to happen in the same place, as in Obsidian or Linear.
+Opening a note in Castle shows a reader. Changing it means switching to a separate source editor: a boxed, monospace view of the raw file with its own Save and Read buttons. Patryk finds it ugly and wants reading and editing to happen in the same place, as in Linear.
 
 Given the choice between the two, Patryk picked Linear's behavior: Markdown symbols turn into formatting as you type and then never show.
 
@@ -39,7 +39,7 @@ It fails if it loses or reformats text you did not touch, if typing lags or form
 ## Approaches
 
 1. **Native editor on GPUI Kit's Markdown renderer (chosen).** Castle holds the note as blocks with formatting attached, and the Kit draws them and reports where each character sits. One editor for all three devices, today's look, and better line wrapping than the current reader. It is the most work: typing, selection, undo, touch and writing Markdown are Castle's to build.
-2. **Native editor over raw Markdown with hidden symbols.** Less to build, and files stay exact by default. But `**bold **` with a trailing space is not bold in Markdown, so formatting would flicker while typing, and empty lines have no representation. It suits Obsidian's behavior, not Linear's.
+2. **Native editor over raw Markdown with hidden symbols.** Less to build, and files stay exact by default. But `**bold **` with a trailing space is not bold in Markdown, so formatting would flicker while typing, and empty lines have no representation.
 3. **Embedded web editor.** The fastest route to rich editing, but Castle embeds web views only on the Mac. It would need new work for iPhone and iPad, a second version of link previews, playback and styling, and JavaScript in an app that has just moved entirely to GPUI.
 
 ## The page

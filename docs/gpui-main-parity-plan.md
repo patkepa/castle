@@ -141,7 +141,7 @@ actions by right-click or Shift+F10. Folder actions include copying the
 Castle link, pinning, creating a note in the target folder, and
 confirming removal through the existing Trash flow. The folder
 background has creation actions. Note actions include copying Castle
-and Obsidian links and the record ID, moving, and renaming. The reader
+and wiki links and the record ID, moving, and renaming. The reader
 also offers editing and follows the new note ID after a move or rename.
 The browser viewer offers Open in new tab. The Electron desktop window
 blocks those popups and its external opener accepts only HTTPS and mailto

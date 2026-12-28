@@ -30,11 +30,11 @@ use crate::{
         clean_inline_markdown, first_string, github_slug, humanize, locale_compare, normalize_list,
         normalize_lookup, strip_markdown,
     },
-    obsidian::{create_index as create_obsidian_index, transform as transform_obsidian},
     records::validate_records,
     relationships::build_relationship_graph,
     sidebar::build_sidebar,
     tasks::build_tasks,
+    wiki_links::{create_index as create_wiki_links_index, transform as transform_wiki_links},
 };
 
 static EXCERPT_SKIP: LazyLock<Regex> =
@@ -256,7 +256,7 @@ fn compile_overrides(
     let sections = source_sections(&previous.library_root)?;
     let mut source_notes = previous.source_notes.clone();
     let mut changed_indexes = HashSet::with_capacity(source_overrides.len());
-    let mut obsidian_identity_changed = false;
+    let mut wiki_link_identity_changed = false;
     for source_path in source_overrides.keys() {
         let source_file = slash_path(source_path.strip_prefix(&previous.library_root)?);
         let section_id = source_file.split('/').next().unwrap_or_default();
@@ -276,14 +276,14 @@ fn compile_overrides(
             .iter()
             .position(|note| note.source_file == source_file)
             .with_context(|| format!("Castle could not find source note {source_file}"))?;
-        obsidian_identity_changed |=
-            obsidian_identity(&source_notes[index]) != obsidian_identity(&replacement);
+        wiki_link_identity_changed |=
+            wiki_link_identity(&source_notes[index]) != wiki_link_identity(&replacement);
         source_notes[index] = Arc::new(replacement);
         changed_indexes.insert(index);
     }
 
     // A changed identity can also change the text or target of existing links.
-    if obsidian_identity_changed || previous.compiled_notes.len() != source_notes.len() {
+    if wiki_link_identity_changed || previous.compiled_notes.len() != source_notes.len() {
         return compile_notes(
             previous.library_root.clone(),
             previous.repository_root.clone(),
@@ -415,12 +415,12 @@ fn compile_notes(
     };
     let reuse = previous.map(|old| Reuse::new(old, source_notes.len()));
     log_compile_phase("records_and_assets", records_started);
-    let obsidian_started = Instant::now();
+    let wiki_links_started = Instant::now();
     let note_links = Arc::new(OnceLock::new());
     let links = || {
         note_links.get_or_init(|| {
             let started = Instant::now();
-            let index = NoteLinkIndex(create_obsidian_index(
+            let index = NoteLinkIndex(create_wiki_links_index(
                 &source_notes,
                 &asset_files,
                 &library_root,
@@ -447,8 +447,8 @@ fn compile_notes(
             let mut note = transform_note(source, links);
             if let Some(old) = prior
                 && note.content == old.content
-                && note.obsidian_diagnostics == old.obsidian_diagnostics
-                && note.obsidian_replacement_count == old.obsidian_replacement_count
+                && note.wiki_link_diagnostics == old.wiki_link_diagnostics
+                && note.wiki_link_replacement_count == old.wiki_link_replacement_count
             {
                 return Arc::clone(old);
             }
@@ -456,7 +456,7 @@ fn compile_notes(
             Arc::new(note)
         })
         .collect::<Vec<_>>();
-    log_compile_phase("transform_and_derive", obsidian_started);
+    log_compile_phase("transform_and_derive", wiki_links_started);
     let connections_started = Instant::now();
     // Titles and aliases can change the rendered links, but leave ordinary
     // Markdown targets, IDs and the order used for suggestions intact.
@@ -512,13 +512,13 @@ fn finalize_compilation(
     reuse: Option<Reuse<'_>>,
 ) -> Result<CastleCompilation> {
     let domains_started = Instant::now();
-    let obsidian_diagnostics = notes
+    let wiki_link_diagnostics = notes
         .iter()
-        .flat_map(|note| note.obsidian_diagnostics.iter().cloned())
+        .flat_map(|note| note.wiki_link_diagnostics.iter().cloned())
         .collect();
-    let obsidian_replacement_count = notes
+    let wiki_link_replacement_count = notes
         .iter()
-        .map(|note| note.obsidian_replacement_count)
+        .map(|note| note.wiki_link_replacement_count)
         .sum();
     let people = notes
         .iter()
@@ -650,7 +650,7 @@ fn finalize_compilation(
             .as_u64()
             .unwrap_or_default() as usize,
         calendar_event_count: knowledge_base.calendar_events.len(),
-        obsidian_replacement_count,
+        wiki_link_replacement_count,
     };
     let compilation = CastleCompilation {
         knowledge_base,
@@ -662,7 +662,7 @@ fn finalize_compilation(
         asset_files,
         source_files_by_note_id,
         diagnostics: CompilationDiagnostics {
-            obsidian: obsidian_diagnostics,
+            wiki_links: wiki_link_diagnostics,
             record_warnings,
         },
         stats,
@@ -780,7 +780,7 @@ fn log_compile_phase(phase: &str, started: Instant) {
     }
 }
 
-fn obsidian_identity(note: &SourceNote) -> (&str, &str, &str, &str, &str, &[String]) {
+fn wiki_link_identity(note: &SourceNote) -> (&str, &str, &str, &str, &str, &[String]) {
     (
         &note.id,
         &note.section,
@@ -797,15 +797,15 @@ fn transform_note<'a>(
 ) -> SourceNote {
     let mut note = source.clone();
     if source.content.contains("[[") {
-        let result = transform_obsidian(
+        let result = transform_wiki_links(
             &source.content,
             &source.source_file,
             &links().0,
             source.content_line_offset,
         );
         note.content = result.content;
-        note.obsidian_diagnostics = result.diagnostics;
-        note.obsidian_replacement_count = result.replacement_count;
+        note.wiki_link_diagnostics = result.diagnostics;
+        note.wiki_link_replacement_count = result.replacement_count;
     }
     note.content = remove_duplicate_title(note.content.trim(), &note.title);
     note
@@ -950,8 +950,8 @@ fn read_note(
         content_line_offset,
         frontmatter: parsed.frontmatter,
         search_text: String::new(),
-        obsidian_diagnostics: Vec::new(),
-        obsidian_replacement_count: 0,
+        wiki_link_diagnostics: Vec::new(),
+        wiki_link_replacement_count: 0,
     })
 }
 

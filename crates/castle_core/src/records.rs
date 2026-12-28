@@ -337,7 +337,7 @@ fn link_target(
     field: &str,
 ) -> Result<(String, bool)> {
     let Some(capture) = WIKI_LINK.captures(value) else {
-        bail!("{source}: {field} has an invalid Obsidian link");
+        bail!("{source}: {field} has an invalid wiki link");
     };
     let target = capture[1]
         .replace('\\', "/")

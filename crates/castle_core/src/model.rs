@@ -105,8 +105,8 @@ pub(crate) struct SourceNote {
     pub content_line_offset: usize,
     pub frontmatter: Value,
     pub search_text: String,
-    pub obsidian_diagnostics: Vec<Value>,
-    pub obsidian_replacement_count: usize,
+    pub wiki_link_diagnostics: Vec<Value>,
+    pub wiki_link_replacement_count: usize,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -118,13 +118,15 @@ pub struct CompilationStats {
     pub task_count: usize,
     pub relationship_node_count: usize,
     pub calendar_event_count: usize,
-    pub obsidian_replacement_count: usize,
+    #[serde(default)]
+    pub wiki_link_replacement_count: usize,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompilationDiagnostics {
-    pub obsidian: Vec<Value>,
+    #[serde(default)]
+    pub wiki_links: Vec<Value>,
     pub record_warnings: Vec<String>,
 }
 

@@ -16,7 +16,7 @@ use super::{
 use crate::{
     frontmatter::split_frontmatter,
     note_links::{NoteLinkSpan, note_link_spans},
-    obsidian::parse_target,
+    wiki_links::parse_target,
 };
 
 pub(super) static ENTITY: LazyLock<Regex> =

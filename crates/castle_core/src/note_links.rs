@@ -6,7 +6,7 @@ use regex::Regex;
 
 use crate::{
     CastleCompilation, github_slug,
-    obsidian::{self, ObsidianIndex, Resolution},
+    wiki_links::{self, Resolution, WikiLinkIndex},
 };
 
 /// The last `[[` before the closing brackets opens the link, so a bracket
@@ -49,7 +49,7 @@ pub(crate) fn note_link_spans(source: &str) -> impl Iterator<Item = NoteLinkSpan
 
 /// Finds what `[[links]]` lead to, like the compiler does.
 #[derive(Debug)]
-pub struct NoteLinkIndex(pub(crate) ObsidianIndex);
+pub struct NoteLinkIndex(pub(crate) WikiLinkIndex);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResolvedNoteLink {
@@ -75,7 +75,7 @@ impl NoteLinkIndex {
             return false;
         }
         let backlinks: HashSet<_> = note.backlink_note_ids.iter().collect();
-        let title = obsidian::normalize_note(&note.title);
+        let title = wiki_links::normalize_note(&note.title);
         compilation
             .source_notes
             .iter()
@@ -84,11 +84,11 @@ impl NoteLinkIndex {
                 if !other.content.contains("[[") {
                     return false;
                 }
-                let protected = LazyCell::new(|| obsidian::protected_ranges(&other.content));
+                let protected = LazyCell::new(|| wiki_links::protected_ranges(&other.content));
                 note_link_spans(&other.content).any(|link| {
-                    let target = obsidian::parse_target(link.contents).target;
+                    let target = wiki_links::parse_target(link.contents).target;
                     !target.is_empty()
-                        && obsidian::normalize_note(&target) == title
+                        && wiki_links::normalize_note(&target) == title
                         && !protected
                             .iter()
                             .any(|&(from, to)| (from..to).contains(&link.span.start))
@@ -99,7 +99,7 @@ impl NoteLinkIndex {
     }
 
     pub fn new(compilation: &CastleCompilation) -> Self {
-        Self(obsidian::create_index(
+        Self(wiki_links::create_index(
             &compilation.source_notes,
             &compilation.asset_files,
             &compilation.library_root,
@@ -114,12 +114,12 @@ impl NoteLinkIndex {
         source_file: &str,
     ) -> Option<ResolvedNoteLink> {
         let index = &self.0;
-        let parsed = obsidian::parse_target(target);
+        let parsed = wiki_links::parse_target(target);
         if parsed.target.is_empty() && parsed.heading.is_empty() {
             return None;
         }
         if embed && Path::new(&parsed.target).extension().is_some() {
-            let found = obsidian::resolve_asset(&parsed.target, source_file, index);
+            let found = wiki_links::resolve_asset(&parsed.target, source_file, index);
             let Resolution::Resolved(asset) = found else {
                 return None;
             };
@@ -132,9 +132,9 @@ impl NoteLinkIndex {
         } else {
             &parsed.target
         };
-        let note = match obsidian::resolve_note(note, source_file, index) {
+        let note = match wiki_links::resolve_note(note, source_file, index) {
             Resolution::Resolved(note) => note,
-            Resolution::Ambiguous(candidates) => obsidian::select_note(&candidates, index),
+            Resolution::Ambiguous(candidates) => candidates[0],
             Resolution::Unresolved => return None,
         };
         let note = &index.notes[note];
@@ -161,7 +161,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        Atom, Block, CompileOptions, Content, NoteDocument, compile_library, obsidian::asset_url,
+        Atom, Block, CompileOptions, Content, NoteDocument, compile_library, wiki_links::asset_url,
     };
 
     fn copy_tree(source: &Path, destination: &Path) {

@@ -506,14 +506,14 @@ Also `proptest! fn built_documents_read_back_the_same(document in document())`: 
 ### Task 7: Resolve note links from the app
 
 **Files:**
-- Modify: `crates/castle_core/src/note_links.rs`, `crates/castle_core/src/obsidian.rs` (visibility only), `crates/castle_core/src/lib.rs`, `crates/castle_runtime/src/lib.rs`
+- Modify: `crates/castle_core/src/note_links.rs`, `crates/castle_core/src/wiki_links.rs` (visibility only), `crates/castle_core/src/lib.rs`, `crates/castle_runtime/src/lib.rs`
 
 **Interfaces:**
-- Consumes: `obsidian::{create_index, parse_target, resolve_note, resolve_asset, select_note}`; `Atom::NoteLink`.
+- Consumes: `wiki_links::{create_index, parse_target, resolve_note, resolve_asset}`; `Atom::NoteLink`.
 - Produces:
 
 ```rust
-pub struct NoteLinkIndex(ObsidianIndex);
+pub struct NoteLinkIndex(WikiLinkIndex);
 impl NoteLinkIndex {
     pub fn new(compilation: &CastleCompilation) -> Self;
     pub fn resolve(&self, target: &str, embed: bool, source_file: &str) -> Option<ResolvedNoteLink>;

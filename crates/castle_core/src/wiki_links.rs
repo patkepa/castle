@@ -22,7 +22,7 @@ pub(crate) struct IndexedNote {
 }
 
 #[derive(Debug)]
-pub(crate) struct ObsidianIndex {
+pub(crate) struct WikiLinkIndex {
     pub notes: Vec<IndexedNote>,
     canonical: HashMap<String, Vec<usize>>,
     aliases: HashMap<String, Vec<usize>>,
@@ -41,8 +41,8 @@ pub(crate) fn create_index(
     notes: &[Arc<SourceNote>],
     asset_files: &[std::path::PathBuf],
     library_root: &Path,
-) -> ObsidianIndex {
-    let mut index = ObsidianIndex {
+) -> WikiLinkIndex {
+    let mut index = WikiLinkIndex {
         notes: Vec::new(),
         canonical: HashMap::new(),
         aliases: HashMap::new(),
@@ -96,7 +96,7 @@ pub(crate) fn create_index(
 pub(crate) fn transform(
     content: &str,
     source_file: &str,
-    index: &ObsidianIndex,
+    index: &WikiLinkIndex,
     line_offset: usize,
 ) -> TransformResult {
     let protected = protected_ranges(content);
@@ -122,7 +122,7 @@ pub(crate) fn transform(
                 line,
                 column,
                 "",
-                "Obsidian target is empty.",
+                "Wiki link target is empty.",
             ));
             continue;
         }
@@ -158,7 +158,7 @@ pub(crate) fn transform(
                         column,
                         &parsed.target,
                         &format!(
-                            "Ambiguous Obsidian asset; selected no target. Candidates: {}.",
+                            "Ambiguous asset reference; selected no target. Candidates: {}.",
                             candidates
                                 .into_iter()
                                 .map(|value| index.assets[value].clone())
@@ -175,7 +175,7 @@ pub(crate) fn transform(
                         line,
                         column,
                         &parsed.target,
-                        "Unresolved Obsidian asset.",
+                        "Unresolved asset reference.",
                     ));
                     continue;
                 }
@@ -194,7 +194,7 @@ pub(crate) fn transform(
                 line,
                 column,
                 &parsed.target,
-                "Unresolved Obsidian note.",
+                "Unresolved note reference.",
             )),
             Resolution::Resolved(note) => replacements.push((
                 whole.start,
@@ -202,7 +202,7 @@ pub(crate) fn transform(
                 note_link(&parsed, &index.notes[note]),
             )),
             Resolution::Ambiguous(candidates) => {
-                let selected = select_note(&candidates, index);
+                let selected = candidates[0];
                 diagnostics.push(diagnostic(
                     "ambiguous",
                     source_file,
@@ -210,7 +210,7 @@ pub(crate) fn transform(
                     column,
                     &parsed.target,
                     &format!(
-                        "Ambiguous Obsidian note; selected {}. Candidates: {}.",
+                        "Ambiguous note reference; selected {}. Candidates: {}.",
                         index.notes[selected].source_file,
                         candidates
                             .iter()
@@ -284,7 +284,7 @@ pub(crate) enum Resolution {
     Unresolved,
 }
 
-pub(crate) fn resolve_note(raw: &str, source: &str, index: &ObsidianIndex) -> Resolution {
+pub(crate) fn resolve_note(raw: &str, source: &str, index: &WikiLinkIndex) -> Resolution {
     let directory = source.rsplit_once('/').map(|value| value.0).unwrap_or("");
     let relative = normalize_note(&normalize_path(&format!("{directory}/{raw}")));
     let canonical = normalize_note(raw);
@@ -311,7 +311,7 @@ pub(crate) fn resolve_note(raw: &str, source: &str, index: &ObsidianIndex) -> Re
     }
 }
 
-pub(crate) fn resolve_asset(raw: &str, source: &str, index: &ObsidianIndex) -> Resolution {
+pub(crate) fn resolve_asset(raw: &str, source: &str, index: &WikiLinkIndex) -> Resolution {
     let directory = source.rsplit_once('/').map(|value| value.0).unwrap_or("");
     let relative = normalize_common(&normalize_path(&format!("{directory}/{raw}")));
     let canonical = normalize_common(raw);
@@ -343,23 +343,6 @@ pub(crate) fn resolve_asset(raw: &str, source: &str, index: &ObsidianIndex) -> R
         0 => Resolution::Unresolved,
         1 => Resolution::Resolved(values[0]),
         _ => Resolution::Ambiguous(values),
-    }
-}
-
-pub(crate) fn select_note(candidates: &[usize], index: &ObsidianIndex) -> usize {
-    let curated = candidates
-        .iter()
-        .copied()
-        .filter(|value| {
-            !index.notes[*value]
-                .source_file
-                .starts_with("notes/obsidian/")
-        })
-        .collect::<Vec<_>>();
-    if curated.len() == 1 {
-        curated[0]
-    } else {
-        candidates[0]
     }
 }
 

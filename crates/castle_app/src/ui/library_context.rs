@@ -245,10 +245,10 @@ impl CastleApp {
                         Copy(castle_link(&note.route), "Castle link copied"),
                     ),
                     MenuItem::new(
-                        "Copy Obsidian link",
+                        "Copy wiki link",
                         Copy(
-                            obsidian_link(&note.source_file, &note.title),
-                            "Obsidian link copied",
+                            wiki_link(&note.source_file, &note.title),
+                            "Wiki link copied",
                         ),
                     ),
                     MenuItem::new("Copy record ID", Copy(note.id.clone(), "Record ID copied")),
@@ -480,7 +480,7 @@ pub(super) fn castle_link(route: &str) -> String {
     format!("castle://app{route}")
 }
 
-pub(super) fn obsidian_link(source: &str, title: &str) -> String {
+pub(super) fn wiki_link(source: &str, title: &str) -> String {
     format!(
         "[[{}|{title}]]",
         source.strip_suffix(".md").unwrap_or(source)

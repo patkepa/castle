@@ -15,7 +15,6 @@ mod model;
 mod normalization;
 mod note_document;
 mod note_links;
-mod obsidian;
 mod properties;
 mod records;
 mod references;
@@ -27,6 +26,7 @@ mod snapshot;
 mod source_storage;
 mod structured_mutations;
 mod tasks;
+mod wiki_links;
 
 pub use calendar_mutations::{CalendarEventEdit, CalendarEventFields};
 pub use canvas::{
