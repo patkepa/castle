@@ -24,7 +24,8 @@ castle_app (GPUI) ──► castle_runtime ──► castle_core
   immutable snapshots in memory and rejects updates from retired sessions.
   Body edits can share lookup tables and title order when indexed keys,
   titles and positions still match. Each snapshot keeps its own recent
-  note order. In-process replies preserve typed errors so both editors
+  note order and prepares fallback search text in parallel on first use.
+  In-process replies preserve typed errors so both editors
   can recognize a stale revision without parsing its message.
   The desktop [Agents tab](docs/gpui-agent-panel.md#agents) uses a separate
   window-scoped runtime that talks to the local Codex app server and the
@@ -42,9 +43,11 @@ castle_app (GPUI) ──► castle_runtime ──► castle_core
   applies mutations and generates local snapshots. It owns the record schemas.
   When opening a library, the compiler parses batches of notes in parallel
   and reports errors in file order. Incremental compilation shares unchanged
-  notes, resources and the People graph. Changes to a person also refresh
-  tasks and events that can reference people. Changes to link targets,
-  anchors or surrounding text refresh the affected backlinks.
+  notes, resources and the People graph. The compiler and service share a
+  map from note IDs to file paths until an ID or path changes. Changes to
+  a person also refresh tasks and events that can reference people.
+  Changes to link targets, anchors or surrounding text refresh the
+  affected backlinks.
   Changes to note identities, titles or aliases rebuild link resolution.
 - `crates/castle_contracts` owns Rust transport and domain types. Run
   `cargo xtask generate contracts` after changing them. A Rust test compares
@@ -72,9 +75,13 @@ register a widget, route input and store portable state in a JSON Canvas file.
 `crates/castle_project` owns the versioned Turso database, incremental writes,
 attachments, and import and export. Each writable project has a single owner.
 The owner exposes a private working directory to file-based editors and the
-compiler. A successful transaction commits a live edit. If the following
-checkpoint fails, the app and daemon report that the edit was saved and
-retry only the checkpoint. Replaying a committed command could duplicate
+compiler. During extraction it reads entries in path order and writes text
+files in bounded parallel batches. It checks each text file's digest and
+size and restores its modification time before handing it to the compiler.
+
+A successful transaction commits a live edit. If the following checkpoint
+fails, the app and daemon report that the edit was saved and retry only
+the checkpoint. Replaying a committed command could duplicate
 a task or toggle a checkbox twice. Keep the project and its journal together
 while a checkpoint is pending.
 
@@ -86,12 +93,15 @@ the current revision.
 Media can be streamed through a session-scoped loopback endpoint.
 Search indexes and machine-local preferences can be recreated.
 
-To measure opening a project and saving a single note, run
-`cargo test --locked -p castle-runtime --test library_save -- --ignored --nocapture`.
+To measure opening a project, saving a single note and searching during
+index publication, run
+`cargo test --locked --release -p castle-runtime --test library_save -- --ignored --nocapture --test-threads=1`.
 The benchmark creates temporary projects with 1,000, 10,000 and 50,000 notes.
 It also edits a backlink's context in 10,000 linked notes across 200 folders.
 It reports the median of three body edits from submission through snapshot
-delivery. Compare runs with the same build profile and disk.
+delivery. The search test times a query 140 ms after an edit and reports
+index publication time separately. Compare runs with the same build profile
+and disk, with no competing builds.
 
 To measure Library redraws, run
 `cargo test --locked -p castle-app --bin castle-app large_library_draw_times -- --ignored --nocapture`.

@@ -151,6 +151,49 @@ fn round_trip_preserves_documents_empty_folders_and_shared_payloads() -> Result<
 }
 
 #[test]
+fn extracts_verified_markdown_across_batches_and_rejects_corruption() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("source");
+    fs::create_dir_all(root.join("notes"))?;
+    for i in 0..513 {
+        fs::write(root.join(format!("notes/{i:03}.md")), format!("# Note {i}"))?;
+    }
+    fs::write(root.join("notes/last.mdx"), "Last")?;
+    fs::write(root.join("notes/other.txt"), "Other")?;
+    let path = dir.path().join("test.castle");
+    Project::import(&root, &path)?;
+    let project = Project::open(&path)?;
+    let output = dir.path().join("output");
+    let mut sources = BTreeMap::new();
+    project
+        .rt
+        .block_on(project.extract_entries(&output, false, None, Some(&mut sources)))?;
+    assert_eq!(sources.len(), 514);
+    for i in [0, 255, 511, 512] {
+        let name = format!("notes/{i:03}.md");
+        let dest = output.join(&name);
+        assert_eq!(sources[&dest], format!("# Note {i}"));
+        assert_eq!(fs::read_to_string(&dest)?, sources[&dest]);
+        assert_eq!(
+            dest.metadata()?.modified()?,
+            root.join(name).metadata()?.modified()?
+        );
+    }
+    assert_eq!(sources[&output.join("notes/last.mdx")], "Last");
+    assert_eq!(fs::read_to_string(output.join("notes/other.txt"))?, "Other");
+
+    project.rt.block_on(project.db.execute(
+        "UPDATE entry SET source='# Note 000' WHERE path='notes/255.md'",
+        (),
+    ))?;
+    let destination = dir.path().join("corrupt");
+    let error = project.export(&destination).unwrap_err();
+    assert!(error.to_string().contains("255.md"));
+    assert!(!destination.exists());
+    Ok(())
+}
+
+#[test]
 fn acknowledged_edit_is_portable_and_copy_does_not_overwrite() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("source");

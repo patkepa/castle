@@ -141,7 +141,7 @@ pub struct CastleCompilation {
     pub library_root: PathBuf,
     pub repository_root: PathBuf,
     pub asset_files: Vec<PathBuf>,
-    pub source_files_by_note_id: BTreeMap<String, String>,
+    pub source_files_by_note_id: Arc<BTreeMap<String, String>>,
     pub diagnostics: CompilationDiagnostics,
     pub stats: CompilationStats,
     pub(crate) configuration: crate::CastleConfiguration,
