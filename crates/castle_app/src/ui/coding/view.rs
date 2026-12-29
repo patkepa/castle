@@ -1,10 +1,7 @@
 use gpui::{Context, Div, SharedString, Window, div, prelude::*, px, relative, rgb};
 use gpui_kit::component::{Icon, Selectable, Sizable, input, menu::PopupMenuItem};
 
-use super::{
-    Action, Activity, Agent, CastleApp, Connection, Panel, Thread,
-    transcript::{progress, sending},
-};
+use super::{Action, Activity, Agent, CastleApp, Connection, Panel, Thread, transcript::progress};
 use crate::{
     theme::*,
     ui::{
@@ -75,8 +72,10 @@ pub(super) fn thread_menu_item(
     })
 }
 
+pub(super) const CHAT_LINE: f32 = 26.;
+
 pub(super) fn chat_text<T: Styled>(element: T) -> T {
-    element.text_size(px(15.5)).line_height(px(26.))
+    element.text_size(px(15.5)).line_height(px(CHAT_LINE))
 }
 
 pub(super) fn caption(text: impl Into<SharedString>) -> Div {
@@ -224,7 +223,7 @@ impl CastleApp {
             if thread.panel != Panel::None && review.is_none() && !thread.waiting() {
                 body = body.child(self.code_panel(thread, false, window, cx).pt(px(PANEL_TOP)));
             } else if let Some(message) = thread.recovered.as_ref().filter(|_| empty) {
-                body = body.child(sending(thread, message.prompt.clone()));
+                body = body.child(self.code_sending(thread, &message.prompt, cx));
             } else if empty {
                 let words = column()
                     .gap_3()

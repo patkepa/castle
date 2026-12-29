@@ -102,7 +102,8 @@ fn count(number: usize, one: &str, many: &str) -> String {
     }
 }
 
-/// What a group of steps did, and how many of them went wrong.
+/// What a group of steps did, and which actions were declined or stopped.
+/// Commands can exit unsuccessfully during normal exploration.
 pub(super) fn summary(items: &[Item]) -> (String, String) {
     let steps: Vec<_> = items
         .iter()
@@ -147,7 +148,6 @@ pub(super) fn summary(items: &[Item]) -> (String, String) {
     // A step can't outlast its turn.
     let stopped = with(StepStatus::Stopped).count() + with(StepStatus::Running).count();
     let problems = [
-        (with(StepStatus::Failed).count(), "failed"),
         (with(StepStatus::Declined).count(), "declined"),
         (stopped, "stopped"),
     ]
@@ -314,7 +314,7 @@ mod tests {
     }
 
     #[test]
-    fn a_summary_counts_what_was_done_and_what_went_wrong() {
+    fn a_summary_omits_failed_counts_and_only_counts_successful_edits() {
         let items = [
             step(StepKind::Edit, "Done · a.rs, b.rs"),
             step(StepKind::Edit, "Done · a.rs"),
@@ -328,8 +328,12 @@ mod tests {
             summary(&items),
             (
                 "Edited 2 files, ran 2 commands, explored the project".into(),
-                "2 failed, 1 declined, 1 stopped".into()
+                "1 declined, 1 stopped".into()
             )
+        );
+        assert_eq!(
+            summary(&items[2..4]),
+            ("Ran 1 command".into(), String::new())
         );
         assert_eq!(
             summary(&items[4..5]),

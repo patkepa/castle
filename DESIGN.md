@@ -63,6 +63,15 @@ regains that space. Skip both effects with Glitch Off or Reduce Motion.
 A [new task](crates/castle_app/src/ui/tasks/form/entry.rs) starts above the list
 or board. Its caret takes the white. More opens the full editor on the same draft.
 
+In [Agents](crates/castle_app/src/ui/coding/transcript/message.rs), give each
+message a full-width stone with the same body type and padding for both
+speakers. Use a lighter stone for user messages and announce the sender to
+screen readers. Start directly with the text. Leave 6 px above and below
+each message in addition to the 3 px gap between stones. Tint only the
+message under the pointer. Reserve room beside the text for **Copy** so it
+stays in view as a long message scrolls. Reveal it on hover or keyboard focus
+and keep it visible on touch screens.
+
 Open a [chat media preview](crates/castle_app/src/ui/coding/media_preview/view.rs)
 over the conversation. Keep the sidebar available. Show the filename and
 a visible close button above the media. Fit images and video without

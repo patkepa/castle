@@ -105,6 +105,8 @@ fn begin(app: &Entity<CastleApp>, cx: &mut VisualTestContext) {
 
 #[gpui::test]
 fn work_folds_behind_the_answer_and_opens_again(cx: &mut gpui::TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+
     let temp = tempfile::tempdir().unwrap();
     let mut cx = native_text(cx);
     let (app, cx, session) = open_example(&mut cx, temp.path(), |_| {});
@@ -129,15 +131,27 @@ fn work_folds_behind_the_answer_and_opens_again(cx: &mut gpui::TestAppContext) {
         &app,
         cx,
         vec![
-            step("c", StepKind::Command, "Done · 1.0s · cargo test"),
+            step("c", StepKind::Command, "Failed · 1.0s · cargo test"),
             say("d", "All good."),
             Update::Finished(None),
         ],
     );
     assert!(cx.debug_bounds("code-working").is_none());
     assert!(cx.debug_bounds("code-step-0-1").is_none());
+    cx.update(|window, _| {
+        let summary = window.find("code-work-0-0");
+        assert!(!summary.label().unwrap().contains("failed"));
+    });
     click(cx, "code-work-0-0");
     assert!(cx.debug_bounds("code-step-0-1").is_some());
+    cx.update(|window, _| {
+        assert_eq!(window.find("code-step-0-2").label(), Some("Ran cargo test"));
+    });
+    click(cx, "code-message-0-0-copy");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some("I'll look first.".into())
+    );
     click(cx, "code-step-0-2");
 
     // Earlier turns arrive above, and what was open stays open.
@@ -180,6 +194,11 @@ fn a_follow_up_shows_at_once_and_stopping_keeps_the_draft_in_reach(cx: &mut gpui
             .unwrap()
             .contains(&sending.center())
     );
+    click(cx, "code-pending-copy");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some("And then?".into())
+    );
 
     app.update(cx, |app, cx| {
         let thread = app.coding.current_mut();
@@ -195,7 +214,9 @@ fn a_follow_up_shows_at_once_and_stopping_keeps_the_draft_in_reach(cx: &mut gpui
 }
 
 #[gpui::test]
-fn earlier_turns_show_their_actions_on_hover(cx: &mut gpui::TestAppContext) {
+fn prompts_and_answers_highlight_and_copy_independently(cx: &mut gpui::TestAppContext) {
+    use crate::ui::brick::POINTED;
+
     let temp = tempfile::tempdir().unwrap();
     let mut cx = native_text(cx);
     let (app, cx, session) = open_example(&mut cx, temp.path(), |_| {});
@@ -205,16 +226,145 @@ fn earlier_turns_show_their_actions_on_hover(cx: &mut gpui::TestAppContext) {
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     update(&app, cx, vec![say("b", "Second."), Update::Finished(None)]);
-    // They keep their place, so hovering never moves the text.
-    click(cx, "code-copy-0");
-    assert_eq!(
-        cx.read_from_clipboard().and_then(|item| item.text()),
-        Some("First.".into())
-    );
-    click(cx, "code-copy-1");
+    let prompt = cx.debug_bounds("code-prompt-0").unwrap();
+    let answer = cx.debug_bounds("code-message-0-0").unwrap();
+    assert_eq!(prompt.size, answer.size);
+    assert_eq!(prompt.size.height, px(50.));
+    assert_eq!(answer.top() - prompt.bottom(), px(15.));
+    let gap = gpui::point(prompt.center().x, (prompt.bottom() + answer.top()) / 2.);
+    for (position, hovered) in [
+        (prompt.center(), Some(prompt)),
+        (gap, None),
+        (answer.center(), Some(answer)),
+    ] {
+        cx.simulate_mouse_move(position, None, Modifiers::default());
+        cx.run_until_parked();
+        cx.update(|window, _| {
+            let quads = window.painted_quads();
+            for bounds in [prompt, answer] {
+                let area = bounds.scale(window.scale_factor());
+                let pointed = quads
+                    .iter()
+                    .any(|q| q.bounds == area && q.background == gpui::rgba(POINTED).into());
+                assert_eq!(pointed, hovered == Some(bounds));
+            }
+        });
+        assert_eq!(cx.debug_bounds("code-prompt-0"), Some(prompt));
+        assert_eq!(cx.debug_bounds("code-message-0-0"), Some(answer));
+    }
+    for (bounds, copy, text) in [
+        (prompt, "code-prompt-0-copy", "Go"),
+        (answer, "code-message-0-0-copy", "First."),
+    ] {
+        let button = cx.debug_bounds(copy).unwrap();
+        assert!(bounds.contains(&button.center()));
+        assert_eq!(button.center().y, bounds.center().y);
+        click(cx, copy);
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some(text)
+        );
+    }
+    click(cx, "code-message-1-0-copy");
     assert_eq!(
         cx.read_from_clipboard().and_then(|item| item.text()),
         Some("Second.".into())
+    );
+    session.shutdown();
+}
+
+#[gpui::test]
+fn copy_is_named_and_reachable_from_the_keyboard(cx: &mut gpui::TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let (app, cx, session) = open_example(&mut cx, temp.path(), |_| {});
+    begin(&app, cx);
+    cx.simulate_accessibility_activation();
+    update(
+        &app,
+        cx,
+        vec![say("answer", "Ready."), Update::Finished(None)],
+    );
+    cx.update(|window, _| {
+        let tree = window.debug_a11y_tree_json().unwrap();
+        assert!(tree.contains("Copy your message"));
+        assert!(tree.contains("Copy message from Codex"));
+    });
+    let focused = (0..20).any(|_| {
+        cx.simulate_keystrokes("shift-tab");
+        cx.update(|window, _| {
+            window.find_all("copy-message").iter().any(|button| {
+                button.label() == Some("Copy message from Codex") && button.focused() == Some(true)
+            })
+        })
+    });
+    assert!(focused, "Copy was unreachable from the composer");
+    let keystroke = gpui::Keystroke::parse("enter").unwrap();
+    cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some("Ready.".into())
+    );
+    session.shutdown();
+}
+
+#[gpui::test]
+fn copy_uses_the_current_message_including_edits_and_markdown(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let (app, cx, session) = open_example(&mut cx, temp.path(), |_| {});
+    begin(&app, cx);
+    let correction = "Use the café example.\n\nKeep the indentation.";
+    update(
+        &app,
+        cx,
+        vec![
+            Update::Item(Item {
+                id: "p".into(),
+                content: Content::Progress("Checking…".into()),
+            }),
+            Update::Steered(correction.into()),
+            say("a", "Here is **one**"),
+        ],
+    );
+    for (copy, text) in [
+        ("code-message-0-0-copy", "Checking…"),
+        ("code-message-0-1-copy", correction),
+        ("code-message-0-2-copy", "Here is **one**"),
+    ] {
+        click(cx, copy);
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some(text)
+        );
+    }
+    update(
+        &app,
+        cx,
+        vec![
+            Update::Text {
+                id: "a".into(),
+                delta: " `example`.".into(),
+            },
+            say("b", "Another reply."),
+            Update::Finished(None),
+        ],
+    );
+    click(cx, "code-message-0-2-copy");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some("Here is **one** `example`.".into())
     );
     session.shutdown();
 }
@@ -452,16 +602,16 @@ fn long_chats_render_near_the_viewport_and_follow_only_at_the_end(cx: &mut gpui:
             Update::OlderCursor(Some("previous".into())),
         ],
     );
-    assert!(cx.debug_bounds("code-copy-99").is_some());
-    assert!(cx.debug_bounds("code-copy-0").is_none());
+    assert!(cx.debug_bounds("code-message-99-0-copy").is_some());
+    assert!(cx.debug_bounds("code-message-0-0-copy").is_none());
     cx.simulate_keystrokes("cmd-f");
     cx.simulate_input("#40.");
     click(cx, "code-hit-40");
     let scroll = app.update(cx, |app, _| app.coding.current().transcript.list.clone());
     let anchor = scroll.logical_scroll_top();
     assert_eq!(anchor.item_ix, 41);
-    assert!(cx.debug_bounds("code-copy-40").is_some());
-    assert!(cx.debug_bounds("code-copy-99").is_none());
+    assert!(cx.debug_bounds("code-message-40-0-copy").is_some());
+    assert!(cx.debug_bounds("code-message-99-0-copy").is_none());
     update(
         &app,
         cx,
@@ -469,7 +619,7 @@ fn long_chats_render_near_the_viewport_and_follow_only_at_the_end(cx: &mut gpui:
     );
     assert_eq!(scroll.logical_scroll_top(), anchor);
     click(cx, "code-latest");
-    assert!(cx.debug_bounds("code-copy-99").is_some());
+    assert!(cx.debug_bounds("code-message-99-0-copy").is_some());
     assert!(cx.debug_bounds("code-latest").is_none());
     update(
         &app,
@@ -479,7 +629,7 @@ fn long_chats_render_near_the_viewport_and_follow_only_at_the_end(cx: &mut gpui:
             delta: "More.\n\n".repeat(12),
         }],
     );
-    let copy = cx.debug_bounds("code-copy-99").unwrap();
+    let copy = cx.debug_bounds("code-message-99-0-copy").unwrap();
     assert!(
         scroll.viewport_bounds().contains(&copy.center()),
         "{copy:?} {:?}",
@@ -527,7 +677,7 @@ fn an_expanded_patch_scrolls_with_the_chat_and_reflows_when_resized(cx: &mut gpu
     click(cx, "code-latest");
     let last = cx.debug_bounds("code-patch-line-999").unwrap();
     assert!(scroll.viewport_bounds().contains(&last.center()));
-    assert!(last.bottom() < cx.debug_bounds("code-copy-0").unwrap().top());
+    assert!(last.bottom() < cx.debug_bounds("code-note-0").unwrap().top());
     session.shutdown();
 }
 

@@ -98,10 +98,10 @@ impl Grant {
             for item in turn.items.iter().rev() {
                 let added = match &item.content {
                     Content::User(text) => add(Line::User, text),
-                    Content::Message(text) => add(Line::Agent, text),
-                    Content::Progress(label)
-                    | Content::Inspection { label, .. }
-                    | Content::Activity { label, .. } => add(Line::Step, label),
+                    Content::Message(text) | Content::Progress(text) => add(Line::Agent, text),
+                    Content::Inspection { label, .. } | Content::Activity { label, .. } => {
+                        add(Line::Step, label)
+                    }
                 };
                 if !added {
                     break 'turns;

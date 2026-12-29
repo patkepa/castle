@@ -95,6 +95,23 @@ fn remote_agents_on_phone_and_tablet_never_start_local_threads(cx: &mut gpui::Te
             }
         });
         click(cx, "remote-thread-0");
+        let prompt = cx.debug_bounds("remote-message-0").unwrap();
+        let reply = cx.debug_bounds("remote-message-1").unwrap();
+        assert_eq!(reply.top() - prompt.bottom(), px(15.));
+        for (copy, text) in [
+            ("remote-message-0-copy", "What changed?"),
+            ("remote-message-1-copy", "Running checks now"),
+        ] {
+            let bounds = cx.debug_bounds(copy).unwrap();
+            assert!(bounds.size.width >= px(44.) && bounds.size.height >= px(44.));
+            click(cx, copy);
+            assert_eq!(
+                cx.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .as_deref(),
+                Some(text)
+            );
+        }
         for name in [
             "remote-stop",
             "remote-allow",

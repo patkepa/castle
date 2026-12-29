@@ -10,7 +10,7 @@ use gpui::{
     prelude::*, px,
 };
 
-use super::{Activity, CastleApp, TEXT_END, Thread, patch, pending, progress, toolbar_button};
+use super::{Activity, CastleApp, TEXT_END, Thread, patch, progress, toolbar_button};
 use crate::ui::coding::Action;
 
 struct StepStats {
@@ -165,7 +165,7 @@ impl CastleApp {
             let mut view = div().w_full().child(turn);
             if index + 1 == thread.turns.len() {
                 if let Some(message) = &thread.recovered {
-                    let coming = pending(thread, message.prompt.clone());
+                    let coming = app.pending(thread, &message.prompt, cx);
                     view = view.child(coming.pt(px(12.)).pb(px(TEXT_END)));
                 } else {
                     view = match thread.activity {

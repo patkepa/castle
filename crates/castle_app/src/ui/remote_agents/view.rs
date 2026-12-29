@@ -328,25 +328,49 @@ impl CastleApp {
             if t.truncated {
                 content = content.child(caption("See the full history on your Mac."));
             }
-            for message in &t.messages {
-                content = content.child(match message {
-                    Line::User(text) => transcript::prompt(text.clone()),
-                    Line::Agent(text) => div().text_base().line_height(px(24.)).child(text.clone()),
-                    Line::Step(text) => self
-                        .brick
-                        .slab()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .px(px(14.))
-                        .py(px(10.))
-                        .child(brick::mark(false, MUTED))
-                        .child(words(text.clone()).text_color(rgb(QUIET))),
-
-                    Line::Error(text) => caption(text.clone()).text_color(rgb(DANGER)),
-                });
+            let info = view.threads.iter().find(|info| info.id == t.id);
+            let agent = info.map_or("Agent", |info| info.agent.as_str());
+            let mut messages = column().gap(px(brick::GAP));
+            for (index, message) in t.messages.iter().enumerate() {
+                messages = match message {
+                    Line::User(text) | Line::Agent(text) => {
+                        if text.is_empty() {
+                            continue;
+                        }
+                        let sender = if matches!(message, Line::User(_)) {
+                            transcript::Sender::You
+                        } else {
+                            transcript::Sender::Agent(agent)
+                        };
+                        messages.child(self.chat_message(
+                            format!("remote-message-{index}"),
+                            sender,
+                            text,
+                            cx,
+                            |text| div().child(text),
+                        ))
+                    }
+                    Line::Step(text) => {
+                        let label = text.strip_prefix("Failed · ").unwrap_or(text);
+                        messages.child(
+                            self.brick
+                                .slab()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.))
+                                .px(px(14.))
+                                .py(px(10.))
+                                .child(brick::mark(false, MUTED))
+                                .child(words(label.to_owned()).text_color(rgb(QUIET))),
+                        )
+                    }
+                    Line::Error(text) => {
+                        messages.child(caption(text.clone()).text_color(rgb(DANGER)))
+                    }
+                };
             }
-            if let Some(info) = view.threads.iter().find(|info| info.id == t.id) {
+            content = content.child(messages);
+            if let Some(info) = info {
                 let status = caption(format!("{} · {}", info.agent, info.status));
                 let running = info.status == "Working";
                 let draft = remote.draft_key().and_then(|key| remote.drafts.get(&key));

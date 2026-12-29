@@ -110,10 +110,15 @@ forms are declined. Unsupported callbacks return an error.
   - Commands leave attachments and unsent diff comments in the composer.
 - While an agent works, the end of the conversation names the current step and
   counts the time. Finished steps fold into one line, such as “Edited 3 files,
-  ran 2 commands”. Select it to see each step and its output. The agent’s
-  answer stays in view, and a failed step is counted on the folded line.
-- Point at an answer for its actions: copy, edit the prompt again, save a
-  note or create a task. The latest answer always shows them.
+  ran 2 commands”. Select it to see each step and its output. Steps omit
+  failure badges and counts. If the agent can’t finish a turn, the error
+  stays in the conversation.
+- Your [messages](../DESIGN.md#motion-and-layout) have a lighter background
+  than the agent’s replies. Point at a message or tab to its **Copy** button
+  to copy just that message, including the original Markdown. On iPad
+  and iPhone, **Copy** is always visible.
+- Point at a completed turn to edit the prompt in a fork, save the answer as
+  a note or create a task. The latest turn keeps those actions visible.
 - When a local turn hits a usage limit, Castle shows the reset time and
   sends a continuation in the same chat when usage returns. Keep Castle
   open. You can switch chats, choose **Cancel auto-resume**, or send a
