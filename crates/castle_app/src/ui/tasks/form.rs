@@ -416,7 +416,7 @@ impl CastleApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.navigate(crate::route::Route::Tasks, cx);
+        self.navigate(Route::Tasks, cx);
         if !self.route.is_tasks() || self.tasks.form.is_some() {
             return;
         }

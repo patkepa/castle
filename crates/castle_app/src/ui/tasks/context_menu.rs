@@ -9,14 +9,10 @@ use super::{
     presentation::{GROUP_TAG, custom_groups, tag_value},
     readable_status,
 };
-use crate::{
-    route::Route,
-    ui::library_context::{castle_link, wiki_link},
-};
+use crate::ui::library_context::castle_link;
 
 #[derive(Clone)]
 enum TaskMenuAction {
-    Open,
     Code,
     ToggleDone,
     /// Moves the task to a day, named for the toast, or leaves it undated.
@@ -26,8 +22,6 @@ enum TaskMenuAction {
     /// Opens the phone's task screen on its date.
     PickDate,
     CopyCastleLink,
-    CopyWikiLink,
-    CopyId,
     Edit,
     SetStatus(TaskStatus),
     Delete,
@@ -107,12 +101,7 @@ impl CastleApp {
             } else {
                 "Move to Trash…"
             };
-            let menu = menu
-                .item(item("Open", TaskMenuAction::Open))
-                .separator()
-                .item(item("Copy Castle link", TaskMenuAction::CopyCastleLink))
-                .item(item("Copy wiki link", TaskMenuAction::CopyWikiLink))
-                .item(item("Copy record ID", TaskMenuAction::CopyId));
+            let menu = menu.item(item("Copy Castle link", TaskMenuAction::CopyCastleLink));
             let code = |menu: PopupMenu| {
                 if castle_runtime::coding::SUPPORTED {
                     menu.separator()
@@ -156,70 +145,39 @@ impl CastleApp {
         let Some(task) = library.tasks.iter().find(|task| task.id == id) else {
             return;
         };
-        let (value, message) = match action {
+        match action {
             TaskMenuAction::Code => {
                 let task = task.clone();
                 self.code_from_task(&task, cx);
-                return;
             }
-            TaskMenuAction::Open => {
-                self.follow_reader_route(Route::Note(task.note_id.clone()), None, window, cx);
-                return;
-            }
-            TaskMenuAction::Edit => {
-                self.open_task_form(Some(id), window, cx);
-                return;
-            }
-            TaskMenuAction::ToggleDone => {
-                self.toggle_phone_task_done(id.to_owned(), cx);
-                return;
-            }
-            TaskMenuAction::SetDate(date, label) => {
-                self.set_phone_task_date(id, date, label, cx);
-                return;
-            }
+            TaskMenuAction::Edit => self.open_task_form(Some(id), window, cx),
+            TaskMenuAction::ToggleDone => self.toggle_phone_task_done(id.to_owned(), cx),
+            TaskMenuAction::SetDate(date, label) => self.set_phone_task_date(id, date, label, cx),
             TaskMenuAction::PickDate => {
                 self.open_phone_task_detail(id, Some(super::phone::DetailRow::Due), window, cx);
-                return;
             }
-            TaskMenuAction::SetGroup(group) => {
-                self.set_phone_task_group(id, group, cx);
-                return;
-            }
+            TaskMenuAction::SetGroup(group) => self.set_phone_task_group(id, group, cx),
             TaskMenuAction::SetStatus(status) => {
                 if task.status != status {
                     self.change_task_status(id.to_owned(), status, cx);
                 }
-                return;
             }
-            TaskMenuAction::Delete => {
-                self.request_delete_task(id.to_owned(), cx);
-                return;
+            TaskMenuAction::Delete => self.request_delete_task(id.to_owned(), cx),
+            TaskMenuAction::CopyCastleLink => {
+                cx.write_to_clipboard(ClipboardItem::new_string(castle_link(&task.route)));
+                let message = "Castle link copied";
+                if self.policy().task_toasts {
+                    self.show_task_toast(message, None, cx);
+                } else {
+                    self.tasks.notice = Some(message.into());
+                    cx.notify();
+                }
             }
-            TaskMenuAction::CopyCastleLink => (castle_link(&task.route), "Castle link copied"),
-            TaskMenuAction::CopyWikiLink => {
-                let Some(note) = library.note_by_id(&task.note_id) else {
-                    return;
-                };
-                (
-                    wiki_link(&note.source_file, &task.title),
-                    "Wiki link copied",
-                )
-            }
-            TaskMenuAction::CopyId => (id.to_owned(), "Task ID copied"),
-        };
-        cx.write_to_clipboard(ClipboardItem::new_string(value));
-        if self.policy().task_toasts {
-            self.show_task_toast(message, None, cx);
-            return;
         }
-        self.tasks.notice = Some(message.into());
-        cx.notify();
     }
 }
 
-/// The long-press menu on the phone: the changes a thumb makes most first,
-/// then editing and opening, and the copy actions tucked into a submenu.
+/// The phone's long-press menu puts the most common changes first.
 fn phone_menu(
     menu: PopupMenu,
     task: &Task,
@@ -229,16 +187,9 @@ fn phone_menu(
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
-    let copy = item.clone();
-    let copy_menu = move |menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
-        menu.item(copy("Castle link", TaskMenuAction::CopyCastleLink))
-            .item(copy("Wiki link", TaskMenuAction::CopyWikiLink))
-            .item(copy("Record ID", TaskMenuAction::CopyId))
-    };
+    let copy_link = item("Copy Castle link", TaskMenuAction::CopyCastleLink);
     if !can_edit {
-        return menu
-            .item(item("Open note", TaskMenuAction::Open))
-            .submenu("Copy", window, cx, copy_menu);
+        return menu.item(copy_link);
     }
     let done = task.status == TaskStatus::Done;
     let status = task.status;
@@ -276,8 +227,7 @@ fn phone_menu(
         })
     })
     .separator()
-    .item(item("Open note", TaskMenuAction::Open))
-    .submenu("Copy", window, cx, copy_menu)
+    .item(copy_link)
     .separator()
     // The phone deletes at once and offers Undo.
     .item(item("Move to Trash", TaskMenuAction::Delete).danger())

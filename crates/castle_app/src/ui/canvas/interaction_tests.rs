@@ -160,7 +160,10 @@ fn position(
 
 #[gpui::test]
 fn canvas_sidebar_can_start_creation_without_moving_the_board(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestQueryExt;
+
     let (app, cx, _fixture) = canvas_window(cx);
+    cx.update(|window, _| assert!(window.try_find_by_label("Refresh canvases").is_none()));
     let bounds = |cx: &gpui::VisualTestContext| {
         cx.read(|cx| app.read(cx).canvas.active.as_ref().unwrap().scroll.bounds())
     };

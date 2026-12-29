@@ -185,13 +185,20 @@ fn status_picker_cancels_confirms_and_saves_on_reopen(cx: &mut gpui::TestAppCont
     let snapshot = exercise_tasks(cx, |app, cx, session| {
         cx.simulate_keystrokes("shift-f10");
         cx.run_until_parked();
-        cx.update(|window, cx| window.render_frame(cx));
-        cx.simulate_keystrokes("down down down down enter");
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("open-task-note").is_none());
+            let menu = window.within("popup-menu");
+            for label in ["Open", "Copy wiki link", "Copy record ID"] {
+                assert!(menu.try_find_by_label(label).is_none());
+            }
+        });
+        cx.simulate_keystrokes("down enter");
         cx.run_until_parked();
         cx.update(|window, cx| {
             assert_eq!(
                 cx.read_from_clipboard().and_then(|item| item.text()),
-                Some("task_explore_castle".to_owned())
+                Some("castle://app/note/tasks/explore_castle".to_owned())
             );
             assert!(app.read(cx).task_list_focus.is_focused(window));
             app.update(cx, |app, cx| {
@@ -206,20 +213,17 @@ fn status_picker_cancels_confirms_and_saves_on_reopen(cx: &mut gpui::TestAppCont
             });
             window.render_frame(cx);
         });
-        let card = cx
-            .debug_bounds("task-card-task_explore_castle")
-            .unwrap()
-            .center();
+        let card = cx.debug_bounds("task-card-task_next").unwrap().center();
         cx.simulate_mouse_down(card, gpui::MouseButton::Right, Default::default());
         cx.simulate_mouse_up(card, gpui::MouseButton::Right, Default::default());
         cx.run_until_parked();
         cx.update(|window, cx| window.render_frame(cx));
-        cx.simulate_keystrokes("down down enter");
+        cx.simulate_keystrokes("down enter");
         cx.run_until_parked();
         cx.update(|window, cx| {
             assert_eq!(
                 cx.read_from_clipboard().and_then(|item| item.text()),
-                Some("castle://app/note/tasks/explore_castle".to_owned())
+                Some("castle://app/note/tasks/next".to_owned())
             );
             app.update(cx, |app, cx| {
                 let mut preferences = app.library_state.preferences().clone();
@@ -237,7 +241,7 @@ fn status_picker_cancels_confirms_and_saves_on_reopen(cx: &mut gpui::TestAppCont
         cx.simulate_keystrokes("shift-f10");
         cx.run_until_parked();
         cx.update(|window, cx| window.render_frame(cx));
-        cx.simulate_keystrokes("down down down down down enter");
+        cx.simulate_keystrokes("down down enter");
         cx.run_until_parked();
         let picker = app.read_with(cx, |app, _| {
             app.tasks.form.as_ref().unwrap().status_picker.clone()

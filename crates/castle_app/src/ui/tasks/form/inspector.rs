@@ -87,7 +87,6 @@ impl CastleApp {
         editable: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        let open = Route::Note(task.note_id.clone());
         div()
             .flex_none()
             .h(px(48.))
@@ -98,13 +97,6 @@ impl CastleApp {
             .items_center()
             .child(self.inspector_status(task, editable, cx))
             .child(div().flex_1())
-            .child(
-                panel_button("open-task-note", "document", "Open note", cx)
-                    .disabled(layout == PanelLayout::Closing)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.follow_reader_route(open.clone(), None, window, cx)
-                    })),
-            )
             .child(self.inspector_actions(task, editable, cx))
             .when(layout == PanelLayout::Sidebar, |row| {
                 row.child(
