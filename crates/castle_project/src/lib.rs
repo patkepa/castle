@@ -29,6 +29,7 @@ pub use sync::{CloudPoller, SyncUpdate, Transfer};
 
 use anyhow::{Context, Result, bail, ensure};
 use castle_sync::is_drawing;
+use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 use tokio::runtime::Runtime;
 use turso::{Builder, Connection, params};
@@ -740,8 +741,10 @@ impl Project {
         only: Option<&str>,
         mut sources: Option<&mut BTreeMap<PathBuf, String>>,
     ) -> Result<()> {
-        // Only the first compilation consumes these strings. Bound the
-        // extra memory for large projects and read any remaining files normally.
+        // Keep database reads and directory creation in order. Only independent
+        // text writes run in parallel, and all finish before publishing the tree.
+        let mut texts = Vec::new();
+        let mut pending_bytes = 0;
         let mut budget = 32 * 1024 * 1024;
         let mut rows =
             match only {
@@ -776,58 +779,38 @@ impl Project {
                 fs::create_dir_all(parent)?;
                 last_parent = parent.to_owned();
             }
-            let mut f = File::create_new(&dest)?;
             let size = u64::try_from(row.get::<i64>(2)?)?;
             let expected = row.get::<String>(4)?;
-            if live && kind == "binary" && media::mime(dest.to_str().unwrap_or("")).is_some() {
+            if kind == "text" {
+                let source = row.get::<String>(5)?;
+                pending_bytes += source.len();
+                texts.push(TextFile {
+                    dest,
+                    source,
+                    size,
+                    expected,
+                    modified_ns: row.get(3)?,
+                });
+                if texts.len() == 512 || pending_bytes >= 2 * 1024 * 1024 {
+                    write_text_batch(&mut texts, sources.as_deref_mut(), &mut budget)?;
+                    pending_bytes = 0;
+                }
+                continue;
+            }
+            ensure!(kind == "binary", "Unknown project entry type");
+            if live && media::mime(dest.to_str().unwrap_or("")).is_some() {
                 write!(
-                    f,
+                    File::create_new(&dest)?,
                     "{} {expected} {size}",
                     self.marker.as_deref().context("Missing session marker")?
                 )?;
                 continue;
             }
-            let mut writer = HashWriter {
-                out: &mut f,
-                hash: Sha256::new(),
-            };
-            let text = match kind.as_str() {
-                "text" => {
-                    let source = row.get::<String>(5)?;
-                    writer.write_all(source.as_bytes())?;
-                    Some(source)
-                }
-                "binary" => {
-                    copy_bytes(&self.db, &expected, 0, size, &mut writer).await?;
-                    None
-                }
-                _ => bail!("Unknown project entry type"),
-            };
-            ensure!(
-                format!("{:x}", writer.hash.finalize()) == expected && f.metadata()?.len() == size,
-                "Project entry integrity check failed for {}",
-                dest.display()
-            );
-            let ns = row.get::<i64>(3)?;
-            let dur = Duration::from_nanos(ns.unsigned_abs());
-            let time = if ns < 0 {
-                UNIX_EPOCH - dur
-            } else {
-                UNIX_EPOCH + dur
-            };
-            f.set_times(FileTimes::new().set_modified(time))?;
-            if let (Some(sources), Some(text)) = (&mut sources, text)
-                && text.len() <= budget
-                && matches!(
-                    dest.extension().and_then(|ext| ext.to_str()),
-                    Some("md" | "mdx")
-                )
-            {
-                budget -= text.len();
-                sources.insert(dest, text);
-            }
+            let mut writer = HashWriter::create(&dest)?;
+            copy_bytes(&self.db, &expected, 0, size, &mut writer).await?;
+            writer.finish(&dest, size, &expected, row.get(3)?)?;
         }
-        Ok(())
+        write_text_batch(&mut texts, sources, &mut budget)
     }
 
     pub fn export(&self, dest: &Path) -> Result<()> {
@@ -860,11 +843,87 @@ impl Project {
     }
 }
 
-struct HashWriter<'a> {
-    out: &'a mut File,
+struct TextFile {
+    dest: PathBuf,
+    source: String,
+    size: u64,
+    expected: String,
+    modified_ns: i64,
+}
+
+impl TextFile {
+    fn write(&self) -> Result<()> {
+        let mut writer = HashWriter::create(&self.dest)?;
+        writer.write_all(self.source.as_bytes())?;
+        writer.finish(&self.dest, self.size, &self.expected, self.modified_ns)
+    }
+}
+
+fn write_text_batch(
+    files: &mut Vec<TextFile>,
+    sources: Option<&mut BTreeMap<PathBuf, String>>,
+    budget: &mut usize,
+) -> Result<()> {
+    if files.len() < 128 {
+        files.iter().try_for_each(TextFile::write)?;
+    } else if let Some(error) = files
+        .par_iter()
+        .with_min_len(64)
+        .find_map_first(|file| file.write().err())
+    {
+        return Err(error);
+    }
+    // Only the first compilation consumes these strings. Fill its cache
+    // in database order and let the compiler read remaining files normally.
+    if let Some(sources) = sources {
+        for file in files.drain(..) {
+            if file.source.len() <= *budget
+                && matches!(
+                    file.dest.extension().and_then(|ext| ext.to_str()),
+                    Some("md" | "mdx")
+                )
+            {
+                *budget -= file.source.len();
+                sources.insert(file.dest, file.source);
+            }
+        }
+    } else {
+        files.clear();
+    }
+    Ok(())
+}
+
+struct HashWriter {
+    out: File,
     hash: Sha256,
 }
-impl Write for HashWriter<'_> {
+
+impl HashWriter {
+    fn create(dest: &Path) -> Result<Self> {
+        Ok(Self {
+            out: File::create_new(dest)?,
+            hash: Sha256::new(),
+        })
+    }
+
+    fn finish(self, dest: &Path, size: u64, expected: &str, modified_ns: i64) -> Result<()> {
+        ensure!(
+            format!("{:x}", self.hash.finalize()) == expected && self.out.metadata()?.len() == size,
+            "Project entry integrity check failed for {}",
+            dest.display()
+        );
+        let duration = Duration::from_nanos(modified_ns.unsigned_abs());
+        let time = if modified_ns < 0 {
+            UNIX_EPOCH - duration
+        } else {
+            UNIX_EPOCH + duration
+        };
+        self.out.set_times(FileTimes::new().set_modified(time))?;
+        Ok(())
+    }
+}
+
+impl Write for HashWriter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         let n = self.out.write(buf)?;
         self.hash.update(&buf[..n]);

@@ -11,6 +11,7 @@ use castle_core::{build_index_projection, locale_compare, normalize_search_text}
 use castle_index::{
     IndexPublisher, IndexPublisherOptions, KnowledgeIndex, TursoKnowledgeIndex, create_library_key,
 };
+use rayon::prelude::*;
 
 use crate::{AppSnapshot, CatalogNote, SessionEpoch};
 
@@ -41,7 +42,8 @@ impl AppSnapshot {
         let entries = &self.compilation.search_index.entries;
         let normalized = self.normalized_search_entries.get_or_init(|| {
             entries
-                .iter()
+                .par_iter()
+                .with_min_len(128)
                 .map(|entry| normalize_search_text(&entry.text))
                 .collect()
         });

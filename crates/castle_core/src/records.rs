@@ -1,5 +1,6 @@
 use std::{
-    collections::HashMap,
+    cell::LazyCell,
+    collections::{HashMap, HashSet},
     path::Path,
     sync::{Arc, LazyLock},
 };
@@ -49,20 +50,18 @@ pub(crate) fn validate_records(
     notes: &[Arc<SourceNote>],
     library_root: &Path,
 ) -> Result<(usize, Vec<String>)> {
-    let notes_by_source = notes
-        .iter()
-        .map(|note| {
-            (
-                without_markdown_extension(&note.source_file).to_owned(),
-                note.as_ref(),
-            )
-        })
-        .collect::<HashMap<_, _>>();
-    validate_required_locations(&notes_by_source)?;
+    // Only records need path lookups. Plain note collections can be checked
+    // in one pass without allocating a second copy of every path.
+    let sources = LazyCell::new(|| {
+        notes
+            .iter()
+            .map(|note| without_markdown_extension(&note.source_file))
+            .collect::<HashSet<_>>()
+    });
     let mut count = 0;
     let mut warnings = Vec::new();
     for note in notes {
-        let record_type = first_string(note.frontmatter.get("type"));
+        let record_type = checked_record_type(&note.frontmatter, &note.source_file)?;
         if record_type.is_empty() || record_type == "project" {
             continue;
         }
@@ -103,7 +102,7 @@ pub(crate) fn validate_records(
         validate_links(
             &note.frontmatter,
             &note.source_file,
-            &notes_by_source,
+            &sources,
             library_root,
             "frontmatter",
             relation_fields(&record_type),
@@ -112,7 +111,7 @@ pub(crate) fn validate_records(
             collect_missing_relations(
                 &note.frontmatter,
                 &note.source_file,
-                &notes_by_source,
+                &sources,
                 library_root,
                 &mut warnings,
             )?;
@@ -128,16 +127,9 @@ pub(crate) fn validate_record_frontmatter(
     expected_note_id: &str,
     library_root: &Path,
 ) -> Result<()> {
-    let record_type = first_string(frontmatter.get("type"));
-    let required_type = required_record_type(source_file);
+    let record_type = checked_record_type(frontmatter, source_file)?;
     if record_type.is_empty() || record_type == "project" {
-        if let Some(required_type) = required_type {
-            bail!("{source_file}: type must be \"{required_type}\"");
-        }
         return Ok(());
-    }
-    if let Some(required_type) = required_type.filter(|required| *required != record_type) {
-        bail!("{source_file}: type must be \"{required_type}\"");
     }
     let Some((prefix, validator)) = RECORD_VALIDATORS.get(record_type.as_str()) else {
         bail!(
@@ -165,7 +157,7 @@ pub(crate) fn validate_record_frontmatter(
     validate_links(
         frontmatter,
         source_file,
-        &HashMap::new(),
+        &HashSet::new(),
         library_root,
         "frontmatter",
         relation_fields(&record_type),
@@ -220,14 +212,22 @@ impl NoteForm {
 }
 
 pub(crate) fn required_record_type(source_file: &str) -> Option<&'static str> {
-    let source = without_markdown_extension(source_file);
-    let segments = source.split('/').collect::<Vec<_>>();
-    match segments.as_slice() {
-        ["people", _] => Some("person"),
-        ["tasks", _] => Some("task"),
-        ["events", _, _] => Some("calendar_event"),
+    match source_file.split_once('/')? {
+        ("people", file) if !file.contains('/') => Some("person"),
+        ("tasks", file) if !file.contains('/') => Some("task"),
+        ("events", path) if path.matches('/').count() == 1 => Some("calendar_event"),
         _ => None,
     }
+}
+
+fn checked_record_type(frontmatter: &Value, source_file: &str) -> Result<String> {
+    let record_type = first_string(frontmatter.get("type"));
+    if let Some(expected) = required_record_type(source_file)
+        && record_type != expected
+    {
+        bail!("{source_file}: type must be \"{expected}\"");
+    }
+    Ok(record_type)
 }
 
 fn validate_record_location(record_type: &str, source_file: &str) -> Result<()> {
@@ -241,34 +241,6 @@ fn validate_record_location(record_type: &str, source_file: &str) -> Result<()> 
         _ => "its required Castle path",
     };
     bail!("{source_file}: {record_type} records must be stored under {required_root}")
-}
-
-fn validate_required_locations(notes: &HashMap<String, &SourceNote>) -> Result<()> {
-    let mut required = HashMap::<String, &'static str>::new();
-    for source in notes.keys() {
-        let segments = source.split('/').collect::<Vec<_>>();
-        match segments.as_slice() {
-            ["people", _] => {
-                required.insert(source.clone(), "person");
-            }
-            ["tasks", _] => {
-                required.insert(source.clone(), "task");
-            }
-            ["events", _, _] => {
-                required.insert(source.clone(), "calendar_event");
-            }
-            _ => {}
-        }
-    }
-    for (source, expected) in required {
-        let Some(note) = notes.get(&source) else {
-            bail!("{source}.md: required {expected} record is missing");
-        };
-        if first_string(note.frontmatter.get("type")) != expected {
-            bail!("{}: type must be \"{}\"", note.source_file, expected);
-        }
-    }
-    Ok(())
 }
 
 fn validate_person_coordinates(frontmatter: &Value, source: &str) -> Result<()> {
@@ -332,7 +304,7 @@ fn relation_fields(record_type: &str) -> &'static [&'static str] {
 fn link_target(
     value: &str,
     source: &str,
-    notes: &HashMap<String, &SourceNote>,
+    notes: &HashSet<&str>,
     library_root: &Path,
     field: &str,
 ) -> Result<(String, bool)> {
@@ -344,7 +316,7 @@ fn link_target(
         .trim_start_matches('/')
         .trim_end_matches(".md")
         .to_owned();
-    let exists = notes.contains_key(&target)
+    let exists = notes.contains(target.as_str())
         || library_root.join(&target).exists()
         || library_root.join(format!("{target}.md")).exists()
         || library_root.join(format!("{target}.mdx")).exists();
@@ -354,7 +326,7 @@ fn link_target(
 fn collect_missing_relations(
     frontmatter: &Value,
     source: &str,
-    notes: &HashMap<String, &SourceNote>,
+    notes: &HashSet<&str>,
     library_root: &Path,
     warnings: &mut Vec<String>,
 ) -> Result<()> {
@@ -379,7 +351,7 @@ fn collect_missing_relations(
 fn validate_links(
     value: &Value,
     source: &str,
-    notes: &HashMap<String, &SourceNote>,
+    notes: &HashSet<&str>,
     library_root: &Path,
     field: &str,
     skipped: &[&str],

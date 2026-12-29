@@ -360,6 +360,7 @@ fn compile_overrides(
         Some(Reuse {
             previous,
             positions: None,
+            same_ids_and_paths: true,
         }),
     )?;
     log_compile_phase("compile_source_overrides_total", compile_started);
@@ -386,11 +387,12 @@ pub fn compile_changed_sources(
 struct Reuse<'a> {
     previous: &'a CastleCompilation,
     positions: Option<HashMap<&'a str, usize>>,
+    same_ids_and_paths: bool,
 }
 
 impl<'a> Reuse<'a> {
-    fn new(previous: &'a CastleCompilation, count: usize) -> Self {
-        let positions = (previous.source_notes.len() != count).then(|| {
+    fn new(previous: &'a CastleCompilation, sources: &[Arc<SourceNote>]) -> Self {
+        let positions = (previous.source_notes.len() != sources.len()).then(|| {
             previous
                 .source_notes
                 .iter()
@@ -398,9 +400,14 @@ impl<'a> Reuse<'a> {
                 .map(|(i, note)| (note.source_file.as_str(), i))
                 .collect()
         });
+        let same_ids_and_paths = positions.is_none()
+            && previous.source_notes.iter().zip(sources).all(|(a, b)| {
+                Arc::ptr_eq(a, b) || (a.id == b.id && a.source_file == b.source_file)
+            });
         Self {
             previous,
             positions,
+            same_ids_and_paths,
         }
     }
 
@@ -480,7 +487,7 @@ fn compile_notes(
         Some(old) => old.asset_files.clone(),
         None => list_asset_files(&library_root)?,
     };
-    let reuse = previous.map(|old| Reuse::new(old, source_notes.len()));
+    let reuse = previous.map(|old| Reuse::new(old, &source_notes));
     log_compile_phase("records_and_assets", records_started);
     let wiki_links_started = Instant::now();
     let note_links = Arc::new(OnceLock::new());
@@ -527,15 +534,8 @@ fn compile_notes(
     let connections_started = Instant::now();
     // Titles and aliases can change the rendered links, but leave ordinary
     // Markdown targets, IDs and the order used for suggestions intact.
-    let stable = previous.filter(|old| {
-        old.source_notes.len() == source_notes.len()
-            && old
-                .source_notes
-                .iter()
-                .zip(&source_notes)
-                .all(|(a, b)| a.id == b.id && a.source_file == b.source_file)
-    });
-    if let Some(old) = stable {
+    if let Some(reuse) = reuse.as_ref().filter(|reuse| reuse.same_ids_and_paths) {
+        let old = reuse.previous;
         let changed = notes
             .iter()
             .zip(&old.compiled_notes)
@@ -683,18 +683,27 @@ fn finalize_compilation(
         })
         .collect::<Result<Vec<_>>>()?;
     let catalog_notes = notes
-        .iter()
+        .par_iter()
+        .with_min_len(128)
         .zip(&note_resources)
         .map(|(note, resource)| to_catalog_note(note, &resource.content_path))
         .collect::<Vec<_>>();
-    let source_files_by_note_id = notes
-        .iter()
-        .map(|note| (note.id.clone(), note.source_file.clone()))
-        .collect();
+    let source_files_by_note_id =
+        if let Some(reuse) = reuse.as_ref().filter(|r| r.same_ids_and_paths) {
+            Arc::clone(&reuse.previous.source_files_by_note_id)
+        } else {
+            Arc::new(
+                notes
+                    .iter()
+                    .map(|note| (note.id.clone(), note.source_file.clone()))
+                    .collect(),
+            )
+        };
     let search_index = SearchIndex {
         generated_at: generated_at.clone(),
         entries: notes
-            .iter()
+            .par_iter()
+            .with_min_len(128)
             .map(|note| SearchEntry {
                 id: note.id.clone(),
                 text: note.search_text.clone(),
@@ -1796,6 +1805,27 @@ mod tests {
     }
 
     #[test]
+    fn untyped_notes_in_record_locations_fail_before_domain_projection() -> Result<()> {
+        for (file, expected) in [
+            ("tasks/check.mdx", "task"),
+            ("people/sam.md", "person"),
+            ("events/2026/meet.md", "calendar_event"),
+        ] {
+            let root = tempfile::tempdir()?;
+            let path = root.path().join(file);
+            fs::create_dir_all(path.parent().unwrap())?;
+            fs::write(path, "# Ordinary note")?;
+            let error =
+                compile_library(&CompileOptions::new(root.path(), root.path())).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!("{file}: type must be \"{expected}\"")
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn library_collections_exclude_records_and_legacy_shortcuts() {
         let root = tempfile::tempdir().unwrap();
         let library = root.path().join("library");
@@ -1876,6 +1906,7 @@ mod tests {
             assert_eq!(resource.content.id, format!("notes/{i:03}"));
             assert_eq!(resource.content.content, format!("Body {i}"));
             assert_eq!(library.knowledge_base.notes[i].id, resource.content.id);
+            assert_eq!(library.search_index.entries[i].id, resource.content.id);
         }
         for file in ["299.md", "004.md"] {
             fs::write(notes.join(file), "---\ninvalid: [\n---\n")?;
@@ -2139,6 +2170,10 @@ mod tests {
             );
             assert!(Arc::ptr_eq(&original.note_links, &next.note_links));
             assert!(Arc::ptr_eq(
+                &original.source_files_by_note_id,
+                &next.source_files_by_note_id
+            ));
+            assert!(Arc::ptr_eq(
                 &original.note_resources[3],
                 &next.note_resources[3]
             ));
@@ -2269,7 +2304,7 @@ mod tests {
             })).collect::<Vec<_>>(),
             "diagnostics": compilation.diagnostics,
             "stats": compilation.stats,
-            "sourceFiles": compilation.source_files_by_note_id,
+            "sourceFiles": compilation.source_files_by_note_id.as_ref(),
         })
     }
 }

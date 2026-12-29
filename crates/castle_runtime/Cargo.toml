@@ -15,6 +15,7 @@ castle-contracts = { path = "../castle_contracts" }
 castle-core = { path = "../castle_core" }
 castle-index = { path = "../castle_index" }
 chrono.workspace = true
+rayon.workspace = true
 tokio = { workspace = true, features = ["sync", "time", "process", "io-util"] }
 serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
