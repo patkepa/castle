@@ -342,7 +342,7 @@ impl CastleApp {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let (layout, tools, toolbars) = self.canvas_toolbars(active, window, cx);
+        let (layout, toolbars) = self.canvas_toolbars(active, window, cx);
         div()
             .flex()
             .flex_col()
@@ -350,7 +350,7 @@ impl CastleApp {
             .min_h_0()
             .min_w_0()
             .gap(px(GAP))
-            .child(self.board_course(active, tools, cx))
+            .child(self.board_course(active, cx))
             .when(self.canvas.confirm_reload, |canvas| {
                 canvas.child(
                     self.canvas_message("Discard your unsaved changes and open the saved canvas?")
@@ -373,7 +373,7 @@ impl CastleApp {
                     .child(self.render_canvas_surface(library, active, &layout.insets, window, cx))
                     .when_some(layout.zoom_bottom, |stage, bottom| {
                         stage.child(
-                            self.zoom_stones(active, active.fit(), cx)
+                            self.zoom_stones(active, cx)
                                 .absolute()
                                 .right(px(14.))
                                 .bottom(bottom)

@@ -186,14 +186,14 @@ impl CastleApp {
                             .relative()
                             .flex_1()
                             .overflow_hidden()
-                            .child(self.brick.keep(false))
+                            .child(self.home_castle(false))
                             .child(
                                 div()
                                     .absolute()
                                     .left(px(22.))
                                     .bottom(px(26.))
                                     .w(px(380.))
-                                    .max_w(gpui::relative(0.85))
+                                    .max_w(relative(0.52))
                                     .child(
                                         div()
                                             .font_family(HEAD_FONT)

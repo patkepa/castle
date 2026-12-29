@@ -133,7 +133,7 @@ fn the_draft_caret_takes_the_white_from_a_selected_card(cx: &mut gpui::TestAppCo
         cx.update(|window, cx| window.click("new-task", cx));
         cx.simulate_input("Review");
         settle(cx);
-        let row = stone(cx, "task-entry-row");
+        let dialog = stone(cx, "new-task-dialog");
         assert!(white(cx).is_empty());
         cx.update(|window, cx| {
             let form = app.read(cx).tasks.form.as_ref().unwrap();
@@ -145,7 +145,7 @@ fn the_draft_caret_takes_the_white_from_a_selected_card(cx: &mut gpui::TestAppCo
                     .brick
                     .is_on(&crate::ui::brick::Place::Caret(input.entity_id().as_u64()))
             );
-            assert!(row.contains(&window.find("submit-task-form").bounds().center()));
+            assert!(dialog.contains(&window.find("submit-task-form").bounds().center()));
         });
     });
 }
@@ -433,8 +433,8 @@ fn a_dragged_task_keeps_its_mark_visible_on_dark_ground(cx: &mut gpui::TestAppCo
                     .expect("completed task mark")
             })
         };
-        let light: Hsla = rgb(STILL).into();
-        let dark: Hsla = rgb(crate::ui::brick::SOFT_INK).into();
+        let light: Hsla = rgb(SUCCESS).into();
+        let dark: Hsla = rgb(StatusTone::Success.ink(true)).into();
         let original = stone(cx, row);
         assert_eq!(mark(cx, original), light);
 

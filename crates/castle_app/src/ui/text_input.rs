@@ -124,6 +124,7 @@ pub(crate) struct TextInput {
     fill_width: bool,
     /// Draws a single-line input as bare text, without a field's frame.
     plain: bool,
+    horizontal_offset: Pixels,
     brick: Option<Brick>,
 }
 
@@ -143,6 +144,7 @@ impl TextInput {
             selection_reversed: false,
             fill_width: false,
             plain: false,
+            horizontal_offset: px(0.),
             brick: None,
             marked_range: None,
             kind,
@@ -999,7 +1001,9 @@ impl gpui::Render for TextInput {
                             })
                             .text_size(px(UI_SIZE))
                     })
-                    .when(self.plain, |element| element.h_auto().w_full())
+                    .when(self.plain, |element| {
+                        element.h_auto().w_full().overflow_hidden()
+                    })
                     .text_color(rgb(if self.content.is_empty() { MUTED } else { TEXT }))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1085,6 +1089,7 @@ struct TextLineElement {
 
 struct LinePrepaintState {
     line: Option<ShapedLine>,
+    horizontal_offset: Pixels,
     byte_range: Range<usize>,
     cursor: Option<PaintQuad>,
     selection: Option<PaintQuad>,
@@ -1191,6 +1196,22 @@ impl Element for TextLineElement {
             .cursor_offset()
             .saturating_sub(byte_range.start)
             .min(shaped.text.len());
+        // A long task title scrolls just enough to keep the active end of
+        // the selection and the block caret inside the field.
+        let horizontal_offset = if input.plain && input.focus_handle.is_focused(window) {
+            let available = (bounds.size.width - px(9.)).max(px(0.));
+            let x = shaped.x_for_index(local_cursor);
+            input
+                .horizontal_offset
+                .min(shaped.width - available)
+                .max(x - available)
+                .max(px(0.))
+                .min(x)
+        } else {
+            px(0.)
+        };
+        let mut bounds = bounds;
+        bounds.origin.x -= horizontal_offset;
         let cursor = (input.selected_range.is_empty()
             && input.line_for_offset(input.cursor_offset()) == self.line)
             .then(|| {
@@ -1260,6 +1281,7 @@ impl Element for TextLineElement {
             .collect();
         LinePrepaintState {
             line: Some(shaped),
+            horizontal_offset,
             byte_range,
             cursor,
             selection,
@@ -1295,6 +1317,10 @@ impl Element for TextLineElement {
             window.paint_quad(selection);
         }
         let line = prepaint.line.take().expect("text line must be shaped");
+        // Mouse hit testing and IME positions use this same painted origin.
+        let mut bounds = bounds;
+        bounds.origin.x -= prepaint.horizontal_offset;
+        bounds.size.width += prepaint.horizontal_offset;
         line.paint(
             bounds.origin,
             window.line_height(),
@@ -1320,6 +1346,7 @@ impl Element for TextLineElement {
         }
         let byte_range = prepaint.byte_range.clone();
         self.input.update(cx, |input, _| {
+            input.horizontal_offset = prepaint.horizontal_offset;
             input.line_layouts.insert(
                 self.line,
                 CachedLine {

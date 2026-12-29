@@ -41,6 +41,12 @@ fn exercise_list(
     let cache = temp.path().join("cache");
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     fs::create_dir_all(library.join("tasks")).unwrap();
+    fs::create_dir_all(library.join("people")).unwrap();
+    for (key, name, alias) in [("alex", "Alex", "Sandy"), ("zoe", "Zoë", "Z")] {
+        fs::write(library.join(format!("people/{key}.md")), format!(
+            "---\ntype: person\nschema_version: 1\nid: person_{key}\nname: {name}\naliases: [{alias}]\nlocation: Unknown\nalignment: [friend]\nrelation: positive\nknown_from: [community]\n---\n\n# {name}\n"
+        )).unwrap();
+    }
     let path = library.join("tasks/explore_castle.md");
     fs::write(
             &path,
@@ -285,7 +291,8 @@ fn status_picker_cancels_confirms_and_saves_on_reopen(cx: &mut gpui::TestAppCont
                 .focus_handle(cx)
                 .focus(window, cx);
         });
-        cx.simulate_keystrokes("tab");
+        // The group suggestions button follows the editable group name.
+        cx.simulate_keystrokes("tab tab");
         cx.update(|window, _| assert!(trigger.is_focused(window)));
         cx.simulate_keystrokes("enter");
         cx.simulate_keystrokes("down");
@@ -436,13 +443,14 @@ fn quick_add_saves_on_return_and_more_keeps_the_draft(cx: &mut gpui::TestAppCont
         cx.update(|window, cx| {
             window.render_frame(cx);
             window.click("new-task", cx);
-            assert!(window.try_find("task-status").is_none());
+            assert_eq!(window.find("task-status").value(), Some("To do"));
+            assert!(window.try_find("task-deadline").is_none());
             assert!(
                 window.find("submit-task-form").bounds().bottom() <= window.viewport_size().height
             );
             window.input("Plan a trip tomorrow 9am #travel", cx);
             window.click("expand-task-form", cx);
-            assert!(window.try_find("task-status").is_some());
+            assert!(window.try_find("task-deadline").is_some());
             let form = app.read(cx).tasks.form.as_ref().unwrap();
             let fields = form.fields(cx).unwrap();
             assert_eq!(fields.title, "Plan a trip");
@@ -466,12 +474,16 @@ fn quick_add_saves_on_return_and_more_keeps_the_draft(cx: &mut gpui::TestAppCont
 }
 
 #[gpui::test]
-fn task_entry_stays_above_the_list_and_releases_it_on_cancel(cx: &mut gpui::TestAppContext) {
+fn new_task_is_centered_and_leaves_the_list_in_place(cx: &mut gpui::TestAppContext) {
     exercise_tasks(cx, |app, cx, _| {
-        for width in [1120., 840.] {
-            cx.simulate_resize(gpui::size(px(width), px(660.)));
+        for (width, height) in [(1120., 660.), (840., 660.), (510., 420.)] {
+            cx.simulate_resize(gpui::size(px(width), px(height)));
             cx.update(|window, cx| {
+                cx.set_reduce_motion(true);
                 window.render_frame(cx);
+            });
+            let before = cx.debug_bounds("task-list-task_explore_castle").unwrap();
+            cx.update(|window, cx| {
                 window.click("new-task", cx);
                 window.input("Check the draft", cx);
                 window.render_frame(cx);
@@ -481,17 +493,27 @@ fn task_entry_stays_above_the_list_and_releases_it_on_cancel(cx: &mut gpui::Test
                         .is_focused(window)
                 );
             });
-            let row = cx.debug_bounds("task-entry-row").unwrap();
+            let dialog = cx.debug_bounds("new-task-dialog").unwrap();
             let task = cx.debug_bounds("task-list-task_explore_castle").unwrap();
-            assert!(row.bottom() <= task.top());
-            assert_eq!(row.left(), task.left());
-            assert_eq!(row.right(), task.right());
+            assert_eq!(task, before);
+            assert!(
+                (dialog.center().x - px(width * 0.5)).abs() <= px(1.),
+                "{dialog:?}"
+            );
+            assert!(
+                (dialog.center().y - px(height * 0.5)).abs() <= px(1.),
+                "{dialog:?}"
+            );
+            assert!(dialog.left() > px(0.) && dialog.top() > px(0.));
             cx.update(|window, cx| {
-                assert!(row.contains(&window.find("submit-task-form").bounds().center()));
+                assert!(dialog.contains(&window.find("submit-task-form").bounds().center()));
+                window.click("expand-task-form", cx);
+                assert!(window.find("submit-task-form").bounds().bottom() <= px(height));
                 window.click("cancel-task-form", cx);
                 window.render_frame(cx);
+                assert!(app.read(cx).task_list_focus.is_focused(window));
             });
-            assert!(cx.debug_bounds("task-entry-row").is_none());
+            assert!(cx.debug_bounds("new-task-dialog").is_none());
         }
     });
 }
@@ -636,6 +658,7 @@ fn task_list_draw_times(cx: &mut gpui::TestAppContext) {
 mod brick;
 mod browsing;
 mod drag;
+mod fields;
 
 #[gpui::test]
 fn task_form_recovers_partial_input_and_repeat_settings_before_save(cx: &mut gpui::TestAppContext) {

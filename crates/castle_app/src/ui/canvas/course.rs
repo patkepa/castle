@@ -1,45 +1,21 @@
-//! The row above a board: its tools, its title with who is here, and the
-//! zoom. What doesn't fit there floats over the board.
+//! Board title, presence, history, actions and zoom.
 
 use castle_runtime::{CanvasNodeKind, LiveView};
 use gpui::{
-    Anchor, Context, Div, Pixels, Stateful, anchored, deferred, div, prelude::*, px, relative, rgb,
+    Anchor, Context, Div, Stateful, anchored, deferred, div, prelude::*, px, relative, rgb,
 };
 use gpui_kit::component::{Disableable, Selectable, button::Button};
 
-use super::{CastleApp, OpenCanvas, PlacementTool, canvas_button, elements::tools};
+use super::{CastleApp, OpenCanvas, PlacementTool, canvas_button, toolbars::Palette};
 use crate::{
     theme::*,
     ui::{
         brick::aside,
         controls::{glyph_button, stone_button, words},
-        icons::glyph,
         motion::popover,
         panel::afloat,
     },
 };
-
-/// Which tools fit above a board.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Fit {
-    pub(super) cards: bool,
-    pub(super) pens: bool,
-    steps: bool,
-    pub(super) map: bool,
-}
-
-impl Fit {
-    /// Nothing is measured yet when a board opens.
-    pub(super) fn new(room: Pixels) -> Self {
-        let fits = |width: f32| room <= px(0.) || room >= px(width);
-        Self {
-            cards: fits(640.),
-            pens: fits(930.),
-            steps: fits(1060.),
-            map: fits(1110.),
-        }
-    }
-}
 
 /// Says who else is on a board.
 fn company(names: &[&str]) -> Option<String> {
@@ -52,8 +28,9 @@ fn company(names: &[&str]) -> Option<String> {
 }
 
 impl OpenCanvas {
-    pub(super) fn fit(&self) -> Fit {
-        Fit::new(self.scroll.bounds().size.width)
+    pub(super) fn compact_toolbar(&self) -> bool {
+        let width = self.scroll.bounds().size.width;
+        width > px(0.) && width < px(640.)
     }
 }
 
@@ -61,28 +38,24 @@ impl CastleApp {
     pub(super) fn board_course(
         &self,
         active: &OpenCanvas,
-        tools: Vec<Div>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let fit = active.fit();
         let course = self
             .course()
-            // Tool placement follows the measured board width on the next frame.
             // Keep the board height stable while the window is being resized.
             .flex_nowrap()
             .id("board-toolbar")
             .debug_selector(|| "board-toolbar".into());
         self.document_drag_source(course, cx)
-            .children(tools)
-            .child(self.board_stone(active, fit, cx))
+            .child(self.board_stone(active, cx))
             .when(
-                fit.cards && self.policy().show_canvas_zoom_controls,
-                |row| row.child(self.zoom_stones(active, fit, cx)),
+                !active.compact_toolbar() && self.policy().show_canvas_zoom_controls,
+                |row| row.child(self.zoom_stones(active, cx)),
             )
     }
 
     /// The title, or what to do next while something is under way.
-    fn board_stone(&self, active: &OpenCanvas, fit: Fit, cx: &mut Context<Self>) -> Div {
+    fn board_stone(&self, active: &OpenCanvas, cx: &mut Context<Self>) -> Div {
         let press = if self.on_tablet() || self.on_phone() {
             "Tap"
         } else {
@@ -113,7 +86,7 @@ impl CastleApp {
             tool(name, name, label, off)
                 .on_click(cx.listener(move |this, _, _, cx| this.canvas_history_step(redo, cx)))
         });
-        let find = fit.cards.then(|| {
+        let find = (!active.compact_toolbar()).then(|| {
             tool("canvas-find", "search", "Find on board", false)
                 .on_click(cx.listener(|this, _, w, cx| this.open_canvas_find(w, cx)))
         });
@@ -166,7 +139,7 @@ impl CastleApp {
                             .relative()
                             .child(more)
                             .when(active.document_menu, |spot| {
-                                spot.child(self.canvas_document_menu(active, fit, cx))
+                                spot.child(self.canvas_document_menu(active, cx))
                             }),
                     ),
             )
@@ -182,73 +155,7 @@ impl CastleApp {
         company(&here.map(|peer| peer.label.as_str()).collect::<Vec<_>>())
     }
 
-    /// The tools that place cards, and whether each is chosen.
-    pub(super) fn card_tools(
-        &self,
-        active: &OpenCanvas,
-        map: bool,
-        width: Pixels,
-        cx: &mut Context<Self>,
-    ) -> Vec<(Button, bool)> {
-        let button = |id: &'static str, shape: &str, label: &'static str, on: bool| {
-            let color = if on { TEXT } else { QUIET };
-            stone_button(id, cx)
-                .debug_selector(move || {
-                    if id == "canvas-add-element" {
-                        id.into()
-                    } else {
-                        format!("canvas-tool-{id}")
-                    }
-                })
-                .p_0()
-                .w(width)
-                .accessibility_label(label)
-                .tooltip(label)
-                .selected(on)
-                .toggled(on)
-                .child(glyph(shape, 15., color))
-        };
-        let tools = tools().filter_map(|spec| {
-            let label = match spec.tool {
-                PlacementTool::Map if map => "Pinned location",
-                PlacementTool::Map => return None,
-                _ => spec.shortcut?.1,
-            };
-            Some((spec.icon, label, Some(spec.tool)))
-        });
-        let mut stones = std::iter::once(("pointer", "Select (V)", None))
-            .chain(tools)
-            .map(|(shape, label, tool)| {
-                let on = active.tool == tool && active.drawing.tool.is_none();
-                let id = if tool.is_none() { "select" } else { shape };
-                let button = button(id, shape, label, on).on_click(cx.listener(
-                    move |this, _, window, cx| {
-                        if let Some(tool) = tool {
-                            this.select_element_tool(tool, cx);
-                        } else {
-                            this.choose_canvas_tool(None, cx);
-                        }
-                        if let Some(active) = &this.canvas.active {
-                            active.focus.focus(window, cx)
-                        }
-                    },
-                ));
-                (button, on)
-            })
-            .collect::<Vec<_>>();
-        let label = if active.drawing.tool.is_some() {
-            "Add element"
-        } else {
-            "Add element (A)"
-        };
-        let more = button("canvas-add-element", "plus", label, false).on_click(
-            cx.listener(|this, _, window, cx| this.open_element_picker(None, window, cx)),
-        );
-        stones.push((more, false));
-        stones
-    }
-
-    pub(super) fn zoom_stones(&self, active: &OpenCanvas, fit: Fit, cx: &mut Context<Self>) -> Div {
+    pub(super) fn zoom_stones(&self, active: &OpenCanvas, cx: &mut Context<Self>) -> Div {
         let zoom = |button: Button, factor: Option<f64>| {
             button.on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(active) = &mut this.canvas.active
@@ -259,7 +166,7 @@ impl CastleApp {
             }))
         };
         let step = |id, name, label, factor| {
-            fit.steps
+            (!active.compact_toolbar())
                 .then(|| zoom(glyph_button(id, name, label, false, cx), Some(factor)))
         };
         let label = "Reset zoom to 100%";
@@ -297,15 +204,19 @@ impl CastleApp {
     fn canvas_document_menu(
         &self,
         active: &OpenCanvas,
-        fit: Fit,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let item = |id: &'static str, label: &'static str, act: MenuAction| {
-            canvas_button(id, label, false).on_click(cx.listener(move |this, _, window, cx| {
-                this.close_canvas_menu(cx);
-                act(this, window, cx);
-            }))
+            canvas_button(id, label, false)
+                .debug_selector(move || id.into())
+                .aria_label(label)
+                .min_h(self.metrics().menu_row)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.close_canvas_menu(cx);
+                    act(this, window, cx);
+                }))
         };
+        let [elements, drawing] = self.library_state.canvas_tools_visible();
         let discards = active.dirty(cx) && !active.saving && !self.canvas.importing;
         let menu = afloat(div())
             .debug_selector(|| "canvas-document-menu".into())
@@ -315,11 +226,29 @@ impl CastleApp {
             .flex()
             .flex_col()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_canvas_menu(cx)))
-            .when(!fit.cards, |menu| {
+            .when(active.compact_toolbar(), |menu| {
                 menu.child(item("canvas-find", "Find on board", |this, window, cx| {
                     this.open_canvas_find(window, cx)
                 }))
             })
+            .child(item(
+                "canvas-toggle-elements",
+                if elements {
+                    "Hide element tools"
+                } else {
+                    "Show element tools"
+                },
+                |this, window, cx| this.toggle_canvas_palette(Palette::Elements, window, cx),
+            ))
+            .child(item(
+                "canvas-toggle-drawing",
+                if drawing {
+                    "Hide drawing tools"
+                } else {
+                    "Show drawing tools"
+                },
+                |this, window, cx| this.toggle_canvas_palette(Palette::Drawing, window, cx),
+            ))
             .when(!active.selected.is_empty(), |menu| {
                 let label = "Zoom to selection";
                 menu.child(item("canvas-fit-selection", label, |this, _, cx| {
@@ -392,21 +321,6 @@ pub(super) fn below(id: &'static str, anchor: Anchor, menu: Div) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn tools_leave_the_row_from_the_least_used_on() {
-        let fit = |width: f32| {
-            let fit = Fit::new(px(width));
-            [fit.cards, fit.pens, fit.steps, fit.map]
-        };
-        assert_eq!(fit(1200.), [true; 4]);
-        assert_eq!(fit(1080.), [true, true, true, false]);
-        assert_eq!(fit(950.), [true, true, false, false]);
-        assert_eq!(fit(700.), [true, false, false, false]);
-        assert_eq!(fit(390.), [false; 4]);
-        // Before the board is measured, it has the usual size.
-        assert_eq!(fit(0.), [true; 4]);
-    }
 
     #[test]
     fn everyone_on_the_board_is_named_or_counted() {

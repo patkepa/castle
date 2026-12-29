@@ -4,12 +4,13 @@ use gpui::{Corners, Role, relative};
 
 use super::{
     grid::{DAY_SHARE, day_base},
-    model::busy_days,
+    model::{busy_days, year_months},
     *,
 };
 use crate::ui::{
     brick::{CORNER, INK, OUTER_CORNER, Place},
     controls::stone_button,
+    ink::Page,
 };
 
 /// Months get narrower than this only when a single one fills the page.
@@ -29,19 +30,25 @@ impl CastleApp {
             .zip(NaiveDate::from_ymd_opt(year, 12, 31))
             .map(|(first, last)| busy_days(&library.calendar_events, &library.tasks, first, last))
             .unwrap_or_default();
-        div()
+        self.beside_ink_tools(Page::Calendar, div())
             .id("calendar-year-grid")
+            .debug_selector(|| "calendar-year-grid".into())
             .flex_1()
             .min_w_0()
             .min_h_0()
             .overflow_y_scroll()
             .child(
                 // Wraps to four, three, two or one month across.
-                div().min_h_full().flex().flex_wrap().gap(px(GAP)).children(
-                    (1..=12)
-                        .filter_map(|month| NaiveDate::from_ymd_opt(year, month, 1))
-                        .map(|month| self.year_month(month, &busy, sheet, cx)),
-                ),
+                div()
+                    .relative()
+                    .min_h_full()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(GAP))
+                    .children(
+                        year_months(year).map(|month| self.year_month(month, &busy, sheet, cx)),
+                    )
+                    .child(self.calendar_ink.overlay(View::Year)),
             )
             .into_any_element()
     }
@@ -107,6 +114,7 @@ impl CastleApp {
                 .rounded(CORNER)
                 .cursor_pointer()
                 .hover(|style| style.bg(rgb(HOVER)))
+                .child(self.calendar_ink.region(View::Year, Strip::Cell, date))
                 .children(place.map(|place: Place| self.brick.spot(place, CORNER)))
                 .child(small_day(date, busy.contains(&date), color))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -133,7 +141,14 @@ impl CastleApp {
                     .px(px(12.))
                     .pt(px(12.))
                     .pb(px(6.))
-                    .child(div().flex().pb(px(6.)).child(title))
+                    .child(
+                        div()
+                            .relative()
+                            .flex()
+                            .pb(px(6.))
+                            .child(self.calendar_ink.region(View::Year, Strip::Heading, month))
+                            .child(title),
+                    )
                     .child(
                         div()
                             .grid()

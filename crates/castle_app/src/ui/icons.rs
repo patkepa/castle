@@ -42,7 +42,15 @@ pub(super) fn row_icon(name: &str, color: u32) -> AnyElement {
 }
 
 /// Shapes cut from the same stone as everything else, on a grid of 14 units.
-const SHAPES: [(&str, &str); 18] = [
+const SHAPES: [(&str, &str); 20] = [
+    (
+        "shape/grip",
+        r##"<path d="M4 1.5h2v2H4zM8 1.5h2v2H8zM4 6h2v2H4zM8 6h2v2H8zM4 10.5h2v2H4zM8 10.5h2v2H8z"/>"##,
+    ),
+    (
+        "shape/move",
+        r##"<path d="M7 0l3 3H7.8v3.2H11V4l3 3-3 3V7.8H7.8V11H10l-3 3-3-3h2.2V7.8H3V10L0 7l3-3v2.2h3.2V3H4z"/>"##,
+    ),
     (
         "shape/send",
         r##"<path d="M7 1.200 12.200 6.400 11 7.600 7.900 4.500V12.800H6.100V4.500L3 7.600 1.800 6.400z"/>"##,

@@ -1,5 +1,10 @@
 //! Castle's standard GPUI Kit controls. Feature code owns the actions and state.
 
+mod people;
+mod picker;
+pub(super) use people::PeopleInput;
+pub(super) use picker::{MonthPicker, Picker, month_grid};
+
 use gpui::{
     Action, App, BoxShadow, Div, ElementId, Entity, FontWeight, MouseButton, SharedString, Window,
     div, prelude::*, px, rgb, rgba,
@@ -209,8 +214,8 @@ pub(super) fn completion_indicator(checked: bool) -> CheckboxIndicator {
         .size(px(16.))
         .rounded(px(4.))
         .border(px(1.5))
-        .border_color(rgb(if checked { ACCENT } else { MUTED }))
-        .when(checked, |mark| mark.bg(rgb(ACCENT)))
+        .border_color(rgb(if checked { SUCCESS } else { MUTED }))
+        .when(checked, |mark| mark.bg(rgb(SUCCESS)))
         .child(motion::check(checked, px(16.), RAISED))
 }
 

@@ -167,8 +167,12 @@ impl Page<'_> {
     }
 
     fn strokes(&mut self) -> Vec<Value> {
+        self.strokes_in("2026-12")
+    }
+
+    fn strokes_in(&mut self, month: &str) -> Vec<Value> {
         self.cx.run_until_parked();
-        let page = DrawingPage::Calendar("2026-12".into());
+        let page = DrawingPage::Calendar(month.into());
         self.session.client().drawings(page).unwrap().strokes
     }
 
@@ -242,18 +246,20 @@ fn calendar_pencil_cycles_with_alt_click_and_reopens_on_the_chosen_edge(cx: &mut
         assert!(page.shows("calendar-date"));
     });
     project.open(cx, FormFactor::Desktop, 980., 750., |page| {
+        page.choose(View::Year);
         assert!(!page.shows("calendar-draw"));
+        let full = page.cx.debug_bounds("calendar-year-grid").unwrap();
         page.click("calendar-actions");
         page.click("toggle-drawing-tools");
         page.receive_preferences();
         let area = page.cx.debug_bounds("calendar-ink-area").unwrap();
-        assert_eq!(
-            page.cx.debug_bounds("calendar-ink").unwrap().bottom(),
-            area.bottom() - px(14.)
-        );
+        let tools = page.cx.debug_bounds("calendar-ink").unwrap();
+        let grid = page.cx.debug_bounds("calendar-year-grid").unwrap();
+        assert_eq!(tools.bottom(), area.bottom() - px(14.));
+        assert_eq!(full.bottom(), area.bottom());
+        assert!(grid.bottom() <= tools.top());
         assert!(!page.shows("calendar-ink-pen"));
-        page.choose(View::Year);
-        assert!(!page.shows("calendar-draw"));
+        assert!(page.shows("calendar-draw"));
     });
 }
 
@@ -576,6 +582,12 @@ impl Page<'_> {
         )
     }
 
+    fn year_day(&mut self, date: &str) -> Spot {
+        self.cx.run_until_parked();
+        let id = format!("year-day-{date}").leak();
+        self.cx.debug_bounds(id).unwrap().center()
+    }
+
     fn touch(&mut self, phase: gpui::TouchPhase, position: Spot) {
         self.cx.simulate_event(gpui::TouchEvent {
             id: gpui::TouchId(1),
@@ -610,6 +622,37 @@ fn month_ink_keeps_its_distance_from_the_top_when_cells_grow(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn year_ink_follows_its_date_when_months_wrap_after_reopening(cx: &mut TestAppContext) {
+    let project = Project::new();
+    project.desktop(cx, 1240., |page| {
+        page.click("calendar-draw");
+        page.choose(View::Year);
+        assert!(page.shows("calendar-ink-pen"));
+        let line = [page.year_day("2026-04-14"), page.year_day("2026-04-16")];
+        page.draw(&line);
+        let strokes = page.strokes_in("2026-04");
+        assert_eq!(strokes.len(), 1);
+        assert_eq!(strokes[0]["pin"]["view"], "year");
+        assert_eq!(strokes[0]["pin"]["date"], "2026-04-14");
+        page.cx.simulate_keystrokes("cmd-z");
+        assert!(page.strokes_in("2026-04").is_empty());
+        page.cx.simulate_keystrokes("shift-cmd-z");
+        assert_eq!(page.strokes_in("2026-04"), strokes);
+        page.cx.simulate_keystrokes("escape");
+        page.click("year-day-2026-04-15");
+        assert!(page.shows("calendar-slot-2026-04-15-540"));
+    });
+    project.desktop(cx, 920., |page| {
+        page.choose(View::Year);
+        page.click("calendar-draw");
+        page.click("calendar-ink-eraser");
+        let middle = page.year_day("2026-04-15");
+        page.draw(&[middle]);
+        assert!(page.strokes_in("2026-04").is_empty());
+    });
+}
+
+#[gpui::test]
 fn a_day_at_a_month_edge_carries_its_ink_into_both_months(cx: &mut TestAppContext) {
     Project::new().desktop(cx, 1240., |page| {
         page.choose(View::Month);
@@ -619,19 +662,13 @@ fn a_day_at_a_month_edge_carries_its_ink_into_both_months(cx: &mut TestAppContex
         let line = [page.cell(day, 0.2, 60.), page.cell(day, 0.8, 60.)];
         page.draw(&line);
         assert!(page.strokes().is_empty());
-        let january = |page: &mut Page| {
-            page.cx.run_until_parked();
-            let month = DrawingPage::Calendar("2027-01".into());
-            let strokes = page.session.client().drawings(month).unwrap().strokes;
-            strokes.len()
-        };
-        assert_eq!(january(page), 1);
+        assert_eq!(page.strokes_in("2027-01").len(), 1);
         page.app
             .update(page.cx, |app, cx| app.step_calendar(true, cx));
         page.click("calendar-ink-eraser");
         let there = page.cell(day, 0.5, 60.);
         page.draw(&[there, there + point(px(2.), px(0.))]);
-        assert_eq!(january(page), 0);
+        assert!(page.strokes_in("2027-01").is_empty());
     });
 }
 

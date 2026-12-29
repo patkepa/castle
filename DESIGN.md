@@ -41,17 +41,39 @@ Always give the foreground layer the last opportunity to claim the white.
 | --- | --- |
 | Surfaces | A stone is a dark block on black. Separate stones with 3 px black gaps (`brick::GAP`). Use 4 px corners and 10 px at window corners. Only the white [lights nearby stones](crates/castle_app/src/ui/brick/light.rs). Omit decorative dividers and shadows. |
 | Type | Castle Sans 13.5/20 px for UI, Castle Head for headings, Castle Title for titles and Castle Mono for code. Use 16/27 px for [note text](crates/castle_app/src/ui/reading.rs) and `.figures()` for changing numbers. |
-| Color | Use [theme tokens](crates/castle_app/src/theme.rs) for all components. `TEXT`, `QUIET` and `MUTED` establish hierarchy. Keep primary buttons gray. Reserve `DANGER` for errors and destructive actions. Preserve media and user colors. |
+| Color | Use [theme tokens](crates/castle_app/src/theme.rs) for all components. `TEXT`, `QUIET` and `MUTED` establish hierarchy. Keep primary buttons gray. Preserve media and user colors. |
 | Controls | Reuse [Castle controls](crates/castle_app/src/ui/controls.rs), [wrapping toolbars](crates/castle_app/src/ui/brick/course.rs) and [panels and menus](crates/castle_app/src/ui/panel.rs). Keep actions reachable without hover. |
 | Details | Write [sentences](crates/castle_app/src/ui/sentence.rs) in gray. Brighten the words people can act on, as in “Due **Friday**. It should take **30 min**.” |
 | Status | Combine labels and [marks](crates/castle_app/src/ui/tasks/stone.rs). Blocked tasks crack, late dates sit lower and [running work](crates/castle_app/src/ui/brick/mark.rs) shows a moving cut. Keep states legible without color or motion. |
+
+## Status color
+
+Color the mark and the short phrase that explains it. Keep titles, branch
+names, counts beside headings and surrounding text neutral. Use
+[`StatusTone::ink(on_white)`](crates/castle_app/src/theme.rs) wherever the
+white can move. Choose the shade for the surface directly behind the mark.
+An overdue date on a card keeps its own dark background even on white.
+
+| Color | Meaning |
+| --- | --- |
+| Blue | In progress, working or syncing |
+| Violet | In review |
+| Amber | Blocked, waiting for input or offline |
+| Green | Done, connected or synced |
+| Red | Failed, overdue, conflicted or destructive |
+| Slate | Stopped or cancelled |
+| Gray | To do, draft or unknown |
+
+Use the same [task marks](crates/castle_app/src/ui/tasks/stone.rs) in
+lists, menus, Calendar and Canvas. In code changes, pair green and red
+with the addition and deletion signs.
 
 ## Motion and layout
 
 The [white block](crates/castle_app/src/ui/brick/block.rs) travels in horizontal
 strips, about 0.2 s between neighbors and 0.4 s across a window at the
 default [Glitch](crates/castle_app/src/ui/brick/glitch.rs) setting.
-Green and magenta appear only on moving edges. **Glitch Off** moves one piece.
+Reserve neon green and magenta for moving edges. **Glitch Off** moves one piece.
 **Reduce Motion** skips the trip. Inactive windows outline the selection.
 Offline sync dims the light. Stop requesting frames when movement ends.
 
@@ -60,8 +82,30 @@ inspector titles. Letters change weight briefly while keeping their positions
 and line breaks. When a task becomes unblocked, its crack closes and the title
 regains that space. Skip both effects with Glitch Off or Reduce Motion.
 
-A [new task](crates/castle_app/src/ui/tasks/form/entry.rs) starts above the list
-or board. Its caret takes the white. More opens the full editor on the same draft.
+On Mac and iPad, compose a [new task](crates/castle_app/src/ui/tasks/form/entry.rs)
+in a centered [dialog](crates/castle_app/src/ui/panel.rs). Keep the list or
+board in place beneath the dimmer. The title caret takes the white. Keep focus
+inside the dialog and scroll the fields between the header and actions. **More**
+expands the same draft. Return focus to the task browser on dismissal.
+
+Keep the [Canvas palettes](crates/castle_app/src/ui/canvas/toolbars.rs)
+on the board at every width. Put a grip and a close button at opposite ends.
+During a [drag](crates/castle_app/src/ui/ink/dock/drag.rs), keep the palette
+dark, outline it and change the grip to a move icon. Use a thinner outline on
+the other palette when the two would swap places. Clear both outlines on
+release or cancellation.
+
+In Calendar's [Year view](crates/castle_app/src/ui/calendar/year.rs), keep
+the grid and its drawing surface clear of the [pencil](crates/castle_app/src/ui/ink/dock.rs).
+Reserve the same space along the chosen edge when the tools open or close
+so the dates stay in place. Give the space back when the tools are hidden.
+
+Use the shared [date and time pickers](crates/castle_app/src/ui/controls/picker.rs)
+for schedules and birthdays. Show the value beside its icon. Choose a day or
+confirm a time to change the field. Offer **Clear** for optional values.
+In [People fields](crates/castle_app/src/ui/controls/people.rs), keep selected
+names visible above the search box. Return adds the highlighted match and
+leaves the form open.
 
 In [Agents](crates/castle_app/src/ui/coding/transcript/message.rs), give each
 message a full-width stone with the same body type and padding for both

@@ -5,7 +5,9 @@ use super::{Action, Tools, tools};
 use crate::ui::CastleApp;
 use castle_runtime::{DrawingEdge as Edge, UpdateViewPreference, ViewPreferences};
 pub(in crate::ui) use drag::Dock;
-use gpui::{App, Context, Div, Window, div, prelude::*, px};
+use gpui::{App, Context, Div, Pixels, Window, div, prelude::*, px};
+
+const MARGIN: Pixels = px(14.);
 
 #[derive(Clone, Copy)]
 pub(in crate::ui) enum Page {
@@ -49,6 +51,26 @@ pub(in crate::ui) fn next_edge(edge: Edge) -> Edge {
 }
 
 impl CastleApp {
+    /// Keep small targets clear of the pencil even when the tools are closed.
+    pub(in crate::ui) fn beside_ink_tools(&self, page: Page, body: Div) -> Div {
+        let (visible, edge) = page.settings(self.library_state.preferences());
+        if !visible {
+            return body;
+        }
+        // One button, the panel's padding and the margin at the edge.
+        let inset = self.ink_button_size() + px(8.) + MARGIN;
+        match edge {
+            Edge::Left => body.ml(inset),
+            Edge::Right => body.mr(inset),
+            Edge::Top => body.mt(inset),
+            Edge::Bottom => body.mb(inset),
+        }
+    }
+
+    fn ink_button_size(&self) -> Pixels {
+        self.metrics().canvas_action + px(8.)
+    }
+
     pub(in crate::ui) fn floating_ink_tools(
         &self,
         page: Page,
@@ -71,7 +93,7 @@ impl CastleApp {
         let edge = state.edge(saved);
         let horizontal = matches!(edge, Edge::Top | Edge::Bottom);
         let action = self.metrics().canvas_action;
-        let size = action + px(8.);
+        let size = self.ink_button_size();
         // Wrap the four tools to leave room for color, size and the close
         // button. The margins, padding and dividers take another 50 px.
         let length = if horizontal {
@@ -102,7 +124,7 @@ impl CastleApp {
         );
         let bar = tools::Toolbar::new(tools, name, action, act);
         let rail = bar.rail(columns, horizontal, Some(button));
-        let mut room = state.room - gpui::size(px(28.), px(28.));
+        let mut room = state.room - gpui::size(MARGIN * 2., MARGIN * 2.);
         let inset = size * (4 / along_edge) as f32 + px(16.);
         if horizontal {
             room.height -= inset;
@@ -129,7 +151,7 @@ impl CastleApp {
             .flex()
             .items_center()
             .gap(px(8.))
-            .p(px(14.));
+            .p(MARGIN);
         // The palette always opens towards the inside of the page.
         let area = match edge {
             Edge::Right => area.flex_row_reverse(),

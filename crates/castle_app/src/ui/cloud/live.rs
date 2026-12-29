@@ -304,7 +304,8 @@ impl ProjectCloud {
 
     /// Keep connection problems visible even when someone else is here.
     pub(in crate::ui) fn presence_badge(&self) -> Div {
-        let attention = self.status.offline || self.status.conflicts;
+        let tone = self.status.tone;
+        let attention = matches!(tone, StatusTone::Danger | StatusTone::Waiting);
         let peers: &[LivePeer] = if attention { &[] } else { &self.peers };
         let summary = match peers {
             [] if self.sync_label() == "Offline · saved on device" => {
@@ -323,7 +324,7 @@ impl ProjectCloud {
             .min_w_0()
             .gap(px(6.))
             .when(self.linked() && peers.is_empty(), |badge| {
-                badge.child(mark(attention, QUIET))
+                badge.child(mark(tone == StatusTone::Progress, tone.ink(false)))
             })
             .children(peers.iter().take(3).map(|_| {
                 div()
@@ -337,7 +338,7 @@ impl ProjectCloud {
                     .min_w_0()
                     .truncate()
                     .text_size(px(UI_SIZE))
-                    .text_color(rgb(if attention { TEXT } else { MUTED }))
+                    .text_color(rgb(if attention { tone.ink(false) } else { MUTED }))
                     .child(summary),
             )
     }

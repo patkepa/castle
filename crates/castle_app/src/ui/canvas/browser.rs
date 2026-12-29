@@ -670,7 +670,7 @@ mod tests {
 
     fn default_page_area(area: Bounds<Pixels>, details: bool, selected: bool) -> Bounds<Pixels> {
         let edges = castle_runtime::ViewPreferences::default().canvas_tool_edges;
-        let layout = super::super::toolbars::Layout::new(area.size, px(32.), true, edges);
+        let layout = super::super::toolbars::Layout::new(area.size, px(32.), true, edges.map(Some));
         page_area(area, details, selected, &layout.insets)
     }
 
@@ -693,9 +693,9 @@ mod tests {
     #[test]
     fn compact_board_keeps_both_tool_rows_accessible() {
         let board = Bounds::new(point(px(0.), px(0.)), size(px(400.), px(520.)));
-        assert_eq!(default_page_area(board, false, false).size.height, px(408.));
+        assert_eq!(default_page_area(board, false, false).size.height, px(402.));
         let short = Bounds::new(point(px(0.), px(0.)), size(px(600.), px(240.)));
-        assert_eq!(default_page_area(short, false, false).size.width, px(496.));
+        assert_eq!(default_page_area(short, false, false).size.width, px(498.));
         let tiny = Bounds::new(point(px(0.), px(0.)), size(px(200.), px(80.)));
         assert!(default_page_area(tiny, true, true).is_empty());
     }

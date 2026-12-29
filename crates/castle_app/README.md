@@ -22,6 +22,22 @@ to browse other items at that level. With a menu open, hover over another
 name to switch levels. Choose **Open** to go up to that folder, or
 **Shift-click** its name to go there directly. **Esc** closes the menu.
 
+## Dates, times and people
+
+Click or tap a date to open the calendar. Choose the month or year at the top
+to jump to a birthday or a distant deadline. For times, type the hour and
+minutes or use the plus and minus buttons, then choose **Set time**. Use
+**Clear** to remove an optional value. Setting a time on an undated task
+gives it today's date.
+
+For a task estimate, choose a preset or type a duration such as `1h 30m`.
+The tag and group menus offer existing values. You can still type a new one.
+Note properties keep direct typing alongside date, time and integer controls.
+
+In a task or event, search **People** by name or alias. Tap a match or use
+the arrow keys and Return to add it. Choose a selected name to remove it.
+These [Brick controls](../../DESIGN.md) follow the form's usual save behavior.
+
 ## iPad controls
 
 - Swipe left with three fingers anywhere in the workspace to open the next
@@ -282,11 +298,16 @@ text card, pasting inserts the image at the cursor.
   ten units. Dragging a group moves cards fully inside its frame when the
   drag begins. Resizing the frame leaves its contents in place.
 
-On Mac, tools appear above the board when space allows. Hold **Option**
-while dragging a toolbar to move it to an edge. On iPad, touch and hold
-either toolbar, then drag it to an edge. Pinch to zoom. Dropping one
-toolbar on the other swaps their positions. Each project remembers both
-positions.
+The [element and drawing palettes](../../DESIGN.md) float on the board.
+On Mac, drag the dotted handle to any edge, or **Option-drag** anywhere on
+the palette. On iPad, touch and hold either palette, then drag it to an edge.
+Pinch to zoom. You can also click or tap the handle to move to the next edge.
+An outline shows where the palette will land. Drop it on the other palette
+to swap their positions.
+
+Use **×** to hide either palette. To bring it back, open **Canvas actions**
+(**…**) and choose **Show element tools** or **Show drawing tools**.
+Each project remembers which palettes are visible and where they sit.
 
 To draw over the board, choose **Pen (P)**,
 **Highlighter (H)** or **Arrow**, then drag across empty space, cards or
@@ -427,11 +448,11 @@ a repeating event changes the series.
 
 ## Drawing on the calendar and notes
 
-Click **Draw**, the pencil on the right edge of a note or the calendar's Day,
-Week or Month view. The pen, highlighter, arrow and eraser work as they do on
-Canvas. While drawing, dragging selects no text and creates no events, and
-scrolling still moves the page. **⌘Z** and **⇧⌘Z** step through strokes. Press
-**Esc** or click **×** to stop.
+Click **Draw**, the pencil on the right edge of a note or any calendar view.
+The pen, highlighter, arrow and eraser work as they do on Canvas. While
+drawing, dragging selects no text and creates no events, and scrolling still
+moves the page. **⌘Z** and **⇧⌘Z** step through strokes. Press **Esc** or
+click **×** to stop.
 
 On iPad, touch and hold the pencil or the open toolbar, then drag it to
 any edge. On desktop, hold **Alt** (**Option** on Mac) while dragging.
@@ -442,9 +463,11 @@ choices separately for Notes and Calendar.
 
 Ink stays where you put it until you erase it:
 
-- **Calendar:** ink belongs to a day and time, or to a place in a Month cell.
-  It stays there when you move or delete an event. Day, Week and Month each
-  keep their own ink. It gets wider and narrower with its day.
+- **Calendar** keeps separate drawings for Day, Week, Month and Year. Ink
+  stays with the date and time or cell where the stroke starts, even when
+  you move or delete an event. It scales with the width of the day. In
+  [Year](../../DESIGN.md#motion-and-layout), your marks follow their dates
+  when months wrap onto different rows.
 - **Notes:** ink belongs to the character nearest its center, and an underline
   to the line above it. It moves with that place when lines wrap differently or
   you add a paragraph above. If you rewrite the words, erase the ink and draw it

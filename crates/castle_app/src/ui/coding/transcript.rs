@@ -55,7 +55,7 @@ pub(in crate::ui) fn code(text: &str) -> Div {
 }
 
 pub(super) fn progress(text: impl Into<SharedString>) -> Div {
-    working(mark(true, QUIET), text)
+    working(mark(true, PROGRESS), text)
 }
 
 /// A line that says what is going on.
@@ -65,7 +65,7 @@ fn working(mark: impl IntoElement, text: impl Into<SharedString>) -> Div {
             .text_size(px(UI_SIZE))
             .min_w_0()
             .truncate()
-            .text_color(rgb(QUIET)),
+            .text_color(rgb(PROGRESS)),
     )
 }
 
@@ -353,7 +353,7 @@ impl CastleApp {
                     QUIET
                 };
                 let square = if going {
-                    mark(live, QUIET).into_any_element()
+                    mark(live, PROGRESS).into_any_element()
                 } else {
                     div()
                         .size(px(11.))
@@ -618,7 +618,7 @@ impl CastleApp {
             .relative()
             .flex_none()
             .child(ask.absolute().inset_0())
-            .child(mark(true, if on_white { WHITE } else { QUIET }))
+            .child(mark(true, if on_white { WHITE } else { PROGRESS }))
     }
 
     fn code_turn_diff(
@@ -751,7 +751,7 @@ impl CastleApp {
         }
         let running = step.status == StepStatus::Running;
         let status = match step.status {
-            StepStatus::Declined => Some(("Declined", TEXT)),
+            StepStatus::Declined => Some(("Declined", WAITING)),
             StepStatus::Stopped => Some(("Stopped", MUTED)),
             StepStatus::Running | StepStatus::Done | StepStatus::Failed => None,
         };
@@ -770,30 +770,34 @@ impl CastleApp {
         let time = step.time.map(steps::step_time);
         // Only one thing at the end, so that it can be read at a glance.
         let end = clock.clone().or(changed).or(time);
-        let contents = [(!what.is_empty()).then(|| verb(what).flex_none())]
-            .into_iter()
-            .flatten()
-            .chain([if is_code {
-                object(on)
+        let contents = [(!what.is_empty()).then(|| {
+            verb(what)
+                .flex_none()
+                .when(running, |word| word.text_color(rgb(PROGRESS)))
+        })]
+        .into_iter()
+        .flatten()
+        .chain([if is_code {
+            object(on)
+        } else {
+            verb(on).text_color(rgb(TEXT))
+        }])
+        .chain(status.map(|(status, color)| {
+            verb(status)
+                .flex_none()
+                .ml_auto()
+                .pl(px(5.))
+                .text_color(rgb(color))
+        }))
+        .chain(end.map(|end| number(end).when(status.is_some(), |end| end.ml_0().pl_0())))
+        .map(IntoElement::into_any_element)
+        .chain(running.then(|| {
+            if clock.is_some() {
+                self.code_at_work().into_any_element()
             } else {
-                verb(on).text_color(rgb(TEXT))
-            }])
-            .chain(status.map(|(status, color)| {
-                verb(status)
-                    .flex_none()
-                    .ml_auto()
-                    .pl(px(5.))
-                    .text_color(rgb(color))
-            }))
-            .chain(end.map(|end| number(end).when(status.is_some(), |end| end.ml_0().pl_0())))
-            .map(IntoElement::into_any_element)
-            .chain(running.then(|| {
-                if clock.is_some() {
-                    self.code_at_work().into_any_element()
-                } else {
-                    mark(true, QUIET).into_any_element()
-                }
-            }));
+                mark(true, PROGRESS).into_any_element()
+            }
+        }));
         let open = !detail.is_empty() && thread.folds.contains(&(turn, Fold::Step(index)));
         let stone = self.code_stone(
             SharedString::from(format!("code-step-{turn}-{index}")),

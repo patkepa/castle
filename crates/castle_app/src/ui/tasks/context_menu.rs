@@ -7,7 +7,7 @@ use super::{
     CastleApp, TASK_STATUSES,
     form::quick::date_choices,
     presentation::{GROUP_TAG, custom_groups, tag_value},
-    readable_status,
+    readable_status, stone,
 };
 use crate::ui::library_context::castle_link;
 
@@ -75,17 +75,17 @@ impl CastleApp {
                 move |label: &str, action: TaskMenuAction| {
                     let app = app.clone();
                     let id = id.clone();
-                    PopupMenuItem::new(SharedString::from(label.to_owned())).on_click(
-                        move |_, window, cx| {
-                            let _ = app.update(cx, |view, cx| {
-                                if view.route.is_tasks()
-                                    && view.library_state.active_epoch() == epoch
-                                {
-                                    view.run_task_menu_action(&id, action.clone(), window, cx);
-                                }
-                            });
-                        },
-                    )
+                    let entry = match action {
+                        TaskMenuAction::SetStatus(next) => stone::status_item(next),
+                        _ => PopupMenuItem::new(SharedString::from(label.to_owned())),
+                    };
+                    entry.on_click(move |_, window, cx| {
+                        let _ = app.update(cx, |view, cx| {
+                            if view.route.is_tasks() && view.library_state.active_epoch() == epoch {
+                                view.run_task_menu_action(&id, action.clone(), window, cx);
+                            }
+                        });
+                    })
                 }
             };
             let can_edit = view.client.is_some()

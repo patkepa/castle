@@ -102,19 +102,21 @@ pub(super) fn column() -> Div {
 }
 
 impl Thread {
-    pub(super) fn status(&self, cx: &gpui::App) -> (&'static str, u32) {
+    pub(super) fn status(&self, cx: &gpui::App) -> (&'static str, StatusTone) {
         if !self.questions.is_empty() {
-            ("Answer", TEXT)
+            ("Answer", StatusTone::Waiting)
         } else if !self.approvals.is_empty() {
-            ("Approve", TEXT)
+            ("Approve", StatusTone::Waiting)
         } else if self.busy() {
-            ("Working", QUIET)
-        } else if self.unread {
-            ("Unread", TEXT)
-        } else if self.has_draft(cx) {
-            ("Draft", MUTED)
+            ("Working", StatusTone::Progress)
+        } else if !self.unread && self.has_draft(cx) {
+            ("Draft", StatusTone::Neutral)
         } else {
-            (self.last_result.unwrap_or(""), MUTED)
+            let result = self.last_result.unwrap_or("");
+            (
+                if self.unread { "Unread" } else { result },
+                super::agent_tone(result),
+            )
         }
     }
 
@@ -133,7 +135,12 @@ impl Thread {
                 _ => format!("Working for {}", count(minutes as i64, "minute", "minutes")),
             }
         } else if self.unread {
-            "Finished, not read yet".into()
+            match self.last_result {
+                Some("Failed") => "Failed, not read yet",
+                Some("Stopped") => "Stopped, not read yet",
+                _ => "Finished, not read yet",
+            }
+            .into()
         } else if self.has_draft(cx) {
             "Draft".into()
         } else {
@@ -200,7 +207,7 @@ impl CastleApp {
             body = body.child(
                 row()
                     .gap_2()
-                    .child(caption(pending.label()).flex_1())
+                    .child(caption(pending.label()).text_color(rgb(WAITING)).flex_1())
                     .child(button("code-cancel-resume", "Cancel auto-resume").on_click(
                         cx.listener(move |app, _, window, cx| app.stop_code(key, window, cx)),
                     )),

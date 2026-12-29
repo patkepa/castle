@@ -77,6 +77,9 @@ impl CastleApp {
         });
         if self.tasks.completing.len() != before {
             self.reconcile_task_selection(cx);
+            if self.task_list_focus.is_focused(window) {
+                self.tasks.reveal_selection.set(true);
+            }
         }
     }
 }

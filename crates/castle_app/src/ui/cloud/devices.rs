@@ -259,11 +259,11 @@ impl CastleApp {
             let (status, color) = if panel.connection != Connection::Online {
                 ("Unknown", MUTED)
             } else if online {
-                ("Online", TEXT)
+                ("Online", SUCCESS)
             } else if device.online.is_none() {
                 ("Paired", MUTED)
             } else {
-                ("Offline", MUTED)
+                ("Offline", WAITING)
             };
             rows = rows.child(
                 stone_button(gpui::SharedString::from(format!("sync-device-{index}")), cx)
@@ -308,14 +308,9 @@ impl CastleApp {
                                     .flex()
                                     .items_center()
                                     .gap(px(7.))
-                                    .text_color(rgb(if online { QUIET } else { MUTED }))
+                                    .text_color(rgb(color))
                                     .child(status)
-                                    .child(div().size(px(7.)).rounded(px(1.5)).bg(rgb(
-                                        match online {
-                                            true => color,
-                                            false => FAINT,
-                                        },
-                                    ))),
+                                    .child(div().size(px(7.)).rounded(px(1.5)).bg(rgb(color))),
                             ),
                     )
                     .on_click(cx.listener(move |app, _, _, cx| {

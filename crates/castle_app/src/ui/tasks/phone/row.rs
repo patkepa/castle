@@ -24,6 +24,7 @@ use super::super::{
     readable_status,
     relations::{parent_title, waiting_label},
     status_icon,
+    stone::{mark_status, status_tone},
 };
 use crate::{
     theme::*,
@@ -39,7 +40,6 @@ const LINGER: Duration = Duration::from_millis(1500);
 const CHECK: f32 = 18.;
 /// Apple's minimum comfortable touch target.
 const TARGET: f32 = 44.;
-const RING: u32 = MUTED;
 /// Fills the checkbox with a little bounce.
 const FILL: SpringConfig = SpringConfig::new(520.0, 20.0, 1.0);
 /// How long a task just added stays lit.
@@ -98,11 +98,7 @@ pub(super) fn row_details(
         details.push(Detail::new(
             None,
             readable_status(task.status),
-            if task.status == TaskStatus::Failed {
-                DANGER
-            } else {
-                QUIET
-            },
+            status_tone(task.status).ink(false),
         ));
     }
     if let Some(parent) = parent_title(all, task) {
@@ -117,7 +113,11 @@ pub(super) fn row_details(
         details.push(Detail::new(
             Some("small-tick"),
             format!("{complete}/{}", task.subtasks.len()),
-            MUTED,
+            if complete == task.subtasks.len() {
+                SUCCESS
+            } else {
+                MUTED
+            },
         ));
     }
     if let Some(first) = task.people.first() {
@@ -257,7 +257,7 @@ impl CastleApp {
         let id = task.id.clone();
         let done = task.status == TaskStatus::Done;
         let just_done = !cx.reduce_motion() && done && self.tasks.lingering.contains_key(&task.id);
-        let mark = status_mark(task.status, just_done.then_some(id.as_str()), CHECK);
+        let mark = status_mark(mark_status(task), just_done.then_some(id.as_str()), CHECK);
         let busy = self.tasks.busy.contains(&task.id) || self.task_form_edits(&task.id);
         Button::new(SharedString::from(format!("phone-task-check-{id}")))
             .ghost()
@@ -399,11 +399,7 @@ pub(super) fn row_label(task: &Task, today: NaiveDate) -> String {
 
 /// The status mark shared by the list and details. A new completion springs in.
 pub(super) fn status_mark(status: TaskStatus, animate: Option<&str>, size: f32) -> AnyElement {
-    let ring = match status {
-        TaskStatus::Todo | TaskStatus::Done => RING,
-        TaskStatus::Failed => DANGER,
-        _ => QUIET,
-    };
+    let ring = status_tone(status).ink(false);
     let mark = div()
         .relative()
         .size(px(size))
@@ -416,7 +412,7 @@ pub(super) fn status_mark(status: TaskStatus, animate: Option<&str>, size: f32) 
             let fill = div()
                 .size(px(size))
                 .rounded(crate::ui::brick::CORNER)
-                .bg(rgb(BUTTON));
+                .bg(rgb(ring));
             if let Some(id) = animate {
                 mark.child(
                     fill.with_spring(
@@ -457,7 +453,7 @@ pub(super) fn status_mark(status: TaskStatus, animate: Option<&str>, size: f32) 
             mark.child(icon(status_icon(status), 20, ring).size(px(size)))
         }
     };
-    mark.child(motion::check(status == TaskStatus::Done, px(18.), TEXT))
+    mark.child(motion::check(status == TaskStatus::Done, px(18.), RAISED))
         .into_any_element()
 }
 
@@ -550,6 +546,7 @@ mod tests {
             ]
         );
         assert_eq!(details[0].color, DANGER);
+        assert_eq!(details[1].color, WAITING);
     }
 
     #[test]

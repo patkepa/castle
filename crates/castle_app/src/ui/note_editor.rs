@@ -76,6 +76,7 @@ const CONTEXT: &str = "CastleNoteEditor && !CastleNoteHeader";
 /// still do what they do on any other page, such as going back. Return would
 /// change the text there when it is held a little longer to open the note.
 const WORKING: &str = "CastleNoteEditor && CastleTextInput && !CastleNoteHeader";
+const INDENT: &str = "CastleNoteEditor && CastleTextInput && !CastleNoteHeader && !Dialog";
 
 pub(super) fn bind_keys(cx: &mut App) {
     let steps = [
@@ -118,8 +119,6 @@ pub(super) fn bind_keys(cx: &mut App) {
         "cmd-b",
         "cmd-e",
         "enter",
-        "tab",
-        "shift-tab",
     ];
     let context = |keys| {
         Some(if shared.contains(&keys) {
@@ -156,8 +155,9 @@ pub(super) fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", gpui::NoAction {}, Some("CastleNoteHeader")),
         KeyBinding::new("enter", Newline, context("enter")),
         KeyBinding::new("shift-enter", LineBreak, Some(CONTEXT)),
-        KeyBinding::new("tab", Indent, context("tab")),
-        KeyBinding::new("shift-tab", Outdent, context("shift-tab")),
+        // In a dialog, Tab stays in the form's focus cycle.
+        KeyBinding::new("tab", Indent, Some(INDENT)),
+        KeyBinding::new("shift-tab", Outdent, Some(INDENT)),
         KeyBinding::new("cmd-a", SelectAll, Some(CONTEXT)),
         KeyBinding::new("cmd-c", Copy, Some(CONTEXT)),
         KeyBinding::new("cmd-x", Cut, Some(CONTEXT)),

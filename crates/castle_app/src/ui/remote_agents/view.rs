@@ -1,11 +1,11 @@
 use super::*;
 use crate::ui::{
     brick::{self, Place},
-    coding::{patch, transcript},
+    coding::{agent_tone, patch, transcript},
     controls::{choice_button, words},
 };
 use castle_runtime::agents::Line;
-use gpui::{App, Div};
+use gpui::{App, Div, HighlightStyle, StyledText};
 use gpui_kit::component::{Disableable, Selectable, input::Textarea};
 
 fn caption(text: impl Into<SharedString>) -> Div {
@@ -18,6 +18,12 @@ fn column() -> Div {
 
 fn row() -> Div {
     div().flex().items_center().min_w_0().gap_2()
+}
+
+fn agent_status(agent: &str, status: &str, color: u32) -> StyledText {
+    let text = format!("{agent} · {status}");
+    let range = text.len() - status.len()..text.len();
+    StyledText::new(text).with_highlights([(range, HighlightStyle::color(rgb(color).into()))])
 }
 
 impl CastleApp {
@@ -66,6 +72,7 @@ impl CastleApp {
             let place = Place::Row(SharedString::from(format!("remote-{id}")).into());
             let lit = selected && self.brick.is_on(&place);
             let ink = if lit { brick::SOFT_INK } else { QUIET };
+            let color = agent_tone(&thread.status).ink(lit);
             let name = thread.title.clone();
             let tile = column()
                 .id(("remote-thread", index))
@@ -92,12 +99,12 @@ impl CastleApp {
                         .gap(px(6.))
                         .text_size(px(12.))
                         .text_color(rgb(ink))
-                        .child(brick::mark(thread.status == "Working", ink))
-                        .child(
-                            div()
-                                .truncate()
-                                .child(format!("{} · {}", thread.agent, thread.status)),
-                        ),
+                        .child(brick::mark(thread.status == "Working", color))
+                        .child(div().truncate().child(agent_status(
+                            &thread.agent,
+                            &thread.status,
+                            color,
+                        ))),
                 )
                 .cursor_pointer()
                 .focus_visible(|row| row.shadow(crate::ui::controls::focus_ring()))
@@ -371,7 +378,12 @@ impl CastleApp {
             }
             content = content.child(messages);
             if let Some(info) = info {
-                let status = caption(format!("{} · {}", info.agent, info.status));
+                let tone = agent_tone(&info.status);
+                let status = div().text_sm().text_color(rgb(MUTED)).child(agent_status(
+                    &info.agent,
+                    &info.status,
+                    tone.ink(false),
+                ));
                 let running = info.status == "Working";
                 let draft = remote.draft_key().and_then(|key| remote.drafts.get(&key));
                 let empty = draft.is_none_or(|input| {
@@ -379,7 +391,7 @@ impl CastleApp {
                         && !input.focus_handle(cx).is_focused(window)
                 });
                 let work = running && empty && t.pending.is_none();
-                let inks = self.brick.inks(&Place::Work);
+                let on_white = work && self.brick.is_on(&Place::Work);
                 content = content.child(
                     row()
                         .child(
@@ -392,7 +404,7 @@ impl CastleApp {
                                 .when(work, |mark| {
                                     mark.child(self.brick.spot(Place::Work, brick::CORNER))
                                 })
-                                .child(brick::mark(running, inks.title)),
+                                .child(brick::mark(running, tone.ink(on_white))),
                         )
                         .child(status),
                 );
@@ -436,7 +448,9 @@ impl CastleApp {
             .p_3();
         let busy = self.remote_agents.command.is_some();
         match pending {
-            Pending::OnMac => body.child("Review this request on the Mac."),
+            Pending::OnMac => body
+                .text_color(rgb(WAITING))
+                .child("Review this request on the Mac."),
             Pending::Approval {
                 request,
                 title,
@@ -449,7 +463,9 @@ impl CastleApp {
                     ))
                     .child(transcript::code(detail));
                 if access != Access::Approve {
-                    return body.child(caption("Waiting for approval on the Mac."));
+                    return body.child(
+                        caption("Waiting for approval on the Mac.").text_color(rgb(WAITING)),
+                    );
                 }
                 let mut buttons = row().flex_wrap().justify_end();
                 for (id, label, allow) in [
@@ -480,7 +496,7 @@ impl CastleApp {
                 text,
                 options,
             } => {
-                body = body.child(text.clone());
+                body = body.child(div().text_color(rgb(WAITING)).child(text.clone()));
                 for (i, (name, description)) in options.iter().enumerate() {
                     let action = Action::Answer {
                         thread: t.id.clone(),

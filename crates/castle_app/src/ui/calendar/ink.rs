@@ -21,7 +21,7 @@ pub(super) enum Strip {
     Heading,
     AllDay,
     Hours,
-    /// A day in Month.
+    /// A day in Month or Year.
     Cell,
 }
 
@@ -171,8 +171,8 @@ impl CalendarInk {
         .inset_0()
     }
 
-    /// Lies over all strips and draws their ink, so a stroke can run from one
-    /// into the next. Only what is in the hours scrolls out of sight.
+    /// A stroke can run across strips. The hours keep their own clip so
+    /// scrolling them never moves ink onto a fixed heading.
     pub(super) fn overlay(&self, view: View) -> impl IntoElement + use<> {
         let picture = self.layer.picture(|pin| pin.view == view);
         let regions = self.regions.clone();
@@ -213,7 +213,8 @@ impl CastleApp {
             Some((View::Day, day)) => vec![day],
             Some((View::Week, day)) => week_days(day),
             Some((View::Month, day)) => month_days(day, false),
-            Some((View::Year, _)) | None => {
+            Some((View::Year, day)) => model::year_months(day.year()).collect(),
+            None => {
                 self.calendar_ink.stop();
                 return;
             }
@@ -308,9 +309,6 @@ impl CastleApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        if self.calendar.view == View::Year {
-            return None;
-        }
         let app = cx.weak_entity();
         self.floating_ink_tools(
             ink::Page::Calendar,
@@ -382,6 +380,9 @@ impl CastleApp {
                         choose.update(cx, |app, cx| app.use_calendar_ink_tools(action, window, cx));
                 },
             )
+            .when(self.calendar.view == View::Year, |surface| {
+                self.beside_ink_tools(ink::Page::Calendar, surface)
+            })
         })
     }
 

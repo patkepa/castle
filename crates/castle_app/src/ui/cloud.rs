@@ -59,6 +59,7 @@ pub(super) struct ProjectCloud {
 #[derive(Default, PartialEq, Eq)]
 struct SyncStatus {
     label: Option<&'static str>,
+    tone: StatusTone,
     tasks: Vec<String>,
     endpoint: Option<String>,
     project: Option<String>,
@@ -91,19 +92,20 @@ impl SyncStatus {
             };
         }
         let conflicts = status["conflicts"].as_u64().unwrap_or(0) > 0;
-        let label = if conflicts {
-            "Review sync conflicts"
+        let (label, tone) = if conflicts {
+            ("Review sync conflicts", StatusTone::Danger)
         } else if status["signInRequired"] == true {
-            "Pair again"
+            ("Pair again", StatusTone::Waiting)
         } else if status["error"].is_string() {
-            "Offline · saved on device"
+            ("Offline · saved on device", StatusTone::Waiting)
         } else if status["pending"].as_u64().unwrap_or(0) > 0 {
-            "Saved on this device"
+            ("Saved on this device", StatusTone::Progress)
         } else {
-            "Synced"
+            ("Synced", StatusTone::Success)
         };
         Self {
             label: Some(label),
+            tone,
             tasks: status["taskConflicts"]
                 .as_array()
                 .into_iter()
@@ -887,8 +889,23 @@ impl CastleApp {
 
 #[cfg(test)]
 mod tests {
-    use super::{ProjectCloud, SyncStatus};
+    use super::{ProjectCloud, StatusTone, SyncStatus};
     use serde_json::json;
+
+    #[test]
+    fn sync_marks_prioritize_conflicts_and_required_input_over_progress() {
+        let mut status = json!({"enabled": true});
+        assert_eq!(SyncStatus::from_response(&status).tone, StatusTone::Success);
+        status["pending"] = json!(2);
+        assert_eq!(
+            SyncStatus::from_response(&status).tone,
+            StatusTone::Progress
+        );
+        status["signInRequired"] = json!(true);
+        assert_eq!(SyncStatus::from_response(&status).tone, StatusTone::Waiting);
+        status["conflicts"] = json!(1);
+        assert_eq!(SyncStatus::from_response(&status).tone, StatusTone::Danger);
+    }
 
     #[test]
     fn changing_projects_clears_the_previous_conflict_page() {

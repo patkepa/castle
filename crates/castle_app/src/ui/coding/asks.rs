@@ -83,7 +83,13 @@ impl CastleApp {
         let contents = column()
             .pt(px(20.))
             .pb(px(20.))
-            .child(div().flex_none().map(chat_text).child(approval.title))
+            .child(
+                div()
+                    .flex_none()
+                    .map(chat_text)
+                    .text_color(rgb(WAITING))
+                    .child(approval.title),
+            )
             .child(caption("This may allow access outside the workspace sandbox.").flex_none())
             .child(
                 div()
@@ -132,6 +138,7 @@ impl CastleApp {
                 div()
                     .pb(px(14.))
                     .map(chat_text)
+                    .text_color(rgb(WAITING))
                     .child(question.text.clone()),
             );
         for (j, (label, description)) in question.options.iter().enumerate() {

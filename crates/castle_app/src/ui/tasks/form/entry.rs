@@ -1,7 +1,13 @@
-//! Capture a task where the list starts, using the same draft as the full editor.
+//! The desktop and tablet composer keeps quick capture and advanced fields in one draft.
 
 use super::*;
-use crate::ui::brick;
+use crate::ui::{
+    actions::{Cancel, SaveNote},
+    brick,
+    controls::panel_button,
+    panel::afloat,
+};
+use gpui_kit::base::Dialog;
 
 impl TaskForm {
     pub(in crate::ui::tasks) fn is_entry(&self) -> bool {
@@ -10,57 +16,155 @@ impl TaskForm {
 
     pub(super) fn expand(&mut self, cx: &mut Context<CastleApp>) {
         quick::apply_typed_details(self, cx);
-        if let FieldInput::Plain(title) = &self.inputs[0] {
-            title.update(cx, |input, _| {
-                input.set_plain(false);
-                input.set_placeholder(FIELDS[0].2);
-            });
-        }
         self.mode = FormMode::Full;
     }
 }
 
 impl CastleApp {
-    pub(in crate::ui::tasks) fn task_entry_row(
+    pub(in crate::ui) fn new_task_dialog(
         &self,
-        form: &TaskForm,
+        window: &Window,
         cx: &mut Context<Self>,
-    ) -> Div {
-        let today = Local::now().date_naive();
-        let typed = parse::parse_quick(form.inputs[0].text(cx), today);
-        let schedule = quick::suggested_schedule(form, &typed, today, cx);
-        let tags = quick::tag_preview(&typed, form, cx);
-        let names = self.task_group_names();
-        let group = form.inputs[7].clone();
-
-        let title = div()
-            .flex_1()
-            .min_w(px(185.))
-            .h(self.metrics().course)
+    ) -> Option<Dialog> {
+        let form = self.tasks.form.as_ref()?;
+        if form.is_editing()
+            || self.on_phone()
+            || !self.route.is_tasks()
+            || !self.can_navigate_from_shell()
+        {
+            return None;
+        }
+        let library = self.library_state.snapshot()?;
+        let viewport = window.viewport_size();
+        let header = div()
+            .flex_none()
             .flex()
             .items_center()
-            .gap(px(super::super::stone::GAP))
+            .justify_between()
+            .text_color(rgb(QUIET))
+            .font_weight(FontWeight::MEDIUM)
+            .child("New task")
+            .child(
+                panel_button("close-task-dialog", "cross", "Close new task", cx)
+                    .size(self.metrics().task_relation_row)
+                    .disabled(form.busy)
+                    .on_click(cx.listener(|this, _, window, cx| this.cancel_task_form(window, cx))),
+            );
+        let fields = div()
+            .id("new-task-fields")
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .p(px(brick::GAP))
             .child(
                 div()
                     .flex_none()
-                    .size(px(14.))
-                    .rounded(px(3.))
-                    .border_1()
-                    .border_color(rgb(QUIET)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
+                    .font_family(HEAD_FONT)
+                    .text_size(px(21.))
+                    .line_height(px(28.))
                     .child(form.input(0, self, cx)),
-            );
+            )
+            .child(div().flex_none().child(form.input(1, self, cx)))
+            .child(self.new_task_properties(form, cx))
+            .when(form.is_entry(), |body| {
+                body.child(self.task_date_choices(form.busy, cx).flex_none())
+            })
+            .when(!form.is_entry(), |body| {
+                let field = |index: usize, cx: &mut Context<Self>| {
+                    div()
+                        .flex_1()
+                        .min_w(px(155.))
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_SECONDARY))
+                                .child(FIELDS[index].1),
+                        )
+                        .child(form.input(index, self, cx))
+                };
+                body.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(field(6, cx))
+                        .child(field(5, cx))
+                        .child(field(4, cx)),
+                )
+                .children(self.task_people_field(form, library, cx))
+                .child(self.task_schedule_choices(form, cx))
+            });
+        let panel = afloat(div())
+            .id("new-task-dialog")
+            .debug_selector(|| "new-task-dialog".into())
+            .key_context("CastleTaskDialog")
+            .occlude()
+            .tab_group()
+            .w(px(620.).min(viewport.width - px(24.)))
+            .max_h(viewport.height - px(36.))
+            .flex()
+            .flex_col()
+            .px(px(PANEL_INSET))
+            .py(px(16.))
+            .gap(px(12.))
+            .font_family(UI_FONT)
+            .text_size(px(UI_SIZE))
+            .line_height(px(UI_LINE))
+            .text_color(rgb(TEXT))
+            .on_action(
+                cx.listener(|this, _: &SaveNote, window, cx| this.submit_task_form(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &Cancel, window, cx| this.cancel_task_form(window, cx)),
+            )
+            .child(header)
+            .child(fields)
+            .when_some(form.error.as_ref(), |panel, error| {
+                panel.child(form_error(error))
+            })
+            .child(self.task_form_actions(form, cx));
+        let app = cx.weak_entity();
+        Some(
+            self.modal("New task", panel, cx)
+                .close_on_backdrop_press(!form.busy && !form.dirty(cx))
+                .on_open_change(move |open, reason, window, cx| {
+                    if !open {
+                        let _ = app.update(cx, |this, cx| match reason {
+                            gpui_kit::base::DialogChangeReason::Confirm => {
+                                this.submit_task_form(window, cx)
+                            }
+                            _ => this.cancel_task_form(window, cx),
+                        });
+                    }
+                }),
+        )
+    }
 
-        let details = div()
+    fn new_task_properties(&self, form: &TaskForm, cx: &mut Context<Self>) -> Div {
+        let today = Local::now().date_naive();
+        let typed = form
+            .is_entry()
+            .then(|| parse::parse_quick(form.inputs[0].text(cx), today));
+        let schedule = typed
+            .as_ref()
+            .and_then(|typed| quick::suggested_schedule(form, typed, today, cx));
+        let tags = typed
+            .as_ref()
+            .map(|typed| quick::tag_preview(typed, form, cx))
+            .unwrap_or_default();
+        div()
+            .flex_none()
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(6.))
+            .gap(px(8.))
+            .child(div().w(px(144.)).child(self.task_status_field(form)))
             .when_some(schedule.clone(), |row, label| {
                 row.child(
                     Button::new("edit-parsed-date")
@@ -79,39 +183,15 @@ impl CastleApp {
                 )
             })
             .when(schedule.is_none(), |row| {
-                row.child(div().w(px(123.)).child(form.input(2, self, cx)))
-                    .when(!form.inputs[3].text(cx).is_empty(), |row| {
-                        row.child(div().w(px(82.)).child(form.input(3, self, cx)))
-                    })
+                row.child(div().w(px(136.)).child(form.input(2, self, cx)))
+                    .child(div().w(px(100.)).child(form.input(3, self, cx)))
             })
-            .child(self.task_date_choices(form.busy, cx))
-            .child(div().w(px(106.)).child(form.input(7, self, cx)))
-            .when(!names.is_empty(), |row| {
-                row.child(
-                    Button::new("pick-task-group")
-                        .small()
-                        .when(self.on_tablet(), |button| button.h(self.metrics().course))
-                        .ghost()
-                        .disabled(form.busy)
-                        .label("Choose group")
-                        .dropdown_caret(true)
-                        .dropdown_menu(move |menu, _, _| {
-                            std::iter::once(String::new())
-                                .chain(names.iter().cloned())
-                                .fold(menu, |menu, name| {
-                                    let group = group.clone();
-                                    menu.item(
-                                        PopupMenuItem::new(if name.is_empty() {
-                                            "Inbox".to_owned()
-                                        } else {
-                                            name.clone()
-                                        })
-                                        .on_click(move |_, _, cx| group.set_text(&name, cx)),
-                                    )
-                                })
-                        }),
-                )
-            })
+            .child(
+                div()
+                    .min_w(px(140.))
+                    .flex_1()
+                    .child(form.input(7, self, cx)),
+            )
             .when(!tags.is_empty(), |row| {
                 row.child(
                     Button::new("edit-parsed-tags")
@@ -136,30 +216,6 @@ impl CastleApp {
                             }
                         })),
                 )
-            });
-
-        self.brick
-            .slab()
-            .debug_selector(|| "task-entry-row".into())
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap(px(5.))
-            .mb(px(brick::GAP))
-            .pl(px(17.))
-            .pr(px(10.))
-            .py(px(8.))
-            .text_size(px(UI_SIZE))
-            .line_height(px(UI_LINE))
-            .child(
-                self.course()
-                    .items_center()
-                    .child(title)
-                    .child(self.task_form_actions(form, cx)),
-            )
-            .child(details)
-            .when_some(form.error.as_ref(), |row, error| {
-                row.child(form_error(error))
             })
     }
 }

@@ -4,9 +4,7 @@ use castle_runtime::{
     SourceDocument,
 };
 use chrono::{Datelike, NaiveDate};
-use gpui::{
-    Context, Div, Entity, Focusable, SharedString, Stateful, Window, div, prelude::*, px, rgb,
-};
+use gpui::{Context, Div, Entity, Focusable, Stateful, Window, div, prelude::*, px, rgb};
 
 use gpui_kit::component::input::{Enter, Input, InputState};
 
@@ -15,7 +13,7 @@ use crate::{
     theme::*,
     ui::{
         actions::SaveNote,
-        controls::{form_input, panel_button},
+        controls::{PeopleInput, Picker, panel_button},
         note_editor::FieldInput,
     },
 };
@@ -27,15 +25,6 @@ const FORM_INSET: f32 = 16.;
 const LABEL: f32 = 56.;
 const TIME: f32 = 88.;
 
-const FIELDS: [(&str, &str, &str); 6] = [
-    ("calendar-title", "Title", "Event title"),
-    ("calendar-date", "Date", "YYYY-MM-DD"),
-    ("calendar-end-date", "End date", "Same day"),
-    ("calendar-start", "Start", "HH:MM"),
-    ("calendar-end", "End", "HH:MM"),
-    ("calendar-repeat-until", "Repeat until", "YYYY-MM-DD"),
-];
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Confirmation {
     Delete,
@@ -45,11 +34,11 @@ enum Confirmation {
 pub(super) struct EventForm {
     initial: CalendarEventFields,
     fields: CalendarEventFields,
-    inputs: [Entity<InputState>; FIELDS.len()],
+    title: Entity<InputState>,
     description: FieldInput,
     source: Option<SourceDocument>,
     confirmation: Option<Confirmation>,
-    people_open: bool,
+    people_input: PeopleInput,
 }
 
 pub(super) struct TrashedEvent {
@@ -89,46 +78,27 @@ impl EventForm {
         window: &mut Window,
         cx: &mut Context<CastleApp>,
     ) -> Self {
-        let values = [
-            &fields.title,
-            &fields.date,
-            &fields.end_date,
-            &fields.start_time,
-            &fields.end_time,
-            &fields.repeat_until,
-        ];
-        let inputs = std::array::from_fn(|index| {
-            cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(FIELDS[index].2)
-                    .default_value(values[index].clone())
-            })
+        let title = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Event title")
+                .default_value(fields.title.clone())
         });
         let note_id = source.as_ref().map_or("", |source| source.note_id.as_str());
         let description = FieldInput::markdown(&fields.description, "Description", note_id, cx);
         Self {
             initial: fields.clone(),
             fields,
-            inputs,
+            title,
             description,
             source,
             confirmation: None,
-            people_open: false,
+            people_input: PeopleInput::new(window, cx),
         }
     }
 
     fn values(&self, cx: &gpui::App) -> CalendarEventFields {
-        let [title, date, end_date, start_time, end_time, repeat_until] = self
-            .inputs
-            .each_ref()
-            .map(|input| input.read(cx).value().to_string());
         CalendarEventFields {
-            title,
-            date,
-            end_date,
-            start_time,
-            end_time,
-            repeat_until,
+            title: self.title.read(cx).value().to_string(),
             description: self.description.text(cx).to_owned(),
             ..self.fields.clone()
         }
@@ -139,28 +109,18 @@ impl EventForm {
         self.source.is_none().then(|| self.values(cx))
     }
 
-    fn field(&self, index: usize) -> Div {
-        let (id, label, _) = FIELDS[index];
-        div()
-            .debug_selector(|| FIELDS[index].0.into())
-            .min_w_0()
-            .flex_1()
-            .child(form_input(&self.inputs[index], id, label, SaveNote))
-    }
-
     /// The title is the heading of its own form.
     fn title(&self) -> Div {
-        let (id, label, _) = FIELDS[0];
         div()
-            .debug_selector(|| FIELDS[0].0.into())
+            .debug_selector(|| "calendar-title".into())
             .key_context("CastleTextInput")
             .min_w_0()
             .flex_1()
             .on_action(|_: &Enter, window, cx| window.dispatch_action(Box::new(SaveNote), cx))
             .child(
-                Input::new(&self.inputs[0])
-                    .id(id)
-                    .aria_label(label)
+                Input::new(&self.title)
+                    .id("calendar-title")
+                    .aria_label("Title")
                     .appearance(false)
                     .h(px(28.))
                     .p_0()
@@ -285,7 +245,7 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) {
         let form = EventForm::new(fields, source, window, cx);
-        form.inputs[0].focus_handle(cx).focus(window, cx);
+        form.title.focus_handle(cx).focus(window, cx);
         self.calendar.form = Some(form);
         self.calendar.error = None;
         cx.notify();
@@ -461,20 +421,22 @@ impl CastleApp {
         let weekly = form.fields.recurrence.is_some();
         let busy = self.calendar.busy();
         let floating = self.calendar.uses_popover();
+        let height = self.metrics().task_relation_row;
         let repeats = [
             (false, "Does not repeat", "Never"),
             (true, "Every week", "Weekly"),
         ]
         .map(|(repeat, id, label)| {
             calendar_button(id, label, weekly == repeat)
+                .h(height)
                 .toggled(weekly == repeat)
-                .on_click(cx.listener(move |this, _, window, cx| {
+                .on_click(cx.listener(move |this, _, _, cx| {
                     let Some(form) = &mut this.calendar.form else {
                         return;
                     };
                     form.fields.recurrence = repeat.then_some(CalendarEventRecurrence::Weekly);
                     if !repeat {
-                        form.inputs[5].update(cx, |input, cx| input.set_value("", window, cx));
+                        form.fields.repeat_until.clear();
                     }
                     cx.notify();
                 }))
@@ -485,6 +447,7 @@ impl CastleApp {
         ]
         .map(|(kind, text)| {
             calendar_button(text, text, form.fields.kind == kind)
+                .h(height)
                 .toggled(form.fields.kind == kind)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(form) = &mut this.calendar.form {
@@ -493,26 +456,95 @@ impl CastleApp {
                     }
                 }))
         });
+        let field = |picker: Picker, set: fn(&mut CalendarEventFields, &str)| {
+            div().min_w_0().flex_1().child(picker.on_pick(
+                self.metrics(),
+                cx.listener(move |app, choice: &str, _, cx| {
+                    if !app.calendar.busy()
+                        && let Some(form) = &mut app.calendar.form
+                    {
+                        set(&mut form.fields, choice);
+                        cx.notify();
+                    }
+                }),
+            ))
+        };
+        let values = &form.fields;
         let fields = div()
             .flex()
             .flex_col()
             .gap(px(8.))
             .child(
                 line("From")
-                    .child(form.field(1))
-                    .child(form.field(3).max_w(px(TIME))),
+                    .child(field(
+                        Picker::date("calendar-date", "Date", &values.date).required(),
+                        |fields, date| fields.date = date.into(),
+                    ))
+                    .child(
+                        field(
+                            Picker::time("calendar-start", "Start time", &values.start_time)
+                                .required(),
+                            |fields, time| fields.start_time = time.into(),
+                        )
+                        .max_w(px(TIME)),
+                    ),
             )
             .child(
                 line("To")
-                    .child(form.field(2))
-                    .child(form.field(4).max_w(px(TIME))),
+                    .child(field(
+                        Picker::date("calendar-end-date", "End date", &values.end_date)
+                            .starting_at(&values.date)
+                            .placeholder("Same day"),
+                        |fields, date| fields.end_date = date.into(),
+                    ))
+                    .child(
+                        field(
+                            Picker::time("calendar-end", "End time", &values.end_time)
+                                .starting_at(&values.start_time),
+                            |fields, time| {
+                                fields.end_time = time.into();
+                                if time.is_empty() {
+                                    fields.end_date.clear();
+                                }
+                            },
+                        )
+                        .max_w(px(TIME)),
+                    ),
             )
             .child(line("Repeat").children(repeats))
             .when(weekly, |fields| {
-                fields.child(line("Until").child(form.field(5)))
+                fields.child(
+                    line("Until").child(field(
+                        Picker::date(
+                            "calendar-repeat-until",
+                            "Repeat until",
+                            &values.repeat_until,
+                        )
+                        .starting_at(&values.date)
+                        .placeholder("No end date"),
+                        |fields, date| fields.repeat_until = date.into(),
+                    )),
+                )
             })
             .child(line("Kind").children(kinds))
-            .child(self.render_event_people(library, form, cx))
+            .child(
+                line("People")
+                    .items_start()
+                    .child(div().min_w_0().flex_1().child(form.people_input.render(
+                        "calendar-people",
+                        library,
+                        &values.people_ids,
+                        self.metrics(),
+                        cx,
+                        |app, choice, _| {
+                            if !app.calendar.busy()
+                                && let Some(form) = &mut app.calendar.form
+                            {
+                                choice.apply(&mut form.fields.people_ids);
+                            }
+                        },
+                    ))),
+            )
             .child(
                 div()
                     .h(px(if floating { 96. } else { 140. }))
@@ -549,7 +581,7 @@ impl CastleApp {
                     // are in flight. The entities retain their text on failure.
                     .when(!busy, |body| body.child(fields))
                     .when(busy, |body| {
-                        body.child(form.inputs[0].read(cx).value().to_string())
+                        body.child(form.title.read(cx).value().to_string())
                     }),
             )
             .child(self.event_form_footer(form, busy, cx))
@@ -658,81 +690,6 @@ impl CastleApp {
                 .on_click(cx.listener(|this, _, window, cx| this.save_calendar_form(window, cx))),
             ),
         }
-    }
-
-    fn render_event_people(
-        &self,
-        library: &AppSnapshot,
-        form: &EventForm,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let label = "People";
-        let options: Vec<_> = library
-            .notes_in_section(Some("people"))
-            .into_iter()
-            .map(|index| {
-                let note = &library.notes[index];
-                (note.id.clone(), note.title.clone())
-            })
-            .collect();
-        let selected = &form.fields.people_ids;
-        let names = options
-            .iter()
-            .filter(|(id, _)| selected.contains(id))
-            .map(|(_, title)| title.as_str())
-            .collect::<Vec<_>>();
-        let summary = match names.as_slice() {
-            [] => "Select people".to_owned(),
-            [name] => (*name).to_owned(),
-            [first, second] => format!("{first} and {second}"),
-            [first, rest @ ..] => format!("{first} and {} others", rest.len()),
-        };
-        let open = form.people_open;
-        let button = calendar_button(label, summary, open)
-            .min_w_0()
-            .aria_expanded(open)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(form) = &mut this.calendar.form {
-                    form.people_open = !form.people_open;
-                    cx.notify();
-                }
-            }));
-        div().child(line(label).child(button)).when(open, |row| {
-            row.child(
-                div()
-                    .id(SharedString::from(format!("calendar-options-{label}")))
-                    .pl(px(LABEL + 8.))
-                    .pt(px(8.))
-                    .max_h(px(152.))
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(4.))
-                    .when(options.is_empty(), |list| {
-                        list.child(div().text_color(rgb(MUTED)).child("No people available"))
-                    })
-                    .children(options.into_iter().map(|(id, title)| {
-                        calendar_button(
-                            SharedString::from(format!("calendar-option-{label}-{id}")),
-                            title,
-                            selected.contains(&id),
-                        )
-                        .toggled(selected.contains(&id))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let Some(form) = &mut this.calendar.form else {
-                                return;
-                            };
-
-                            if form.fields.people_ids.contains(&id) {
-                                form.fields.people_ids.retain(|person| person != &id);
-                            } else {
-                                form.fields.people_ids.push(id.clone());
-                            }
-                            cx.notify();
-                        }))
-                    })),
-            )
-        })
     }
 
     /// What went wrong, and what can be undone.

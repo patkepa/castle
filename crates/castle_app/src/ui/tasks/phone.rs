@@ -254,9 +254,12 @@ impl CastleApp {
                     .chain(TASK_STATUSES.map(Some))
                     .fold(menu, |menu, status| {
                         let app = app.clone();
-                        let label = status.map_or("Any status", readable_status);
                         menu.item(
-                            PopupMenuItem::new(label)
+                            status
+                                .map_or_else(
+                                    || PopupMenuItem::new("Any status"),
+                                    stone::status_item,
+                                )
                                 .checked(filter == status)
                                 .on_click(move |_, _, cx| {
                                     let _ = app.update(cx, |view, cx| {

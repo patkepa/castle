@@ -56,7 +56,6 @@ impl CastleApp {
             // pointer. GPUI otherwise maps it to horizontal travel as well.
             .restrict_scroll_to_axis()
             .overflow_x_scroll();
-        let board = self.task_order_keys(board, cx);
         let mut columns = self.task_board_columns(tasks).peekable();
         if columns.peek().is_none() {
             return board.child(self.empty_tasks(cx).w_full());
@@ -182,7 +181,7 @@ impl CastleApp {
                     .text_size(px(13.))
                     .line_height(px(18.))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(QUIET))
+                    .text_color(rgb(stone::status_tone(status).ink(false)))
                     .child(task_mark(
                         &Task {
                             status,
@@ -227,11 +226,7 @@ impl CastleApp {
         let place = Place::Task(id.clone().into());
         let on_white = self.brick.is_on(&place);
         let selected = self.task_selected(&id);
-        let composing = self.tasks.form.as_ref().is_some_and(|form| form.is_entry());
-        let stone = self
-            .brick
-            .stone((selected && !composing).then_some(place))
-            .base(CARD);
+        let stone = self.brick.stone(selected.then_some(place)).base(CARD);
         let card = self
             .task_card_face(task, today, Some(stone), on_white)
             .id(card_id.clone())
@@ -324,7 +319,8 @@ impl CastleApp {
                         .line_height(px(18.))
                         .text_color(rgb(quiet))
                         .when(waiting.is_some(), |line| {
-                            line.child(task_mark(task, on_white))
+                            line.text_color(rgb(StatusTone::Waiting.ink(on_white)))
+                                .child(task_mark(task, on_white))
                         })
                         .child(div().min_w_0().truncate().child(below)),
                 )

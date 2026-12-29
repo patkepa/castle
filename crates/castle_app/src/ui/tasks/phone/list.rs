@@ -12,6 +12,7 @@ use gpui_kit::component::{
 use super::super::{
     presentation::{DateGroup, TaskGroup, task_matches},
     readable_status,
+    stone::status_tone,
 };
 use crate::{
     theme::*,
@@ -340,7 +341,7 @@ impl CastleApp {
                     .phone_status_filter_chip(*status, cx)
                     .into_any_element(),
                 ListRow::Empty => this.phone_task_empty(&model.key.query).into_any_element(),
-                ListRow::Section(group, count) => section_heading(group.label(), *count),
+                ListRow::Section(group, count) => section_heading(*group, *count),
                 ListRow::Task(id, _) => this.phone_task_row(
                     &library.tasks[library
                         .task_index_by_id(id)
@@ -460,6 +461,7 @@ impl CastleApp {
                         .flex()
                         .items_center()
                         .gap_1()
+                        .text_color(rgb(status_tone(status).ink(false)))
                         .child(format!("Status: {}", readable_status(status)))
                         .child(icon("small-cross", 16, TEXT)),
                 )
@@ -519,7 +521,7 @@ impl CastleApp {
                 div()
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(SUCCESS))
                     .child("Completed"),
             )
             .child(
@@ -539,8 +541,7 @@ impl CastleApp {
     }
 }
 
-fn section_heading(label: &'static str, count: usize) -> AnyElement {
-    let color = QUIET;
+fn section_heading(group: DateGroup, count: usize) -> AnyElement {
     div()
         .flex_none()
         .px_4()
@@ -551,7 +552,7 @@ fn section_heading(label: &'static str, count: usize) -> AnyElement {
         .gap_2()
         .text_sm()
         .font_weight(FontWeight::SEMIBOLD)
-        .child(div().text_color(rgb(color)).child(label))
+        .child(div().text_color(rgb(group.ink())).child(group.label()))
         .child(div().text_color(rgb(MUTED)).child(count.to_string()))
         .into_any_element()
 }

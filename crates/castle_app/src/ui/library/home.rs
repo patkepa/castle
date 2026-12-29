@@ -137,24 +137,35 @@ const COURSES: [Course; 5] = [
         kind: Kind::Quiet,
     },
 ];
-/// The share of the page that always stays open above the wall.
-const SKY: f32 = 0.41;
-const SMALLEST_SKY: f32 = 200.;
 
-/// The courses that fit on a page, and which of `notes` lie in each.
-fn courses(width: f32, height: f32, notes: usize) -> Vec<(Course, std::ops::Range<usize>)> {
-    let room = height - (height * SKY).max(SMALLEST_SKY);
-    let (mut used, mut next) = (0., 0);
+const MAX_SKY: f32 = 200.;
+const GREETING_INSET: f32 = 10.;
+
+/// Leave space for the tools and three lines of greeting, even on a short page.
+fn sky_height(height: f32) -> f32 {
+    (height * 0.22).round().clamp(144., MAX_SKY)
+}
+
+/// On taller pages, use the extra room for more notes with excerpts before
+/// switching to compact titles.
+fn courses(width: f32, height: f32) -> Vec<Course> {
+    let room = height - sky_height(height);
+    let [large, medium, small, title, quiet] = COURSES;
+    let standard: f32 = COURSES.iter().map(|course| course.height + GAP).sum();
+    let extra = ((room - standard).max(0.) / (medium.height + GAP)) as usize;
+    let mut used = 0.;
     let mut wall = Vec::new();
-    for course in COURSES {
+    for mut course in std::iter::once(large)
+        .chain(std::iter::repeat_n(medium, 1 + extra))
+        .chain([small, title, quiet])
+    {
         used += course.height + GAP;
-        if used > room || next == notes {
+        if used > room {
             break;
         }
         let fit = ((width + GAP) / (course.narrowest + GAP)) as usize;
-        let end = (next + course.stones.min(fit.max(1))).min(notes);
-        wall.push((course, next..end));
-        next = end;
+        course.stones = course.stones.min(fit.max(1));
+        wall.push(course);
     }
     wall
 }
@@ -192,6 +203,17 @@ impl Face {
 }
 
 impl CastleApp {
+    pub(super) fn home_castle(&self, restless: bool) -> Div {
+        div()
+            .absolute()
+            .bottom_0()
+            .right_0()
+            .h_full()
+            .max_h(px(MAX_SKY))
+            .w(relative(0.60))
+            .child(self.brick.keep(restless))
+    }
+
     /// Whether this page is the home screen. The phone lists the collections there.
     pub(in crate::ui) fn shows_home(&self) -> bool {
         self.route == Route::library_root() && !self.on_phone()
@@ -206,46 +228,64 @@ impl CastleApp {
         let now = Local::now();
         let height = f32::from(window.viewport_size().height) - self.top_bar_height() - GAP;
         let width = self.page_width(window) - 2. * GAP;
-        let notes = library.recent_notes(24);
-        let wall = courses(width, height, notes.len());
+        let wall = courses(width, height);
+        let notes = library.recent_notes(wall.iter().map(|course| course.stones).sum());
         let coming = self.next_event(library, now.naive_local());
         let waiting = self.agents_waiting();
         let greeting = greeting(now.naive_local(), coming.as_ref(), &library.tasks, waiting);
         let restless = waiting > 0 || greeting.text().contains(" late");
+        let sky_height = sky_height(height);
+        // A long greeting scrolls in whole lines of space below the tools.
+        let room = sky_height - f32::from(self.metrics().course) - GREETING_INSET;
+        let lines = (room / OPENING.line).floor();
         let sky = div()
             .debug_selector(|| "home-sky".into())
             .relative()
-            .flex_1()
+            .h(px(sky_height))
+            .flex()
+            .flex_col()
+            .items_start()
             .min_h_0()
             .overflow_hidden()
-            .child(self.brick.keep(restless))
+            .child(self.home_castle(restless))
+            .child(self.home_tools(cx).flex_none())
             .child(
                 div()
-                    .absolute()
-                    .left(px(22.))
-                    .bottom(px(22.))
-                    .w(relative(0.42))
-                    .max_w(px(440.))
+                    .id("home-greeting")
+                    .mt_auto()
+                    .mb(px(GREETING_INSET))
+                    .max_h(px(lines * OPENING.line))
+                    .overflow_y_scroll()
+                    .pl(px(22.))
+                    .w(relative(0.56))
+                    .max_w(px(640.))
                     .child(self.sentence("greeting", &greeting, OPENING, cx)),
-            )
-            .child(div().absolute().top_0().left_0().child(self.home_tools(cx)));
-        *self.home.wall.borrow_mut() = wall
-            .iter()
-            .map(|(course, range)| {
-                let weight = |index: usize| weight(course.kind, index, &notes[index].title);
-                centers(&range.clone().map(weight).collect::<Vec<_>>())
-            })
-            .collect();
+            );
+        let mut notes = notes.into_iter().enumerate();
+        let mut positions = Vec::new();
         let mut courses = Vec::new();
-        for (course, range) in wall {
-            let stones = range.map(|index| {
-                let note = notes[index];
+        for course in wall {
+            if notes.len() == 0 {
+                break;
+            }
+            let mut weights = Vec::new();
+            let mut row = div()
+                .h(px(course.height))
+                .max_h(px(course.height + 32.))
+                .flex_grow(1.)
+                .flex_shrink_0()
+                .flex()
+                .gap(px(GAP));
+            for (index, note) in notes.by_ref().take(course.stones) {
                 let stone = self.note_stone(library, note, index, course.kind, now, cx);
-                weighted(stone, weight(course.kind, index, &note.title))
-            });
-            let row = div().flex_none().h(px(course.height)).flex();
-            courses.push(row.gap(px(GAP)).children(stones));
+                let weight = weight(course.kind, index, &note.title);
+                weights.push(weight);
+                row = row.child(weighted(stone, weight));
+            }
+            positions.push(centers(&weights));
+            courses.push(row);
         }
+        *self.home.wall.borrow_mut() = positions;
         div()
             .id("library-page")
             .min_h_0()
@@ -453,27 +493,28 @@ mod tests {
     }
 
     #[test]
-    fn the_wall_leaves_room_for_the_castle() {
+    fn the_castle_stays_compact_and_the_wall_fits_the_page() {
         for height in [420., 560., 660., 740., 807., 1_066.] {
-            let wall = courses(1_194., height, 100);
-            let used: f32 = wall.iter().map(|(course, _)| course.height + GAP).sum();
-            assert!(height - used >= SMALLEST_SKY, "{height}: {used}");
+            let wall = courses(1_194., height);
+            let used: f32 = wall.iter().map(|course| course.height + GAP).sum();
+            assert!((144.0..=200.0).contains(&sky_height(height)));
+            assert!(used + sky_height(height) <= height, "{height}: {used}");
         }
-        let stones = |height| courses(1_194., height, 100).len();
-        assert_eq!([stones(600.), stones(669.), stones(740.)], [3, 4, 5]);
+        let rows = |height| courses(1_194., height).len();
+        assert_eq!([rows(427.), rows(600.), rows(807.)], [2, 5, 6]);
     }
 
     #[test]
-    fn narrow_walls_have_fewer_stones_and_no_note_is_left_out() {
-        let counts = |width, notes| {
-            courses(width, 807., notes)
+    fn narrow_walls_have_fewer_stones_and_tall_walls_show_more_excerpts() {
+        let counts = |width, height| {
+            courses(width, height)
                 .into_iter()
-                .map(|(_, range)| range.len())
+                .map(|course| course.stones)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(counts(1_194., 100), [3, 4, 5, 6, 6]);
-        assert_eq!(counts(500., 100), [2, 2, 3, 3, 3]);
-        assert_eq!(counts(1_194., 8), [3, 4, 1]);
-        assert!(counts(1_194., 0).is_empty());
+        assert_eq!(counts(1_194., 600.), [3, 4, 5, 6, 6]);
+        assert_eq!(counts(500., 600.), [2, 2, 3, 3, 3]);
+        assert_eq!(counts(1_194., 829.), [3, 4, 4, 5, 6, 6]);
+        assert_eq!(counts(1_194., 1_000.), [3, 4, 4, 4, 4, 5, 6, 6]);
     }
 }

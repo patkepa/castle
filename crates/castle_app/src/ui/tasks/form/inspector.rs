@@ -1,5 +1,6 @@
 //! Task details and focused edits use the same revision-checked draft as the full form.
 use gpui::{AnyElement, Role};
+use gpui_kit::{base::Popup, component::menu::PopupMenu};
 
 use super::{summary::summary, *};
 use crate::ui::{
@@ -10,6 +11,12 @@ use crate::ui::{
 };
 use castle_runtime::{NO_EXCERPT, TaskSubtask};
 
+pub(in crate::ui::tasks) struct StatusMenu {
+    popup: Entity<PopupMenu>,
+    _dismissed: gpui::Subscription,
+    _blur: gpui::Subscription,
+}
+
 impl CastleApp {
     pub(in crate::ui::tasks) fn render_task_panel(
         &self,
@@ -17,9 +24,9 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
         let selection = self.tasks.selected.as_ref();
-        let task =
-            selection.and_then(|selected| library.tasks.iter().find(|task| task.id == selected.id));
+        let task = self.selected_task();
         if let Some(form) = self.tasks.form.as_ref()
+            && form.editing.is_some()
             && (!matches!(form.mode, FormMode::Inline(_)) || task.is_none())
         {
             return Some(self.render_task_form(form, library, PanelLayout::Sidebar, cx));
@@ -219,10 +226,8 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let status = task.status;
-        let id = task.id.clone();
-        let app = cx.weak_entity();
-        stone_button("inspector-status", cx)
-            .h(px(28.))
+        let trigger = stone_button("inspector-status", cx)
+            .h(self.metrics().task_relation_row)
             .px(px(9.))
             .rounded(px(6.))
             .child(
@@ -231,27 +236,81 @@ impl CastleApp {
                     .items_center()
                     .gap(px(9.))
                     .child(task_mark(task, false))
-                    .child(words(readable_status(status)).text_color(rgb(QUIET))),
+                    .child(
+                        words(readable_status(status))
+                            .text_color(rgb(stone::status_tone(status).ink(false))),
+                    ),
             )
             .accessibility_label(format!("Status, {}", readable_status(status)))
+            .tooltip("Change status (S)")
             .disabled(!editable)
-            .dropdown_menu(move |menu, _, _| {
-                TASK_STATUSES.into_iter().fold(menu, |menu, next| {
-                    let app = app.clone();
-                    let id = id.clone();
-                    menu.item(
-                        PopupMenuItem::new(readable_status(next))
-                            .checked(status == next)
-                            .on_click(move |_, _, cx| {
-                                if next != status {
-                                    let _ = app.update(cx, |view, cx| {
-                                        view.change_task_status(id.clone(), next, cx)
-                                    });
-                                }
-                            }),
-                    )
+            .on_click(cx.listener(|this, _, window, cx| this.open_task_status_menu(window, cx)));
+        Popup::new("task-status-menu", trigger)
+            .offset(px(crate::ui::brick::GAP))
+            .when(self.task_selected(&task.id), |popup| {
+                popup.when_some(self.tasks.status_menu.as_ref(), |popup, menu| {
+                    popup.content(menu.popup.clone())
                 })
             })
+    }
+
+    pub(in crate::ui::tasks) fn open_task_status_menu(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(task) = self
+            .selected_task()
+            .filter(|task| self.task_editable(&task.id))
+        else {
+            return;
+        };
+        let id = task.id.clone();
+        let status = task.status;
+        // The trigger lives in the inspector, which can be hidden on narrow screens.
+        if let Some(selected) = &mut self.tasks.selected {
+            selected.automatic = false;
+        }
+        let app = cx.weak_entity();
+        let focus = self.task_list_focus.clone();
+        let popup = PopupMenu::build(window, cx, move |menu, _, _| {
+            let menu = menu
+                .action_context(focus)
+                .accessibility_label("Change status")
+                .min_w(px(180.));
+            TASK_STATUSES.into_iter().fold(menu, |menu, next| {
+                let app = app.clone();
+                let id = id.clone();
+                menu.item(
+                    stone::status_item(next)
+                        .checked(status == next)
+                        .disabled(status == next)
+                        .on_click(move |_, _, cx| {
+                            let _ = app.update(cx, |view, cx| {
+                                if view.task_selected(&id) && view.task_editable(&id) {
+                                    view.change_task_status(id.clone(), next, cx);
+                                }
+                            });
+                        }),
+                )
+            })
+        });
+        let focus = popup.focus_handle(cx);
+        let dismissed = cx.subscribe(&popup, |this, _, _: &gpui::DismissEvent, cx| {
+            this.tasks.status_menu = None;
+            cx.notify();
+        });
+        let blur = cx.on_blur(&focus, window, |this, _, cx| {
+            this.tasks.status_menu = None;
+            cx.notify();
+        });
+        self.tasks.status_menu = Some(StatusMenu {
+            popup,
+            _dismissed: dismissed,
+            _blur: blur,
+        });
+        focus.focus(window, cx);
+        cx.notify();
     }
 
     fn inspector_actions(

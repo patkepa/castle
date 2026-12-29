@@ -13,7 +13,7 @@ use crate::{
         icons,
         panel::{PANEL_INSET, section_heading},
         preview::plain_preview,
-        tasks::readable_status,
+        tasks::stone::status_label,
     },
 };
 
@@ -23,11 +23,11 @@ pub(super) const WIDTH: f32 = 264.;
 const LEVEL_INDENT: usize = 12;
 
 /// What kind of thing a note stands for: the state of a task, or its folder.
-fn kind(library: &AppSnapshot, note: &CatalogNote) -> SharedString {
+fn kind(library: &AppSnapshot, note: &CatalogNote) -> AnyElement {
     let task = library.tasks.iter().find(|task| task.note_id == note.id);
     match task {
-        Some(task) => readable_status(task.status).into(),
-        None => note.section_label.clone().into(),
+        Some(task) => status_label(task.status).into_any_element(),
+        None => note.section_label.clone().into_any_element(),
     }
 }
 

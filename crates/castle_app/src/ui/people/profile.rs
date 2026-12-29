@@ -6,7 +6,7 @@ use crate::ui::{
     controls::panel_button,
     panel::{PANEL_INSET, section_heading},
     sentence::{ASIDE, Sentence, Target, capitalized, count, day, day_name},
-    tasks::readable_status,
+    tasks::stone::status_label,
 };
 use castle_runtime::{CalendarEvent, CatalogNote, Task};
 use chrono::{Local, NaiveDate};
@@ -306,7 +306,7 @@ impl CastleApp {
                 self.link_row(
                     format!("person-task-{id}"),
                     task.title.clone(),
-                    readable_status(task.status),
+                    status_label(task.status),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.show_task_in_tasks(&id, window, cx);

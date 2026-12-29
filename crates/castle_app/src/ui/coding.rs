@@ -48,7 +48,19 @@ use gpui::{Context, Entity, Focusable, PathPromptOptions, ScrollHandle, Window, 
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 
 use super::{CastleApp, document_tabs::Document};
-use crate::route::Route;
+use crate::{route::Route, theme::StatusTone};
+
+/// Local turn results and the status strings sent to remote Agents.
+pub(super) fn agent_tone(status: &str) -> StatusTone {
+    match status {
+        "Needs input" => StatusTone::Waiting,
+        "Working" | "Busy" | "Stopping" => StatusTone::Progress,
+        "Done" => StatusTone::Success,
+        "Failed" => StatusTone::Danger,
+        "Stopped" => StatusTone::Inactive,
+        _ => StatusTone::Neutral,
+    }
+}
 
 /// One CLI's connection, and what belongs to the account it is signed in to.
 #[derive(Default)]
@@ -1333,16 +1345,19 @@ impl CastleApp {
         threads.filter(|thread| thread.waiting()).count()
     }
 
-    pub(super) fn code_activity(&self) -> Option<(&'static str, u32)> {
-        if self.coding.threads.iter().any(Thread::waiting) {
-            Some(("Input needed", crate::theme::WAITING))
-        } else if self.coding.threads.iter().any(Thread::busy) {
-            Some(("Working", crate::theme::ACCENT))
-        } else if self.coding.threads.iter().any(|t| t.unread) {
-            Some(("New result", crate::theme::ACCENT))
-        } else {
-            None
+    pub(super) fn code_activity(&self) -> Option<(&'static str, StatusTone)> {
+        let threads = &self.coding.threads;
+        if threads.iter().any(Thread::waiting) {
+            return Some(("Input needed", StatusTone::Waiting));
         }
+        if threads.iter().any(Thread::busy) {
+            return Some(("Working", StatusTone::Progress));
+        }
+        let unread = threads
+            .iter()
+            .filter(|t| t.unread)
+            .min_by_key(|t| t.last_result != Some("Failed"))?;
+        Some(("New result", agent_tone(unread.last_result.unwrap_or(""))))
     }
 
     pub(super) fn search_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {

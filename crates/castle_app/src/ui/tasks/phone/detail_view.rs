@@ -20,6 +20,7 @@ use super::{
         form::{SelectedTask, is_reserved, quick::date_label},
         presentation::{DateGroup, due_label},
         readable_status,
+        stone::status_tone,
     },
     detail::{DetailRow, TaskDetail, deadline, group},
     row::status_mark,
@@ -184,7 +185,11 @@ impl CastleApp {
             .disabled(self.client.is_none())
             .h(px(44.))
             .rounded(brick::CORNER)
-            .child(div().text_color(rgb(inks.title)).child(label))
+            .child(
+                div()
+                    .text_color(rgb(inks.status(status_tone(status))))
+                    .child(label),
+            )
             .child(icon("chevron-down", 14, inks.body))
             .on_click(cx.listener(|this, _, window, cx| {
                 this.focus_shell(window, cx);
@@ -246,7 +251,7 @@ impl CastleApp {
                 .custom(
                     ButtonCustomVariant::new(cx)
                         .color(clear)
-                        .foreground(rgb(if selected { TEXT } else { MUTED }).into())
+                        .foreground(rgb(status_tone(next).ink(false)).into())
                         .hover(clear)
                         .active(rgb(SEGMENT).into()),
                 )

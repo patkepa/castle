@@ -9,10 +9,9 @@ use std::collections::HashSet;
 use super::{transcript::highlight_code, view::caption};
 use crate::theme::*;
 
-/// New lines are lit and old ones have gone dark.
-pub(super) const ADDED: u32 = 0xf0f0f0;
-pub(super) const REMOVED: u32 = STILL;
-const ADDED_GROUND: u32 = 0x242424;
+/// Match the signs and counts to the file changes in the review panel.
+pub(super) const ADDED: u32 = SUCCESS;
+pub(super) const REMOVED: u32 = DANGER;
 const NUMBER: u32 = 0x575757;
 const CODE_SIZE: Pixels = px(11.5);
 pub(super) const LINE_HEIGHT: Pixels = px(21.);
@@ -212,7 +211,7 @@ pub(super) fn source_line(
         .h(LINE_HEIGHT)
         .whitespace_nowrap()
         .text_color(rgb(QUIET))
-        .when(marked, |line| line.bg(rgb(ADDED_GROUND)))
+        .when(marked, |line| line.bg(rgb(ACTIVE)))
         .child(line_number(Some(number), gutter(count)))
         .child(
             div()
@@ -244,12 +243,12 @@ fn row(line: &Line<SharedString>, extension: &str, gutter: Option<Pixels>, first
             .text_color(rgb(QUIET)),
         Line::Gap => div().px_3().text_color(rgb(NUMBER)).child("⋯"),
         Line::Code(change, number, text) => {
-            let (sign, ink, ground) = match change {
-                Change::Added => ("+", ADDED, Some(ADDED_GROUND)),
-                Change::Removed => ("−", REMOVED, None),
-                Change::None => (" ", QUIET, None),
+            let (sign, ink) = match change {
+                Change::Added => ("+", ADDED),
+                Change::Removed => ("−", REMOVED),
+                Change::None => (" ", QUIET),
             };
-            // What is gone needs no colors.
+            // Keep syntax highlighting on the code that remains.
             let code = if *change == Change::Removed {
                 StyledText::new(text.clone())
             } else {
@@ -258,10 +257,21 @@ fn row(line: &Line<SharedString>, extension: &str, gutter: Option<Pixels>, first
             div()
                 .flex()
                 .min_h(LINE_HEIGHT)
-                .when_some(ground, |row, ground| row.bg(rgb(ground)))
-                .text_color(rgb(ink))
+                .when(*change != Change::None, |row| row.bg(rgb(ink).opacity(0.1)))
+                .text_color(rgb(if *change == Change::Added {
+                    TEXT
+                } else {
+                    QUIET
+                }))
                 .children(gutter.map(|width| line_number(*number, width)))
-                .child(div().flex_none().w(SIGN_WIDTH).text_center().child(sign))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(SIGN_WIDTH)
+                        .text_center()
+                        .text_color(rgb(ink))
+                        .child(sign),
+                )
                 .child(div().flex_1().min_w_0().pr_3().child(code))
         }
     }

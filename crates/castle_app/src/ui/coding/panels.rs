@@ -193,7 +193,7 @@ impl CastleApp {
         threads.sort_by_key(|(_, t)| (!t.waiting(), !t.unread, !t.busy()));
         let mut view = section("Other open threads");
         for (i, t) in threads {
-            let (status, color) = t.status(cx);
+            let (status, tone) = t.status(cx);
             let folder = t.folder_name().unwrap_or_default();
             let title = t.list_title(cx);
             view = view.child(
@@ -201,7 +201,7 @@ impl CastleApp {
                     .debug_selector(move || format!("code-active-{i}"))
                     .accessibility_label(format!("{title}, {folder} {status}"))
                     .child(thread_line(title, folder).when(!status.is_empty(), |line| {
-                        line.child(caption(status).flex_none().text_color(rgb(color)))
+                        line.child(caption(status).flex_none().text_color(rgb(tone.ink(false))))
                     }))
                     .on_click(cx.listener(move |app, _, window, cx| {
                         app.select_thread(i, window, cx);

@@ -90,6 +90,10 @@ pub(super) fn week_days(date: NaiveDate) -> Vec<NaiveDate> {
         .collect()
 }
 
+pub(super) fn year_months(year: i32) -> impl Iterator<Item = NaiveDate> {
+    (1..=12).filter_map(move |month| NaiveDate::from_ymd_opt(year, month, 1))
+}
+
 pub(in crate::ui) fn month_days(date: NaiveDate, fixed_weeks: bool) -> Vec<NaiveDate> {
     let first = date.with_day(1).unwrap_or(date);
     let first_visible = week_start(first);

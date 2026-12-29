@@ -27,6 +27,7 @@ show_calendar_drawing_tools = true
 note_drawing_edge = "right"
 calendar_drawing_edge = "right"
 canvas_tool_edges = ["bottom", "right"]
+canvas_tools_visible = [true, true]
 saved_drawing_colors = []
 
 [task_groups]
@@ -70,6 +71,10 @@ fn default_canvas_tool_edges() -> [DrawingEdge; 2] {
     [DrawingEdge::Bottom, DrawingEdge::Right]
 }
 
+fn default_canvas_tools_visible() -> [bool; 2] {
+    [true; 2]
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct ViewPreferences {
     /// Optional display name. The file path and sync identity stay unchanged.
@@ -105,6 +110,9 @@ pub struct ViewPreferences {
     /// Placement and drawing tools, saved together so a swap is atomic.
     #[serde(default = "default_canvas_tool_edges")]
     pub canvas_tool_edges: [DrawingEdge; 2],
+    /// Visibility in the same order as `canvas_tool_edges`.
+    #[serde(default = "default_canvas_tools_visible")]
+    pub canvas_tools_visible: [bool; 2],
     /// Custom RGB swatches shared by all drawing surfaces in this project.
     #[serde(default)]
     pub saved_drawing_colors: Vec<u32>,
@@ -133,6 +141,7 @@ impl Default for ViewPreferences {
             note_drawing_edge: DrawingEdge::default(),
             calendar_drawing_edge: DrawingEdge::default(),
             canvas_tool_edges: default_canvas_tool_edges(),
+            canvas_tools_visible: default_canvas_tools_visible(),
             saved_drawing_colors: Vec::new(),
         }
     }
@@ -149,6 +158,7 @@ pub enum UpdateViewPreference {
     NoteDrawingEdge(DrawingEdge),
     CalendarDrawingEdge(DrawingEdge),
     CanvasToolEdges([DrawingEdge; 2]),
+    CanvasToolsVisible([bool; 2]),
     DrawingColor { color: u32, saved: bool },
     LibraryMode(LibraryViewMode),
     TaskMode(TaskViewMode),
@@ -234,6 +244,9 @@ fn top_level_update(
         UpdateViewPreference::CanvasToolEdges(edges) => {
             ensure!(edges[0] != edges[1], "Canvas toolbars need separate edges");
             ("canvas_tool_edges", serde_json::to_string(&edges)?)
+        }
+        UpdateViewPreference::CanvasToolsVisible(visible) => {
+            ("canvas_tools_visible", serde_json::to_string(&visible)?)
         }
         UpdateViewPreference::DrawingColor { color, saved } => {
             ensure!(color <= 0xffffff, "Invalid drawing color");
@@ -432,6 +445,7 @@ fn parse(source: &str) -> Result<ViewPreferences> {
                 | "note_drawing_edge"
                 | "calendar_drawing_edge"
                 | "canvas_tool_edges"
+                | "canvas_tools_visible"
                 | "saved_drawing_colors"
         ) {
             let value =
@@ -512,6 +526,23 @@ mod tests {
                 .canvas_tool_edges,
             [Bottom, Right]
         );
+    }
+
+    #[test]
+    fn hiding_canvas_tools_preserves_their_edges_and_defaults_to_both_visible() {
+        use DrawingEdge::*;
+        use UpdateViewPreference::{CanvasToolEdges, CanvasToolsVisible};
+        let project = tempfile::tempdir().unwrap();
+        let path = project.path();
+        let older = DEFAULT_SETTINGS.replace("canvas_tools_visible = [true, true]\n", "");
+        assert_eq!(parse(&older).unwrap().canvas_tools_visible, [true; 2]);
+        update(path, CanvasToolEdges([Left, Top])).unwrap();
+        for visible in [[false, true], [false, false], [true, false], [true, true]] {
+            update(path, CanvasToolsVisible(visible)).unwrap();
+            let prefs = read(path).unwrap();
+            assert_eq!(prefs.canvas_tools_visible, visible);
+            assert_eq!(prefs.canvas_tool_edges, [Left, Top]);
+        }
     }
 
     #[test]

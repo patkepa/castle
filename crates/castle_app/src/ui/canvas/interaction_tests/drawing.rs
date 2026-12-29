@@ -36,9 +36,7 @@ fn data(app: &Entity<CastleApp>, cx: &VisualTestContext) -> JsonCanvas {
 }
 
 #[gpui::test]
-fn tools_above_the_board_draw_over_cards_and_edges_and_save_in_board_coordinates(
-    cx: &mut TestAppContext,
-) {
+fn floating_tools_draw_over_cards_and_edges_and_save_in_board_coordinates(cx: &mut TestAppContext) {
     let (app, cx, _fixture) = canvas_window(cx);
     let original = data(&app, cx);
     let start = position(&app, cx, 50, 60);
@@ -46,7 +44,7 @@ fn tools_above_the_board_draw_over_cards_and_edges_and_save_in_board_coordinates
     cx.simulate_click(start, Modifiers::default());
     let pen = cx.debug_bounds("canvas-pen").unwrap();
     let bounds = cx.read(|cx| app.read(cx).canvas.active.as_ref().unwrap().scroll.bounds());
-    assert!(pen.bottom() < bounds.top(), "{pen:?} above {bounds:?}");
+    assert!(bounds.contains(&pen.center()), "{pen:?} inside {bounds:?}");
     click(cx, "canvas-pen");
     click(cx, "canvas-ink");
     click(cx, "Blue");
@@ -124,7 +122,6 @@ fn tools_above_the_board_draw_over_cards_and_edges_and_save_in_board_coordinates
 #[gpui::test]
 fn short_boards_keep_the_tools_and_palette_in_view(cx: &mut TestAppContext) {
     let (app, cx, _dir) = canvas_window(cx);
-    // Narrower boards also have the card tools at their bottom edge.
     check_floating_tools(&app, cx, gpui::size(px(740.), px(330.)), px(0.));
     check_floating_tools(&app, cx, gpui::size(px(600.), px(400.)), px(50.));
     let board = cx.read(|cx| app.read(cx).canvas.active.as_ref().unwrap().scroll.bounds());

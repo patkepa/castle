@@ -475,18 +475,14 @@ impl<'a> Toolbar<'a> {
         ]
     }
 
-    pub(in crate::ui) fn stones(&self, app: &CastleApp) -> Div {
-        let size = app.metrics().course;
-        let tools = TOOLS.iter().map(|spec| self.tool(spec, size));
-        div()
-            .flex()
-            .flex_none()
-            .gap(px(crate::ui::brick::GAP))
-            .children(
-                tools
-                    .chain(self.style_buttons(size))
-                    .map(|button| app.on_stone(button)),
-            )
+    /// The tools followed by ink color and stroke size.
+    pub(in crate::ui) const BUTTON_COUNT: usize = TOOLS.len() + 2;
+
+    pub(in crate::ui) fn buttons(&self, size: Pixels) -> impl Iterator<Item = Button> + '_ {
+        TOOLS
+            .iter()
+            .map(move |spec| self.tool(spec, size))
+            .chain(self.style_buttons(size))
     }
 
     /// Notes and Calendar add a toggle to the same set of drawing tools.

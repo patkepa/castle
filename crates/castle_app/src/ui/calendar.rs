@@ -543,16 +543,11 @@ impl CastleApp {
                 }),
             ))
             .child(self.on_stone(self.calendar_create_button(cx)))
-            .when(view != View::Year, |bar| {
-                bar.child(
-                    self.on_stone(
-                        glyph_button("calendar-actions", "more", "Calendar actions", false, cx)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.show_page_actions(window, cx)
-                            })),
-                    ),
-                )
-            })
+            .child(self.on_stone(
+                glyph_button("calendar-actions", "more", "Calendar actions", false, cx).on_click(
+                    cx.listener(|this, _, window, cx| this.show_page_actions(window, cx)),
+                ),
+            ))
     }
 
     fn step_calendar(&mut self, forward: bool, cx: &mut Context<Self>) {

@@ -7,13 +7,16 @@ use gpui_kit::component::{
     menu::{DropdownMenu, PopupMenuItem},
 };
 
-use super::{CastleApp, TASK_STATUSES, TaskGroup, readable_status};
+use super::{CastleApp, TASK_STATUSES, TaskGroup, readable_status, stone};
 use crate::{
     theme::*,
     ui::{
         actions::SaveNote,
         brick::{GAP, aside},
-        controls::{choice_button, form_input, glyph_button, primary_action, view_switcher},
+        controls::{
+            choice_button, form_input, glyph_button, primary_action, stone_button, view_switcher,
+            words,
+        },
         library_context::popup_item,
     },
 };
@@ -164,15 +167,23 @@ impl CastleApp {
         let choices = || std::iter::once(None).chain(TASK_STATUSES.map(Some));
         if compact {
             let app = cx.weak_entity();
-            let label = active.map_or("All statuses", readable_status);
-            let menu = choice_button("task-filters", label, true, cx)
+            let menu = stone_button("task-filters", cx)
+                .child(match active {
+                    Some(status) => words(readable_status(status))
+                        .text_color(rgb(stone::status_tone(status).ink(false))),
+                    None => words("All statuses"),
+                })
                 .dropdown_caret(true)
                 .accessibility_label("Filter by status")
                 .dropdown_menu(move |menu, _, _| {
                     choices().fold(menu, |menu, status| {
                         let app = app.clone();
                         menu.item(
-                            PopupMenuItem::new(status.map_or("All statuses", readable_status))
+                            status
+                                .map_or_else(
+                                    || PopupMenuItem::new("All statuses"),
+                                    stone::status_item,
+                                )
                                 .checked(active == status)
                                 .on_click(move |_, _, cx| {
                                     let _ =
@@ -199,7 +210,12 @@ impl CastleApp {
                 .toggled(selected)
                 .selected(selected)
                 .when(selected, |button| button.bg(gpui::transparent_black()))
-                .when(count > 0, |button| button.child(aside(count.to_string())))
+                .when_some(status.filter(|_| count > 0), |button, status| {
+                    button.child(
+                        aside(count.to_string())
+                            .text_color(rgb(stone::status_tone(status).ink(false))),
+                    )
+                })
                 .on_click(cx.listener(move |this, _, _, cx| this.filter_tasks(status, cx)));
                 let filter = self
                     .on_choice(button, selected)
@@ -272,6 +288,7 @@ impl CastleApp {
                     self.on_stone(
                         choice_button("new-task", "New task", true, cx)
                             .debug_selector(|| "new-task".into())
+                            .tooltip("New task (C)")
                             .disabled(self.client.is_none() || self.tasks.form.is_some())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_task_form(None, window, cx)

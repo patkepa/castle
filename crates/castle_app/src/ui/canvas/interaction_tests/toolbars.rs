@@ -13,6 +13,139 @@ fn frame(cx: &mut VisualTestContext) {
     });
 }
 
+fn click(cx: &mut VisualTestContext, id: &'static str) {
+    let at = cx
+        .debug_bounds(id)
+        .unwrap_or_else(|| panic!("missing {id}"))
+        .center();
+    cx.simulate_click(at, Modifiers::default());
+    frame(cx);
+}
+
+#[gpui::test]
+fn desktop_grips_move_either_palette_and_preview_swaps_before_saving(cx: &mut TestAppContext) {
+    let (app, cx, _project) = canvas_window(cx);
+    cx.simulate_resize(size(px(1500.), px(900.)));
+    frame(cx);
+    let board = cx.read(|cx| app.read(cx).canvas.active.as_ref().unwrap().scroll.bounds());
+    let header = cx.debug_bounds("board-toolbar").unwrap();
+    let elements = cx.debug_bounds("canvas-tools").unwrap();
+    let drawing = cx.debug_bounds("canvas-drawing-tools").unwrap();
+    assert_eq!(elements.bottom(), board.bottom() - px(14.));
+    assert_eq!(drawing.right(), board.right() - px(14.));
+    for bar in [elements, drawing] {
+        assert!(board.contains(&bar.center()) && !header.intersects(&bar));
+    }
+
+    for (grip, source, swapped, target, original, result) in [
+        (
+            "canvas-move-elements",
+            "canvas-tools",
+            "canvas-drawing-tools",
+            drawing.center(),
+            [Bottom, Right],
+            [Right, Bottom],
+        ),
+        (
+            "canvas-move-drawing",
+            "canvas-drawing-tools",
+            "canvas-tools",
+            drawing.center(),
+            [Right, Bottom],
+            [Bottom, Right],
+        ),
+    ] {
+        let at = cx.debug_bounds(grip).unwrap().center();
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        frame(cx);
+        assert_eq!(cx.debug_bounds("dragging-tools"), cx.debug_bounds(source));
+        assert!(cx.debug_bounds("swapping-tools").is_none());
+        cx.simulate_mouse_move(target, MouseButton::Left, Modifiers::default());
+        frame(cx);
+        assert_eq!(cx.debug_bounds("dragging-tools"), cx.debug_bounds(source));
+        assert_eq!(cx.debug_bounds("swapping-tools"), cx.debug_bounds(swapped));
+        cx.read(|cx| assert_eq!(app.read(cx).library_state.canvas_tool_edges(), original));
+        cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::default());
+        frame(cx);
+        assert!(cx.debug_bounds("dragging-tools").is_none());
+        assert!(cx.debug_bounds("swapping-tools").is_none());
+        cx.read(|cx| assert_eq!(app.read(cx).library_state.canvas_tool_edges(), result));
+    }
+    assert_eq!(cx.debug_bounds("canvas-tools"), Some(elements));
+    assert_eq!(cx.debug_bounds("canvas-drawing-tools"), Some(drawing));
+    // Returning to the starting grip cancels a preview without cycling edges.
+    let start = cx.debug_bounds("canvas-move-drawing").unwrap().center();
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(elements.center(), MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(start, MouseButton::Left, Modifiers::default());
+    frame(cx);
+    assert_eq!(cx.debug_bounds("canvas-drawing-tools"), Some(drawing));
+    assert!(cx.debug_bounds("dragging-tools").is_none());
+    cx.read(|cx| {
+        let active = app.read(cx).canvas.active.as_ref().unwrap();
+        assert!(active.tool.is_none() && active.drawing.tool.is_none());
+        assert!(active.gesture.is_none() && active.undo.is_empty());
+        assert!(active.picker.is_none());
+    });
+}
+
+#[gpui::test]
+fn palettes_can_be_hidden_independently_and_restored_from_canvas_actions(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestQueryExt;
+
+    let (app, cx, _project) = canvas_window(cx);
+    cx.update(|window, cx| {
+        cx.set_reduce_motion(true);
+        window.render_frame(cx);
+        for label in [
+            "Move element tools",
+            "Move drawing tools",
+            "Hide element tools",
+            "Hide drawing tools",
+        ] {
+            window.find_by_label(label);
+        }
+    });
+    click(cx, "canvas-move-elements");
+    let left = cx.debug_bounds("canvas-tools").unwrap();
+    cx.read(|cx| {
+        assert_eq!(
+            app.read(cx).library_state.canvas_tool_edges(),
+            [Left, Right]
+        )
+    });
+    click(cx, "canvas-ink");
+    assert!(cx.debug_bounds("Red").is_some());
+    click(cx, "canvas-hide-elements");
+    assert!(cx.debug_bounds("canvas-tools").is_none());
+    assert!(cx.debug_bounds("Red").is_some());
+    click(cx, "canvas-hide-drawing");
+    assert!(cx.debug_bounds("canvas-drawing-tools").is_none());
+    assert!(cx.debug_bounds("Red").is_none());
+    cx.read(|cx| {
+        let app = app.read(cx);
+        assert_eq!(app.library_state.canvas_tools_visible(), [false; 2]);
+        assert!(app.canvas.active.as_ref().unwrap().drawing.tool.is_none());
+    });
+    click(cx, "canvas-menu");
+    click(cx, "canvas-toggle-elements");
+    assert_eq!(cx.debug_bounds("canvas-tools"), Some(left));
+    assert!(cx.debug_bounds("canvas-drawing-tools").is_none());
+    click(cx, "canvas-tool-text");
+    click(cx, "canvas-menu");
+    click(cx, "canvas-toggle-drawing");
+    assert!(cx.debug_bounds("canvas-hint").is_some());
+    assert!(cx.debug_bounds("canvas-drawing-tools").is_some());
+    click(cx, "canvas-hide-elements");
+    assert!(cx.debug_bounds("canvas-hint").is_none());
+    cx.read(|cx| {
+        let app = app.read(cx);
+        assert_eq!(app.library_state.canvas_tools_visible(), [false, true]);
+        let active = app.canvas.active.as_ref().unwrap();
+        assert!(active.undo.is_empty() && active.gesture.is_none() && active.tool.is_none());
+    });
+}
+
 fn tablet(app: &Entity<CastleApp>, cx: &mut VisualTestContext) -> Bounds<Pixels> {
     app.update(cx, |app, cx| {
         app.form_factor = FormFactor::Tablet;
@@ -70,6 +203,26 @@ fn tablet_centers_tools_in_the_board_without_zoom_buttons(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn tapping_a_tablet_grip_moves_one_edge_and_close_only_hides_its_palette(cx: &mut TestAppContext) {
+    let (app, cx, _project) = canvas_window(cx);
+    tablet(&app, cx);
+    for id in ["canvas-move-drawing", "canvas-hide-drawing"] {
+        let at = cx.debug_bounds(id).unwrap().center();
+        touch(cx, TouchPhase::Started, at);
+        touch(cx, TouchPhase::Ended, at);
+        frame(cx);
+    }
+    assert!(cx.debug_bounds("canvas-drawing-tools").is_none());
+    assert!(cx.debug_bounds("canvas-tools").is_some());
+    cx.read(|cx| {
+        let app = app.read(cx);
+        assert_eq!(app.library_state.canvas_tool_edges(), [Right, Bottom]);
+        assert_eq!(app.library_state.canvas_tools_visible(), [true, false]);
+        assert!(app.canvas.active.as_ref().unwrap().undo.is_empty());
+    });
+}
+
+#[gpui::test]
 fn holding_either_toolbar_swaps_its_edge_without_editing_the_board(cx: &mut TestAppContext) {
     let (app, cx, _project) = canvas_window(cx);
     let board = tablet(&app, cx);
@@ -87,6 +240,7 @@ fn holding_either_toolbar_swaps_its_edge_without_editing_the_board(cx: &mut Test
     let ink = cx.debug_bounds("canvas-drawing-tools").unwrap();
 
     hold(cx, "canvas-tool-text");
+    assert_eq!(cx.debug_bounds("dragging-tools"), Some(tools));
     touch(cx, TouchPhase::Moved, ink.center());
     frame(cx);
     let moved_tools = cx.debug_bounds("canvas-tools").unwrap();
@@ -112,6 +266,7 @@ fn holding_either_toolbar_swaps_its_edge_without_editing_the_board(cx: &mut Test
     });
 
     hold(cx, "canvas-pen");
+    assert_eq!(cx.debug_bounds("dragging-tools"), Some(moved_ink));
     touch(cx, TouchPhase::Moved, moved_tools.center());
     touch(cx, TouchPhase::Ended, moved_tools.center());
     frame(cx);
@@ -133,7 +288,7 @@ fn dropping_on_the_end_of_a_narrow_toolbar_takes_priority_over_the_nearest_edge(
 ) {
     let (app, cx, _project) = canvas_window(cx);
     tablet(&app, cx);
-    cx.simulate_resize(size(px(380.), px(900.)));
+    cx.simulate_resize(size(px(470.), px(900.)));
     frame(cx);
 
     let pen = cx.debug_bounds("canvas-pen").unwrap().center();
@@ -141,8 +296,8 @@ fn dropping_on_the_end_of_a_narrow_toolbar_takes_priority_over_the_nearest_edge(
     touch(cx, TouchPhase::Ended, pen);
     frame(cx);
     let board = cx.read(|cx| app.read(cx).canvas.active.as_ref().unwrap().scroll.bounds());
-    let add = cx.debug_bounds("canvas-add-element").unwrap();
-    let at = point(add.right() - px(4.), add.center().y);
+    let close = cx.debug_bounds("canvas-hide-elements").unwrap();
+    let at = point(close.right() - px(4.), close.center().y);
     assert!(board.right() - at.x < board.bottom() - at.y);
     hold(cx, "canvas-pen");
     touch(cx, TouchPhase::Moved, at);
@@ -152,6 +307,7 @@ fn dropping_on_the_end_of_a_narrow_toolbar_takes_priority_over_the_nearest_edge(
     cx.read(|cx| {
         let app = app.read(cx);
         assert_eq!(app.library_state.canvas_tool_edges(), [Right, Bottom]);
+        assert_eq!(app.library_state.canvas_tools_visible(), [true; 2]);
         let active = app.canvas.active.as_ref().unwrap();
         assert!(active.drawing.tool.is_some() && active.picker.is_none());
         assert!(active.drawing.is_empty());

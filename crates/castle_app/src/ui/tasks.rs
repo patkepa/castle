@@ -4,6 +4,7 @@ mod card_drag;
 mod context_menu;
 pub(super) mod fields;
 mod form;
+mod keyboard;
 mod ordering;
 mod phone;
 mod presentation;
@@ -38,6 +39,7 @@ use presentation::TaskGroup;
 pub(super) use presentation::{deadline_date, task_date};
 
 const INSPECTOR_WIDTH: f32 = 339.;
+const COMPACT_WIDTH: f32 = 680.;
 
 /// Keep the keyboard target mounted when it scrolls out of view. Rows
 /// outside the viewport otherwise need only a height estimate.
@@ -131,6 +133,8 @@ pub(super) struct TasksState {
     selected: Option<form::SelectedTask>,
     /// Scroll to a keyboard selection once its row or card has been laid out.
     reveal_selection: std::cell::Cell<bool>,
+    /// The save reply and the snapshot with the new position can arrive in either order.
+    selected_position: std::cell::Cell<Option<(TaskStatus, f64)>>,
     inspector_dismissed: bool,
     notice: Option<String>,
     reminders: reminders::ReminderState,
@@ -147,6 +151,7 @@ pub(super) struct TasksState {
     phone_list: phone::PhoneList,
     /// The picker adding a relation to a task, while it is open.
     relation_picker: Option<relations::RelationPicker>,
+    status_menu: Option<form::StatusMenu>,
 }
 
 impl TasksState {
@@ -159,6 +164,7 @@ impl TasksState {
         self.keyboard_landing = None;
         self.card_drag = None;
         self.relation_picker = None;
+        self.status_menu = None;
         self.form = None;
         self.pending_delete = None;
         self.group_draft = None;
@@ -206,21 +212,25 @@ impl CastleApp {
         let visible = self.visible_tasks(library, today, cx);
         let mode = self.library_state.preferences().task_view_mode;
         let content_width = self.task_content_width(window);
-        let compact = content_width < 680.;
-        let reveal = self.tasks.reveal_selection.take();
+        let compact = content_width < COMPACT_WIDTH;
+        let position = self
+            .selected_task()
+            .map(|task| (task.status, task.sort_order));
+        let moved = self.tasks.selected_position.replace(position) != position;
+        let reveal = self.tasks.reveal_selection.take()
+            || (moved && self.task_list_focus.is_focused(window));
         // On a narrow page the details lie over the list.
         let automatic = self.tasks.selected.as_ref().is_none_or(|s| s.automatic);
-        let draft = self.tasks.form.as_ref().filter(|form| form.is_entry());
-        let covered = draft.is_none() && compact && (self.tasks.form.is_some() || !automatic);
+        let editing = self
+            .tasks
+            .form
+            .as_ref()
+            .is_some_and(|form| form.is_editing());
+        let covered = compact && (editing || !automatic);
         let browser = match mode {
-            TaskViewMode::List => self.render_task_list(
-                visible,
-                today,
-                reveal,
-                covered || draft.is_some(),
-                window,
-                cx,
-            ),
+            TaskViewMode::List => {
+                self.render_task_list(visible, today, reveal, covered, window, cx)
+            }
             TaskViewMode::Kanban => {
                 // The inspector changes column visibility horizontally. Repeatedly
                 // revealing the selected row here would fight vertical wheel input.
@@ -231,7 +241,7 @@ impl CastleApp {
                 self.render_task_board(&visible, today, reveal, narrowing, cx)
             }
         };
-        let panel = if draft.is_some() || (compact && !covered) {
+        let panel = if compact && !covered {
             None
         } else {
             self.render_task_panel(library, cx)
@@ -240,7 +250,7 @@ impl CastleApp {
             .tasks
             .selected
             .as_ref()
-            .filter(|_| panel.is_some() && self.tasks.form.is_none())
+            .filter(|_| panel.is_some() && !editing)
             .cloned();
         let swap = motion::change(selection.clone(), motion::FADE, window, cx);
         let width = if compact {
@@ -347,18 +357,7 @@ impl CastleApp {
                     .flex()
                     .min_w_0()
                     .relative()
-                    .child(
-                        div()
-                            .min_h_0()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .when_some(draft, |column, form| {
-                                column.child(self.task_entry_row(form, cx))
-                            })
-                            .child(browser),
-                    )
+                    .child(browser)
                     .map(|row| {
                         if compact {
                             row.child(div().absolute().inset_0().flex().justify_end().child(

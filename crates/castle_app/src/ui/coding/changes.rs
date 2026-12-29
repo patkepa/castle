@@ -72,9 +72,9 @@ type Draw<'a> =
 fn mark(status: &str) -> (&'static str, &'static str, u32) {
     match status.trim() {
         "??" | "A" | "AM" => ("A", "Added", patch::ADDED),
-        "D" | "AD" | "MD" => ("D", "Deleted", MUTED),
+        "D" | "AD" | "MD" => ("D", "Deleted", patch::REMOVED),
         "UU" | "AA" | "DD" | "AU" | "UA" | "DU" | "UD" => ("!", "Conflicted", DANGER),
-        _ => ("M", "Modified", MUTED),
+        _ => ("M", "Modified", PROGRESS),
     }
 }
 

@@ -257,8 +257,12 @@ impl CastleApp {
         .detach();
         let task_search_input =
             cx.new(|cx| TextInput::new(cx, TextInputKind::TaskSearch, "Filter tasks…"));
-        cx.observe(&task_search_input, |this, _, cx| {
-            this.reconcile_task_selection(cx);
+        cx.observe(&task_search_input, |this, input, cx| {
+            // Clearing a search can only widen the results. After creation the
+            // selected task may still be on its way in the next snapshot.
+            if !input.read(cx).text().trim().is_empty() {
+                this.reconcile_task_selection(cx);
+            }
             cx.notify();
         })
         .detach();

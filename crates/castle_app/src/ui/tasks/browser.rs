@@ -20,7 +20,6 @@ use super::{
 };
 use crate::{
     theme::*,
-    ui::actions::{LibraryDown, LibraryUp, NextTask, PreviousTask, TaskListFirst, TaskListLast},
     ui::brick::{self, FADED_INK, INK, Place},
     ui::controls::{completion_checkbox_with, focus_ring},
 };
@@ -143,6 +142,7 @@ impl CastleApp {
             default_task(&self.visible_tasks(library, today, cx))
         });
         self.tasks.relation_picker = None;
+        self.tasks.status_menu = None;
         self.tasks.selected = id
             .filter(|_| {
                 self.policy().selects_first_task
@@ -192,6 +192,7 @@ impl CastleApp {
         let visible = self.visible_tasks(library, Local::now().date_naive(), cx);
         if !visible.iter().any(|task| task.id == selection.id) {
             self.tasks.relation_picker = None;
+            self.tasks.status_menu = None;
             self.tasks.selected = visible
                 .first()
                 .filter(|_| self.library_state.preferences().task_view_mode == TaskViewMode::List)
@@ -358,7 +359,7 @@ impl CastleApp {
         let rows = self.rows_in_view(rows, selected, reveal, window);
         let list = div()
             .id("task-date-list")
-            .key_context("CastleTaskList CastleTaskBrowser")
+            .key_context("CastleTaskBrowser")
             .when(selected.is_none(), |list| {
                 list.track_focus(&self.task_list_focus)
             })
@@ -371,21 +372,8 @@ impl CastleApp {
             .flex_col()
             .flex_1()
             .bg(rgb(brick::GROUND))
-            .pb_4()
-            .on_action(cx.listener(|this, _: &LibraryUp, window, cx| {
-                this.move_task_selection(TaskMove::Step(-1), window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &LibraryDown, window, cx| {
-                this.move_task_selection(TaskMove::Step(1), window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &TaskListFirst, window, cx| {
-                this.move_task_selection(TaskMove::First, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &TaskListLast, window, cx| {
-                this.move_task_selection(TaskMove::Last, window, cx)
-            }));
-        self.task_order_keys(list, cx)
-            .when(rows.is_empty(), |list| list.child(self.empty_tasks(cx)))
+            .pb_4();
+        list.when(rows.is_empty(), |list| list.child(self.empty_tasks(cx)))
             .children(rows.into_iter().map(|row| {
                 match row {
                     ListRow::Space(height) => div().flex_none().h(px(height)).into_any_element(),
@@ -402,7 +390,7 @@ impl CastleApp {
                         .text_size(px(13.))
                         .line_height(px(18.))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(QUIET))
+                        .text_color(rgb(group.ink()))
                         .child(group.label())
                         .child(
                             div()
@@ -522,7 +510,15 @@ impl CastleApp {
             (false, false) => TEXT,
             (false, true) => MUTED,
         };
-        let next = waiting_label(all, task).or_else(|| {
+        let waiting = waiting_label(all, task);
+        let detail = if waiting.is_some() {
+            StatusTone::Waiting.ink(on_white)
+        } else if on_white {
+            FADED_INK
+        } else {
+            MUTED
+        };
+        let next = waiting.or_else(|| {
             let step = task.subtasks.iter().find(|step| !step.completed);
             let step = step.filter(|_| !task.status.is_closed());
             step.map(|step| step.title.as_str())
@@ -550,93 +546,22 @@ impl CastleApp {
                     .min_w_0()
                     .flex_1()
                     .truncate()
-                    .text_color(rgb(if on_white { FADED_INK } else { MUTED }))
+                    .text_color(rgb(detail))
                     .children(next),
             )
             .child(stone::steps(task, on_white).ml(px(crack.room)))
             .child(stone::due_column(task, today, on_white).ml(px(2.)))
     }
 
-    /// Browsing also works before the first row is focused, e.g. after changing groups.
-    pub(in crate::ui) fn task_browse_keys(&self, shell: Div, cx: &mut Context<Self>) -> Div {
-        if !self.route.is_tasks()
-            || self.on_phone()
-            || !self.can_navigate_from_shell()
-            || self.tasks.form.is_some()
-            || self.tasks.group_draft.is_some()
-            || self.tasks.relation_picker.is_some()
-            || self.tasks.card_drag.is_some()
-            || cx.has_active_drag()
-        {
-            return shell;
-        }
-        shell
-            .key_context("Castle CastleTasks")
-            .on_action(cx.listener(|this, _: &PreviousTask, window, cx| {
-                this.move_task_selection(TaskMove::Previous, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &NextTask, window, cx| {
-                this.move_task_selection(TaskMove::Next, window, cx)
-            }))
+    pub(super) fn task_rows<'a>(&self, tasks: Vec<&'a Task>, today: NaiveDate) -> Vec<&'a Task> {
+        list_rows(tasks, today, &self.tasks)
+            .into_iter()
+            .filter_map(|row| match row {
+                ListRow::Task(task, _) => Some(task),
+                ListRow::Header(..) | ListRow::Space(_) => None,
+            })
+            .collect()
     }
-
-    fn move_task_selection(
-        &mut self,
-        movement: TaskMove,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        cx.stop_propagation();
-        let Some(library) = self.library_state.snapshot() else {
-            return;
-        };
-        let today = Local::now().date_naive();
-        let visible = self.visible_tasks(library, today, cx);
-        let tasks: Vec<_> = match self.library_state.preferences().task_view_mode {
-            TaskViewMode::List => list_rows(visible, today, &self.tasks)
-                .into_iter()
-                .filter_map(|row| match row {
-                    ListRow::Task(task, _) => Some(task),
-                    ListRow::Header(..) | ListRow::Space(_) => None,
-                })
-                .collect(),
-            TaskViewMode::Kanban => self
-                .task_board_columns(&visible)
-                .flat_map(|(_, _, cards)| cards)
-                .collect(),
-        };
-        if tasks.is_empty() {
-            return;
-        }
-        let current = self
-            .tasks
-            .selected
-            .as_ref()
-            .and_then(|selection| tasks.iter().position(|task| task.id == selection.id));
-        let last = tasks.len() - 1;
-        let index = match movement {
-            TaskMove::First => 0,
-            TaskMove::Last => last,
-            TaskMove::Step(step) => {
-                current.map_or(0, |row| row.saturating_add_signed(step).min(last))
-            }
-            TaskMove::Previous => current.and_then(|row| row.checked_sub(1)).unwrap_or(last),
-            TaskMove::Next => current.map_or(0, |row| (row + 1) % tasks.len()),
-        };
-        let id = tasks[index].id.clone();
-        if self.select_task(&id, window, cx) {
-            self.task_list_focus.focus(window, cx);
-            self.tasks.reveal_selection.set(true);
-        }
-    }
-}
-
-enum TaskMove {
-    First,
-    Last,
-    Step(isize),
-    Previous,
-    Next,
 }
 
 const ROW_HEIGHT: f32 = 46.;

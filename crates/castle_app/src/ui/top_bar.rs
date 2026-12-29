@@ -287,12 +287,13 @@ impl CastleApp {
                 (app == SidebarApp::Code)
                     .then(|| self.code_activity())
                     .flatten(),
-                |button, (status, color)| {
+                |button, (status, tone)| {
+                    let color = tone.ink(on_white);
                     button
+                        .accessibility_label(format!("Agents, {status}"))
                         .tooltip(format!("Agents · {status}"))
                         .child(if names {
-                            let color = if on_white { brick::INK } else { color };
-                            brick::mark(status == "Working", color).into_any_element()
+                            brick::mark(tone == StatusTone::Progress, color).into_any_element()
                         } else {
                             div()
                                 .size(px(6.))
@@ -2221,8 +2222,10 @@ pub(super) mod tests {
             px(11. * HOUR)
         );
         click(cx, "calendar-end");
-        cx.simulate_keystrokes("cmd-a");
-        cx.simulate_input("12:00");
+        cx.update(|window, cx| {
+            window.click("picker-hour-plus", cx);
+            window.click("picker-apply", cx);
+        });
         cx.run_until_parked();
         assert_eq!(
             cx.debug_bounds(WEDNESDAY).unwrap().size.height,
