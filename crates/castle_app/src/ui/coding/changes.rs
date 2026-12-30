@@ -16,6 +16,7 @@ use crate::{
         sentence::{self, Sentence, count},
     },
 };
+use castle_runtime::coding::git;
 use gpui::{
     AnyElement, Corners, Div, ElementId, ListHorizontalSizingBehavior, SharedString, div, rgb,
     uniform_list,
@@ -32,7 +33,7 @@ use gpui_kit::component::{
 const COMMENT: &str = "code-comment";
 
 /// Use the same Git comparison for the chat header and the open diff.
-pub(super) fn line_counts(status: &castle_runtime::coding::git::Status) -> (usize, usize) {
+pub(super) fn line_counts(status: &git::Status) -> (usize, usize) {
     status
         .changes
         .iter()
@@ -42,7 +43,7 @@ pub(super) fn line_counts(status: &castle_runtime::coding::git::Status) -> (usiz
 }
 
 /// "42 lines added and 11 removed in 3 files on main."
-fn summary(status: &castle_runtime::coding::git::Status) -> Sentence {
+fn summary(status: &git::Status, baseline: Option<&git::Status>) -> Sentence {
     let (added, removed) = line_counts(status);
     let lines = |number: usize| count(number as i64, "One line", "lines");
     let sentence = Sentence::default();
@@ -56,12 +57,31 @@ fn summary(status: &castle_runtime::coding::git::Status) -> Sentence {
             .strong(removed.to_string())
             .words("removed"),
     };
-    sentence
+    let sentence = sentence
         .words("in")
         .strong(count(status.changes.len() as i64, "one file", "files"))
         .words("on")
         .strong(status.branch.clone())
-        .words(".")
+        .words(".");
+
+    let Some(before) = baseline.filter(|s| !s.changes.is_empty()) else {
+        return sentence;
+    };
+    let paths: HashSet<_> = before.changes.iter().map(|c| c.path.as_str()).collect();
+    let mut earlier = status
+        .changes
+        .iter()
+        .filter(|c| paths.contains(c.path.as_str()));
+    let Some(first) = earlier.next() else {
+        return sentence;
+    };
+    let subject = match earlier.count() {
+        0 if first.path.len() <= 36 && !first.path.contains(char::is_control) => first.path.clone(),
+        more => count((more + 1) as i64, "One file", "files"),
+    };
+    sentence
+        .strong(subject)
+        .words("had edits before this turn.")
 }
 
 /// Draws one part of the diff, unless there is nothing to show there.
@@ -72,9 +92,9 @@ type Draw<'a> =
 fn mark(status: &str) -> (&'static str, &'static str, u32) {
     match status.trim() {
         "??" | "A" | "AM" => ("A", "Added", patch::ADDED),
-        "D" | "AD" | "MD" => ("D", "Deleted", MUTED),
+        "D" | "AD" | "MD" => ("D", "Deleted", patch::REMOVED),
         "UU" | "AA" | "DD" | "AU" | "UA" | "DU" | "UD" => ("!", "Conflicted", DANGER),
-        _ => ("M", "Modified", MUTED),
+        _ => ("M", "Modified", PROGRESS),
     }
 }
 
@@ -102,7 +122,7 @@ impl CastleApp {
         )
     }
 
-    /// Below the title, what changed in one sentence and what to do with it.
+    /// Below the title, what changed and what to do with it.
     pub(super) fn code_changes_about(&self, t: &Thread, cx: &mut Context<Self>) -> Option<Div> {
         let status = t.repo.status.as_ref()?;
         if t.repo.source.is_some() || status.changes.is_empty() {
@@ -138,7 +158,8 @@ impl CastleApp {
                     })),
             );
         }
-        let sentence = self.sentence("code-changes", &summary(status), sentence::ASIDE, cx);
+        let changes = summary(status, t.repo.baseline.as_ref());
+        let sentence = self.sentence("code-changes", &changes, sentence::ASIDE, cx);
         Some(
             column()
                 .gap(px(14.))
@@ -517,8 +538,36 @@ mod tests {
                 changes,
                 ..Default::default()
             };
-            assert_eq!(summary(&status).text(), expected);
+            assert_eq!(summary(&status, None).text(), expected);
         }
+    }
+
+    #[test]
+    fn summary_counts_only_earlier_edits_still_in_changes() {
+        let status = |files: &[&str]| git::Status {
+            branch: "main".into(),
+            changes: files
+                .iter()
+                .map(|path| git::Change {
+                    path: (*path).into(),
+                    status: "M".into(),
+                    added: 1,
+                    removed: 0,
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let now = status(&["README.md", "src/main.rs"]);
+        let summary_with = |files: &[&str]| summary(&now, Some(&status(files))).text();
+        assert_eq!(summary_with(&["gone"]), "2 lines added in 2 files on main.");
+        assert_eq!(
+            summary_with(&["README.md", "gone"]),
+            "2 lines added in 2 files on main. README.md had edits before this turn."
+        );
+        assert_eq!(
+            summary_with(&["README.md", "src/main.rs", "gone"]),
+            "2 lines added in 2 files on main. 2 files had edits before this turn."
+        );
     }
 
     #[test]

@@ -353,6 +353,38 @@ fn long_breadcrumbs_keep_the_note_and_its_dropdown_in_reach(cx: &mut gpui::TestA
 }
 
 #[gpui::test]
+fn home_keeps_the_castle_compact_and_navigation_on_visible_notes(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let notes = temp.path().join("library/notes");
+    fs::create_dir_all(&notes).unwrap();
+    for i in 0..8 {
+        fs::write(notes.join(format!("note-{i}.md")), format!("# Note {i}\n")).unwrap();
+    }
+    let (app, cx, session) = open(cx, temp.path());
+    cx.update(|window, cx| {
+        cx.set_reduce_motion(true);
+        window.activate_window();
+        app.update(cx, |app, cx| app.focus_shell(window, cx));
+    });
+    cx.run_until_parked();
+    for (width, height, count) in [(640., 530., 5), (1240., 1000., 8)] {
+        cx.simulate_resize(gpui::size(px(width), px(height)));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+        let sky = cx.debug_bounds("home-sky").unwrap();
+        assert!(sky.size.height <= px(200.));
+        assert_eq!(app.read_with(cx, |app, _| app.home.stones()), count);
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        assert_eq!(app.read_with(cx, |app, _| app.library_selection), Some(0));
+        cx.simulate_keystrokes("up");
+        cx.run_until_parked();
+        assert!(app.read_with(cx, |app, _| app.library_selection.is_none()));
+    }
+    session.shutdown();
+}
+
+#[gpui::test]
 fn first_note_home_opens_the_title_field_with_return(cx: &mut gpui::TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     fs::create_dir_all(temp.path().join("library/notes")).unwrap();

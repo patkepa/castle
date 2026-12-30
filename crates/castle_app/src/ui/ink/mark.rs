@@ -1,7 +1,13 @@
 //! Stroke geometry in board or content coordinates. Paint and hit testing
 //! use the same projection back into board space.
+mod edit;
 mod erase;
+mod laser;
+mod trace;
+use super::{Brush, Link};
 pub(in crate::ui) use erase::Erasure;
+pub(in crate::ui) use laser::{LASER_TIME, Lasers};
+pub(in crate::ui) use trace::Trace;
 
 use super::{Nib, nib};
 use crate::ui::canvas::{
@@ -33,6 +39,10 @@ pub(in crate::ui) use castle_runtime::InkKind as Kind;
 pub(in crate::ui) struct Mark {
     kind: Kind,
     color: u32,
+    brush: Option<Brush>,
+    link: Option<Link>,
+    // Display previously revealed covers without restoring the retired tool.
+    legacy_revealed: bool,
     width: f64,
     points: Vec<Position>,
     /// Empty for a centerline. After a partial erase, the points instead
@@ -53,7 +63,10 @@ impl Mark {
             points: vec![sample(start)],
             contour_ends: Vec::new(),
             nibs: Vec::new(),
-            outline: RefCell::default(),
+            brush: None,
+            link: None,
+            legacy_revealed: false,
+            outline: Default::default(),
         }
     }
 
@@ -67,13 +80,13 @@ impl Mark {
     #[cfg(any(target_os = "ios", test))]
     pub(in crate::ui) fn correct(&mut self, nib: Nib) {
         if nib.index.is_some()
-            && let Some(old) = self
-                .nibs
-                .iter_mut()
-                .rev()
-                .find(|old| old.index == nib.index)
+            && let Some(i) = self.nibs.iter().rposition(|old| old.index == nib.index)
         {
-            *old = nib;
+            self.nibs[i] = if self.brush == Some(Brush::Fountain) && i > 0 {
+                nib.fountain(self.points[i - 1], self.points[i])
+            } else {
+                nib
+            };
             self.outline.get_mut().take();
         }
     }
@@ -121,7 +134,10 @@ impl Mark {
             points: self.points.iter().copied().map(transform).collect(),
             contour_ends: self.contour_ends.clone(),
             nibs: self.nibs.clone(),
-            outline: RefCell::default(),
+            brush: self.brush,
+            link: self.link.clone(),
+            legacy_revealed: self.legacy_revealed,
+            outline: Default::default(),
             kind: self.kind,
             color: self.color,
             width: self.width,
@@ -130,6 +146,15 @@ impl Mark {
 
     /// Like `mapped`, for a place that the stroke then stays in.
     pub(in crate::ui) fn moved(&self, transform: impl Fn(Position) -> Position) -> Self {
+        // Cut edges can be much closer together than pen samples. The
+        // contour encoder takes care of rounding them when writing.
+        if self.is_cut() {
+            let limit = SAFE_INTEGER as f64;
+            return self.mapped(|point| {
+                let (x, y) = transform(point);
+                (x.clamp(-limit, limit), y.clamp(-limit, limit))
+            });
+        }
         self.mapped(|point| sample(transform(point)))
     }
 
@@ -179,7 +204,10 @@ impl Mark {
                     index: None,
                 })
                 .collect(),
-            outline: RefCell::default(),
+            brush: None,
+            link: None,
+            legacy_revealed: false,
+            outline: Default::default(),
         }
     }
 
@@ -208,6 +236,12 @@ impl Mark {
             "id": id, "kind": self.kind,
             "color": format!("#{:06x}", self.color), "width": self.width
         });
+        if let Some(brush) = self.brush {
+            value["brush"] = json!(brush);
+        }
+        if let Some(link) = &self.link {
+            value["inkLink"] = json!(link);
+        }
         if self.is_cut() {
             self.write_cut(&mut value);
             return value;
@@ -291,9 +325,32 @@ impl Mark {
             points,
             contour_ends,
             nibs,
-            outline: RefCell::default(),
+            brush: Brush::deserialize(&value["brush"]).ok(),
+            link: Link::deserialize(&value["inkLink"]).ok(),
+            legacy_revealed: value["tapeRevealed"] == true,
+            outline: Default::default(),
         };
         (!mark.points.is_empty() && mark.complete()).then_some(mark)
+    }
+
+    fn nib_kind(&self) -> Kind {
+        if self.brush == Some(Brush::Marker) {
+            Kind::Highlighter
+        } else {
+            self.kind
+        }
+    }
+
+    fn opacity(&self) -> u32 {
+        if self.legacy_revealed {
+            0x1a
+        } else if self.kind == Kind::Highlighter {
+            0x66
+        } else if self.brush == Some(Brush::Pencil) {
+            0x84
+        } else {
+            0xff
+        }
     }
 
     fn arrowhead(&self) -> Option<[Position; 3]> {
@@ -345,11 +402,7 @@ impl Mark {
 
     /// A diagram needs only the validated stroke, without edit metadata.
     pub(in crate::ui) fn write_svg(&self, out: &mut String) {
-        let opacity = if self.kind == Kind::Highlighter {
-            0.4
-        } else {
-            1.
-        };
+        let opacity = f64::from(self.opacity()) / 255.;
         let color = self.color;
         if self.is_cut() {
             write!(
@@ -377,11 +430,7 @@ impl Mark {
 
     #[cfg(target_os = "macos")]
     pub(in crate::ui) fn web_path(&self) -> Value {
-        let alpha = if self.kind == Kind::Highlighter {
-            0.4
-        } else {
-            1.
-        };
+        let alpha = f64::from(self.opacity()) / 255.;
         if self.is_cut() {
             return json!({"color": self.color, "alpha": alpha, "contours": self.contours().collect::<Vec<_>>()});
         }
@@ -484,6 +533,23 @@ impl Mark {
         origin: Point<Pixels>,
         window: &mut Window,
     ) {
+        self.paint_ink(
+            view,
+            origin,
+            window,
+            (self.width * view.zoom) as f32,
+            self.opacity(),
+        );
+    }
+
+    fn paint_ink(
+        &self,
+        view: CanvasViewport,
+        origin: Point<Pixels>,
+        window: &mut Window,
+        width: f32,
+        alpha: u32,
+    ) {
         let screen = |(x, y): Position| {
             origin
                 + point(
@@ -491,12 +557,9 @@ impl Mark {
                     px(display((y - view.y) * view.zoom)),
                 )
         };
-        let width = (self.width * view.zoom) as f32;
-        let alpha = if self.kind == Kind::Highlighter {
-            0x66
-        } else {
-            0xff
-        };
+        if self.brush == Some(Brush::Pencil) && !self.is_cut() {
+            self.grain(width, screen, window);
+        }
         let ink = rgba(self.color << 8 | alpha);
         let start = screen(self.points[0]);
         if self.points.len() == 1 && self.nibs.is_empty() {
@@ -533,11 +596,11 @@ impl Mark {
             ))
         } else {
             let samples = self.centerline().map(screen).zip(self.nibs.iter().copied());
-            PathBuilder::from(nib::outline(self.kind, width, samples)).with_style(PathStyle::Fill(
-                FillOptions {
+            PathBuilder::from(nib::outline(self.nib_kind(), width, samples)).with_style(
+                PathStyle::Fill(FillOptions {
                     fill_rule: FillRule::NonZero,
-                },
-            ))
+                }),
+            )
         };
         if let Ok(path) = path.build() {
             self.outline.replace(Some((view, origin, path.clone())));

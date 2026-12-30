@@ -106,11 +106,24 @@ impl CastleApp {
             .gap_1()
             .justify_end()
             .when(thread.activity == Activity::Working, |r| {
+                let newline = self.coding.newline_on_enter();
+                let short = width - 2. * inset < 640.;
                 r.child(
                     tool("code-queue")
                         .debug_selector(|| "code-queue".into())
-                        .label("Queue")
-                        .tooltip("Send after this turn")
+                        .label(if short {
+                            "Queue"
+                        } else if newline {
+                            "Queue for later"
+                        } else {
+                            "Queue for later  ↵"
+                        })
+                        .accessibility_label("Queue for later")
+                        .tooltip(if newline {
+                            "Send after this turn"
+                        } else {
+                            "Send after this turn (Return)"
+                        })
                         .disabled(empty)
                         .on_click(
                             cx.listener(|app, _, window, cx| app.code_followup(false, window, cx)),
@@ -119,7 +132,8 @@ impl CastleApp {
                 .child(
                     tool("code-steer")
                         .debug_selector(|| "code-steer".into())
-                        .label("Steer")
+                        .label(if short { "Steer" } else { "Steer now  ⌘↵" })
+                        .accessibility_label("Steer now")
                         .tooltip("Send a correction now (⌘Return)")
                         .disabled(empty || thread.steering.is_some())
                         .on_click(
@@ -165,7 +179,7 @@ impl CastleApp {
             .gap(px(8.))
             .pt(px(16.))
             .pb(px(8.))
-            .children(self.code_extras(thread, cx))
+            .children(self.code_extras(thread, window, cx))
             .child(
                 div()
                     .relative()

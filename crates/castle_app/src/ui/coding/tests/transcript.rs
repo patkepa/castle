@@ -105,6 +105,8 @@ fn begin(app: &Entity<CastleApp>, cx: &mut VisualTestContext) {
 
 #[gpui::test]
 fn work_folds_behind_the_answer_and_opens_again(cx: &mut gpui::TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+
     let temp = tempfile::tempdir().unwrap();
     let mut cx = native_text(cx);
     let (app, cx, session) = open_example(&mut cx, temp.path(), |_| {});
@@ -129,15 +131,27 @@ fn work_folds_behind_the_answer_and_opens_again(cx: &mut gpui::TestAppContext) {
         &app,
         cx,
         vec![
-            step("c", StepKind::Command, "Done · 1.0s · cargo test"),
+            step("c", StepKind::Command, "Failed · 1.0s · cargo test"),
             say("d", "All good."),
             Update::Finished(None),
         ],
     );
     assert!(cx.debug_bounds("code-working").is_none());
     assert!(cx.debug_bounds("code-step-0-1").is_none());
+    cx.update(|window, _| {
+        let summary = window.find("code-work-0-0");
+        assert!(!summary.label().unwrap().contains("failed"));
+    });
     click(cx, "code-work-0-0");
     assert!(cx.debug_bounds("code-step-0-1").is_some());
+    cx.update(|window, _| {
+        assert_eq!(window.find("code-step-0-2").label(), Some("Ran cargo test"));
+    });
+    click(cx, "code-message-0-0-copy");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some("I'll look first.".into())
+    );
     click(cx, "code-step-0-2");
 
     // Earlier turns arrive above, and what was open stays open.
@@ -180,6 +194,11 @@ fn a_follow_up_shows_at_once_and_stopping_keeps_the_draft_in_reach(cx: &mut gpui
             .unwrap()
             .contains(&sending.center())
     );
+    click(cx, "code-pending-copy");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some("And then?".into())
+    );
 
     app.update(cx, |app, cx| {
         let thread = app.coding.current_mut();
@@ -195,7 +214,9 @@ fn a_follow_up_shows_at_once_and_stopping_keeps_the_draft_in_reach(cx: &mut gpui
 }
 
 #[gpui::test]
-fn earlier_turns_show_their_actions_on_hover(cx: &mut gpui::TestAppContext) {
+fn prompts_and_answers_highlight_and_copy_independently(cx: &mut gpui::TestAppContext) {
+    use crate::ui::brick::POINTED;
+
     let temp = tempfile::tempdir().unwrap();
     let mut cx = native_text(cx);
     let (app, cx, session) = open_example(&mut cx, temp.path(), |_| {});
@@ -205,16 +226,145 @@ fn earlier_turns_show_their_actions_on_hover(cx: &mut gpui::TestAppContext) {
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     update(&app, cx, vec![say("b", "Second."), Update::Finished(None)]);
-    // They keep their place, so hovering never moves the text.
-    click(cx, "code-copy-0");
-    assert_eq!(
-        cx.read_from_clipboard().and_then(|item| item.text()),
-        Some("First.".into())
-    );
-    click(cx, "code-copy-1");
+    let prompt = cx.debug_bounds("code-prompt-0").unwrap();
+    let answer = cx.debug_bounds("code-message-0-0").unwrap();
+    assert_eq!(prompt.size, answer.size);
+    assert_eq!(prompt.size.height, px(50.));
+    assert_eq!(answer.top() - prompt.bottom(), px(15.));
+    let gap = gpui::point(prompt.center().x, (prompt.bottom() + answer.top()) / 2.);
+    for (position, hovered) in [
+        (prompt.center(), Some(prompt)),
+        (gap, None),
+        (answer.center(), Some(answer)),
+    ] {
+        cx.simulate_mouse_move(position, None, Modifiers::default());
+        cx.run_until_parked();
+        cx.update(|window, _| {
+            let quads = window.painted_quads();
+            for bounds in [prompt, answer] {
+                let area = bounds.scale(window.scale_factor());
+                let pointed = quads
+                    .iter()
+                    .any(|q| q.bounds == area && q.background == gpui::rgba(POINTED).into());
+                assert_eq!(pointed, hovered == Some(bounds));
+            }
+        });
+        assert_eq!(cx.debug_bounds("code-prompt-0"), Some(prompt));
+        assert_eq!(cx.debug_bounds("code-message-0-0"), Some(answer));
+    }
+    for (bounds, copy, text) in [
+        (prompt, "code-prompt-0-copy", "Go"),
+        (answer, "code-message-0-0-copy", "First."),
+    ] {
+        let button = cx.debug_bounds(copy).unwrap();
+        assert!(bounds.contains(&button.center()));
+        assert_eq!(button.center().y, bounds.center().y);
+        click(cx, copy);
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some(text)
+        );
+    }
+    click(cx, "code-message-1-0-copy");
     assert_eq!(
         cx.read_from_clipboard().and_then(|item| item.text()),
         Some("Second.".into())
+    );
+    session.shutdown();
+}
+
+#[gpui::test]
+fn copy_is_named_and_reachable_from_the_keyboard(cx: &mut gpui::TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let (app, cx, session) = open_example(&mut cx, temp.path(), |_| {});
+    begin(&app, cx);
+    cx.simulate_accessibility_activation();
+    update(
+        &app,
+        cx,
+        vec![say("answer", "Ready."), Update::Finished(None)],
+    );
+    cx.update(|window, _| {
+        let tree = window.debug_a11y_tree_json().unwrap();
+        assert!(tree.contains("Copy your message"));
+        assert!(tree.contains("Copy message from Codex"));
+    });
+    let focused = (0..20).any(|_| {
+        cx.simulate_keystrokes("shift-tab");
+        cx.update(|window, _| {
+            window.find_all("copy-message").iter().any(|button| {
+                button.label() == Some("Copy message from Codex") && button.focused() == Some(true)
+            })
+        })
+    });
+    assert!(focused, "Copy was unreachable from the composer");
+    let keystroke = gpui::Keystroke::parse("enter").unwrap();
+    cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some("Ready.".into())
+    );
+    session.shutdown();
+}
+
+#[gpui::test]
+fn copy_uses_the_current_message_including_edits_and_markdown(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let (app, cx, session) = open_example(&mut cx, temp.path(), |_| {});
+    begin(&app, cx);
+    let correction = "Use the café example.\n\nKeep the indentation.";
+    update(
+        &app,
+        cx,
+        vec![
+            Update::Item(Item {
+                id: "p".into(),
+                content: Content::Progress("Checking…".into()),
+            }),
+            Update::Steered(correction.into()),
+            say("a", "Here is **one**"),
+        ],
+    );
+    for (copy, text) in [
+        ("code-message-0-0-copy", "Checking…"),
+        ("code-message-0-1-copy", correction),
+        ("code-message-0-2-copy", "Here is **one**"),
+    ] {
+        click(cx, copy);
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some(text)
+        );
+    }
+    update(
+        &app,
+        cx,
+        vec![
+            Update::Text {
+                id: "a".into(),
+                delta: " `example`.".into(),
+            },
+            say("b", "Another reply."),
+            Update::Finished(None),
+        ],
+    );
+    click(cx, "code-message-0-2-copy");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some("Here is **one** `example`.".into())
     );
     session.shutdown();
 }
@@ -287,6 +437,65 @@ fn draft(app: &Entity<CastleApp>, cx: &mut VisualTestContext) -> String {
 }
 
 #[gpui::test]
+fn a_paused_queue_can_be_edited_and_resumed_in_order(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let (app, cx, session) = open_example(&mut cx, temp.path(), |_| {});
+    begin(&app, cx);
+    let attachment = Attachment::Path(temp.path().join("Example/notes/plan.md"));
+    for text in ["First", "Remove me", "Edit me", "Second", "Last"] {
+        if text == "Edit me" {
+            app.update(cx, |app, _| {
+                app.coding
+                    .current_mut()
+                    .options
+                    .attachments
+                    .push(attachment.clone());
+            });
+        }
+        cx.simulate_input(text);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+    }
+    assert!(cx.debug_bounds("code-clear-queued-1").is_none());
+    cx.simulate_resize(size(px(640.), px(480.)));
+    cx.run_until_parked();
+    let model = cx.debug_bounds("code-model").unwrap();
+    let queue = cx.debug_bounds("code-queue").unwrap();
+    assert!(model.top() <= queue.center().y && queue.center().y <= model.bottom());
+    click(cx, "code-stop");
+    update(&app, cx, vec![Update::Finished(Some("Stopped".into()))]);
+    let list = cx.debug_bounds("code-queued").unwrap();
+    assert!(list.size.height <= px(56.));
+    assert!(list.contains(&cx.debug_bounds("code-restore-queued-1").unwrap().center()));
+    click(cx, "code-clear-queued-1");
+    click(cx, "code-restore-queued-1");
+    assert_eq!(draft(&app, cx), "Edit me");
+    click(cx, "code-restore-queued");
+    assert_eq!(draft(&app, cx), "Edit me");
+    app.update(cx, |app, _| {
+        let t = app.coding.current();
+        assert!(t.queue_paused);
+        assert_eq!(t.options.attachments, [attachment]);
+        assert_eq!(t.queue.len(), 3);
+        assert_eq!(t.queue[0].prompt, "First");
+        assert_eq!(t.queue[1].prompt, "Second");
+        assert_eq!(t.queue[2].prompt, "Last");
+        app.coding.commands.clear();
+    });
+    click(cx, "code-restart-queue");
+    for prompt in ["First", "Second", "Last"] {
+        app.update(cx, |app, _| {
+            assert!(matches!(app.coding.commands.pop(), Some(Action::Send { prompt: sent, .. }) if sent == prompt));
+        });
+        update(&app, cx, vec![Update::Finished(None)]);
+    }
+    assert_eq!(draft(&app, cx), "Edit me");
+    assert!(cx.debug_bounds("code-restart-queue").is_none());
+    session.shutdown();
+}
+
+#[gpui::test]
 fn plain_enter_allows_the_visible_request_once(cx: &mut gpui::TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let mut cx = native_text(cx);
@@ -303,6 +512,51 @@ fn plain_enter_allows_the_visible_request_once(cx: &mut gpui::TestAppContext) {
         assert!(matches!(app.coding.commands.as_slice(),
             [Action::Decide { key, request: 42, allow: true }] if *key == app.coding.current().key()));
     });
+    session.shutdown();
+}
+
+#[gpui::test]
+fn return_in_an_interrupted_draft_waits_for_an_explicit_choice(cx: &mut gpui::TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let (app, cx, session) = open_example(&mut cx, temp.path(), |_| {});
+    begin(&app, cx);
+    cx.simulate_input("Wait for me");
+    update(&app, cx, vec![request(42)]);
+    assert!(cx.debug_bounds("code-approval-draft").is_some());
+    app.update(cx, |app, _| app.coding.commands.clear());
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    app.update(cx, |app, _| assert!(app.coding.commands.is_empty()));
+    assert_eq!(draft(&app, cx), "Wait for me");
+
+    let focused = (0..30).any(|_| {
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, _| window.find("code-decline").focused() == Some(true))
+    });
+    assert!(focused, "Decline was unreachable from the keyboard");
+    let keystroke = gpui::Keystroke::parse("enter").unwrap();
+    cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    cx.run_until_parked();
+    app.update(cx, |app, _| {
+        assert!(matches!(
+            app.coding.commands[..],
+            [Action::Decide {
+                request: 42,
+                allow: false,
+                ..
+            }]
+        ));
+    });
+    cx.simulate_input(" to finish");
+    assert_eq!(draft(&app, cx), "Wait for me to finish");
     session.shutdown();
 }
 
@@ -452,16 +706,16 @@ fn long_chats_render_near_the_viewport_and_follow_only_at_the_end(cx: &mut gpui:
             Update::OlderCursor(Some("previous".into())),
         ],
     );
-    assert!(cx.debug_bounds("code-copy-99").is_some());
-    assert!(cx.debug_bounds("code-copy-0").is_none());
+    assert!(cx.debug_bounds("code-message-99-0-copy").is_some());
+    assert!(cx.debug_bounds("code-message-0-0-copy").is_none());
     cx.simulate_keystrokes("cmd-f");
     cx.simulate_input("#40.");
     click(cx, "code-hit-40");
     let scroll = app.update(cx, |app, _| app.coding.current().transcript.list.clone());
     let anchor = scroll.logical_scroll_top();
     assert_eq!(anchor.item_ix, 41);
-    assert!(cx.debug_bounds("code-copy-40").is_some());
-    assert!(cx.debug_bounds("code-copy-99").is_none());
+    assert!(cx.debug_bounds("code-message-40-0-copy").is_some());
+    assert!(cx.debug_bounds("code-message-99-0-copy").is_none());
     update(
         &app,
         cx,
@@ -469,7 +723,7 @@ fn long_chats_render_near_the_viewport_and_follow_only_at_the_end(cx: &mut gpui:
     );
     assert_eq!(scroll.logical_scroll_top(), anchor);
     click(cx, "code-latest");
-    assert!(cx.debug_bounds("code-copy-99").is_some());
+    assert!(cx.debug_bounds("code-message-99-0-copy").is_some());
     assert!(cx.debug_bounds("code-latest").is_none());
     update(
         &app,
@@ -479,7 +733,7 @@ fn long_chats_render_near_the_viewport_and_follow_only_at_the_end(cx: &mut gpui:
             delta: "More.\n\n".repeat(12),
         }],
     );
-    let copy = cx.debug_bounds("code-copy-99").unwrap();
+    let copy = cx.debug_bounds("code-message-99-0-copy").unwrap();
     assert!(
         scroll.viewport_bounds().contains(&copy.center()),
         "{copy:?} {:?}",
@@ -527,7 +781,195 @@ fn an_expanded_patch_scrolls_with_the_chat_and_reflows_when_resized(cx: &mut gpu
     click(cx, "code-latest");
     let last = cx.debug_bounds("code-patch-line-999").unwrap();
     assert!(scroll.viewport_bounds().contains(&last.center()));
-    assert!(last.bottom() < cx.debug_bounds("code-copy-0").unwrap().top());
+    assert!(last.bottom() < cx.debug_bounds("code-note-0").unwrap().top());
+    session.shutdown();
+}
+
+fn click_answer_link(cx: &mut VisualTestContext) {
+    let answer = cx.debug_bounds("code-answer-0-0").unwrap();
+    let line = gpui::point(answer.left() + px(30.), answer.center().y);
+    cx.simulate_click(line, Modifiers::default());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn an_image_opens_beside_the_chat_and_keeps_the_draft(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let (app, cx, session) = open_example(&mut cx, temp.path(), |root| {
+        image::RgbaImage::new(1200, 800)
+            .save(root.join("Mac preview.png"))
+            .unwrap();
+    });
+    begin(&app, cx);
+    let path = temp.path().join("Example/Mac preview.png");
+    let answer = format!("[Mac preview](<{}>)", path.display());
+    update(&app, cx, vec![say("a", &answer), Update::Finished(None)]);
+    cx.simulate_input("One more change");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("chat-media").is_none());
+    click_answer_link(cx);
+    for width in [1150., 1600.] {
+        cx.simulate_resize(size(px(width), px(740.)));
+        cx.run_until_parked();
+        let panel = cx.debug_bounds("chat-media").unwrap();
+        assert!(cx.debug_bounds("code-transcript").unwrap().right() <= panel.left());
+        assert!(cx.debug_bounds("code-composer").unwrap().right() <= panel.left());
+        assert!(panel.right() <= cx.debug_bounds("code-page").unwrap().right());
+        assert!(panel.contains(&cx.debug_bounds("chat-media-close").unwrap().center()));
+    }
+    cx.simulate_input(" please");
+    let fit = cx.debug_bounds("chat-media-image").unwrap();
+    assert!(cx.opened_url().is_none());
+    click(cx, "chat-media-zoom");
+    let zoom = cx.debug_bounds("chat-media-image").unwrap();
+    assert!(zoom.size.width > fit.size.width);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("chat-media").is_none());
+    assert!(cx.debug_bounds("code-answer-0-0").is_some());
+    app.update(cx, |app, cx| {
+        assert_eq!(
+            app.coding.current().draft.read(cx).value(),
+            "One more change please"
+        );
+    });
+    click_answer_link(cx);
+    click(cx, "code-new");
+    assert!(cx.debug_bounds("chat-media").is_none());
+    session.shutdown();
+}
+
+#[gpui::test]
+fn a_local_html_link_shares_the_file_inspector_with_changes(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let (app, cx, session) = open_example(&mut cx, temp.path(), |root| {
+        fs::write(
+            root.join("Build results.HTML"),
+            "<h1 id='summary'>Passed</h1>",
+        )
+        .unwrap();
+    });
+    begin(&app, cx);
+    let url = url::Url::from_file_path(temp.path().join("Example/Build results.HTML")).unwrap();
+    let answer = format!("[Build results]({url}?v=2#summary)");
+    update(&app, cx, vec![say("a", &answer), Update::Finished(None)]);
+    click(cx, "code-changes");
+    click_answer_link(cx);
+    assert!(cx.opened_url().is_none());
+    assert!(cx.debug_bounds("code-panel").is_none());
+    let right = cx.debug_bounds("chat-media").unwrap();
+    assert!(right.left() >= cx.debug_bounds("code-transcript").unwrap().right());
+    // Test windows have no native web view. The toolbar remains usable even
+    // when the platform cannot present the HTML.
+    click(cx, "chat-html-reload");
+    click(cx, "chat-html-source");
+    assert!(cx.debug_bounds("chat-media").is_none());
+    assert!(cx.debug_bounds("code-source").is_some());
+    app.read_with(cx, |app, _| {
+        let source = app.coding.current().repo.source.as_ref().unwrap();
+        assert_eq!(source.lines[0], "<h1 id='summary'>Passed</h1>");
+    });
+    click_answer_link(cx);
+    click(cx, "code-changes");
+    assert!(cx.debug_bounds("chat-media").is_none());
+    assert!(cx.debug_bounds("code-panel").is_some());
+    session.shutdown();
+}
+
+#[gpui::test]
+fn a_bare_file_url_opens_a_preview_and_copy_keeps_the_original(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let (app, cx, session) = open_example(&mut cx, temp.path(), |root| {
+        fs::write(root.join("report.htm"), "<h1>Review</h1>").unwrap();
+    });
+    begin(&app, cx);
+    let answer = url::Url::from_file_path(temp.path().join("Example/report.htm"))
+        .unwrap()
+        .to_string();
+    update(&app, cx, vec![say("a", &answer), Update::Finished(None)]);
+    click_answer_link(cx);
+    assert!(cx.debug_bounds("chat-html-reload").is_some());
+    click(cx, "code-message-0-0-copy");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some(answer)
+    );
+    session.shutdown();
+}
+
+#[gpui::test]
+fn a_preview_replaces_only_the_transcript_in_a_narrow_window(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let (app, cx, session) = open_example(&mut cx, temp.path(), |_| {});
+    begin(&app, cx);
+    update(
+        &app,
+        cx,
+        vec![say("a", "[Listen](take.wav)"), Update::Finished(None)],
+    );
+    cx.simulate_resize(size(px(540.), px(650.)));
+    click_answer_link(cx);
+    assert!(cx.debug_bounds("code-transcript").is_none());
+    let preview = cx.debug_bounds("chat-media").unwrap();
+    assert!(preview.bottom() <= cx.debug_bounds("code-composer").unwrap().top());
+    assert!(preview.contains(&cx.debug_bounds("chat-media-close").unwrap().center()));
+    assert!(cx.debug_bounds("chat-media-error").is_some());
+    click(cx, "chat-media-close");
+    assert!(cx.debug_bounds("code-transcript").is_some());
+    session.shutdown();
+}
+
+#[gpui::test]
+fn attached_images_open_in_the_inspector_without_changing_the_message(
+    cx: &mut gpui::TestAppContext,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let (app, cx, session) = open_example(&mut cx, temp.path(), |_| {});
+    let image = temp.path().join("attached.png");
+    image::RgbaImage::new(32, 32).save(&image).unwrap();
+    app.update(cx, |app, cx| {
+        app.attach_code_paths(app.coding.current().key(), vec![image.clone()], cx);
+    });
+    click(cx, "code-preview-attachment-0");
+    assert!(cx.debug_bounds("chat-media-image").is_some());
+    assert!(cx.debug_bounds("code-attachment-preview").is_none());
+    click(cx, "code-preview-attachment-0");
+    assert!(cx.debug_bounds("chat-media").is_none());
+    app.read_with(cx, |app, _| {
+        assert_eq!(
+            app.coding.current().options.attachments,
+            [Attachment::Image(image)]
+        );
+    });
+    click(cx, "code-preview-attachment-0");
+    click(cx, "code-remove-attachment-0");
+    assert!(cx.debug_bounds("chat-media").is_none());
+    session.shutdown();
+}
+
+#[gpui::test]
+fn a_missing_video_shows_a_dismissible_error_in_chat(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let (app, cx, session) = open_example(&mut cx, temp.path(), |_| {});
+    begin(&app, cx);
+    update(
+        &app,
+        cx,
+        vec![
+            say("a", "[Watch demo](demo%20clip.MP4)"),
+            Update::Finished(None),
+        ],
+    );
+    click_answer_link(cx);
+    assert!(cx.debug_bounds("chat-media-error").is_some());
+    click(cx, "chat-media-close");
+    assert!(cx.debug_bounds("chat-media").is_none());
     session.shutdown();
 }
 
@@ -539,11 +981,7 @@ fn web_links_in_an_answer_open_in_the_browser(cx: &mut gpui::TestAppContext) {
     begin(&app, cx);
     let answer = "[The Rust reference on tokens](https://doc.rust-lang.org/reference/tokens.html)";
     update(&app, cx, vec![say("a", answer), Update::Finished(None)]);
-    let copy = cx.debug_bounds("code-copy-0").unwrap();
-    // The answer is the line above its actions.
-    let line = gpui::point(copy.left() + px(30.), copy.top() - px(18.));
-    cx.simulate_click(line, Modifiers::default());
-    cx.run_until_parked();
+    click_answer_link(cx);
     assert_eq!(
         cx.opened_url().as_deref(),
         Some("https://doc.rust-lang.org/reference/tokens.html")

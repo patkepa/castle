@@ -1,13 +1,15 @@
 //! Strokes that are pinned to places on a page. The page says where each
 //! place is on the screen, so ink follows it when the layout changes.
-use super::{Eraser, Erasure, Mark, Nib, Position, Tool, Tools};
+use super::{
+    Edit, Eraser, Erasure, Key, Lasers, Mark, Nib, Position, Selection, Target, Tool, Tools, Trace,
+};
 use crate::ui::canvas::{geometry::Rect, viewport::CanvasViewport};
 use castle_runtime::{DrawingChange, DrawingFile, DrawingPage};
 use gpui::{Bounds, ContentMask, Pixels, Point, Window, point, px};
 use serde::Serialize;
 use serde_json::Value;
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     hash::{BuildHasher, Hasher, RandomState},
     rc::Rc,
@@ -28,6 +30,10 @@ pub(in crate::ui) struct Frame {
     pub(in crate::ui) clip: Bounds<Pixels>,
 }
 
+fn screen(at: Point<Pixels>) -> Position {
+    (f64::from(f32::from(at.x)), f64::from(f32::from(at.y)))
+}
+
 impl Frame {
     /// A point on the screen, in pixels from the origin.
     fn offset(&self, at: Point<Pixels>) -> Position {
@@ -38,18 +44,19 @@ impl Frame {
         )
     }
 
-    fn local(&self, at: Point<Pixels>) -> Position {
-        let (x, y) = self.offset(at);
-        (x / self.scale.0, y / self.scale.1)
+    fn store(&self, mark: &Mark) -> Mark {
+        let (x, y) = screen(self.origin);
+        mark.moved(|(u, v)| ((u - x) / self.scale.0, (v - y) / self.scale.1))
     }
 
-    /// The same place, as measured from another frame.
-    fn within(&self, (x, y): Position, other: &Self) -> Position {
-        let (left, top) = other.offset(self.origin);
-        (
-            (x * self.scale.0 + left) / other.scale.0,
-            (y * self.scale.1 + top) / other.scale.1,
-        )
+    fn project(&self, mark: &Mark) -> Mark {
+        let (x, y) = screen(self.origin);
+        mark.mapped(|(u, v)| (x + u * self.scale.0, y + v * self.scale.1))
+    }
+
+    fn translate(&self, scaled_bounds: Rect) -> Rect {
+        let (x, y) = screen(self.origin);
+        scaled_bounds.translated(x.round() as i64, y.round() as i64)
     }
 
     /// Pixels from the origin as they are on the screen.
@@ -135,7 +142,7 @@ enum Draft<P> {
         pin: P,
         /// Where the pin was last seen, should it leave the screen.
         frame: Frame,
-        mark: Mark,
+        mark: Box<Trace>,
     },
     Erase {
         previous: Point<Pixels>,
@@ -273,15 +280,15 @@ impl<P: Clone> Layer<P> {
         frame_of: impl Fn(&P) -> Option<Frame>,
     ) {
         self.draft = match tools.tool {
-            Some(Tool::Draw(kind)) => Some(Draft::Draw {
-                pin,
-                mark: tools.mark(kind, 1., frame.local(at), nib),
-                frame,
-            }),
             Some(Tool::Erase) => Some(Draft::Erase {
                 previous: at,
                 eraser: tools.eraser(1.),
                 edits: HashMap::new(),
+            }),
+            Some(_) => Some(Draft::Draw {
+                pin,
+                frame,
+                mark: Box::new(tools.trace(screen(at), 1., nib)),
             }),
             None => None,
         };
@@ -291,7 +298,7 @@ impl<P: Clone> Layer<P> {
     #[cfg(any(target_os = "ios", test))]
     pub(in crate::ui) fn correct(&mut self, nib: Nib) {
         if let Some(Draft::Draw { mark, .. }) = &mut self.draft {
-            mark.correct(nib);
+            mark.mark.correct(nib);
         }
     }
 
@@ -305,7 +312,7 @@ impl<P: Clone> Layer<P> {
         match &mut self.draft {
             Some(Draft::Draw { pin, frame, mark }) => {
                 *frame = frame_of(pin).unwrap_or(*frame);
-                mark.extend_scaled(frame.local(at), frame.scale, last, nib);
+                mark.extend(screen(at), last, nib);
             }
             Some(Draft::Erase {
                 previous,
@@ -363,18 +370,57 @@ impl<P: Clone> Layer<P> {
         at: Point<Pixels>,
         frame_of: impl Fn(&P) -> Option<Frame>,
         settle: impl FnOnce(Bounds<Pixels>) -> Option<(P, Frame)>,
+        tools: &mut Tools,
     ) -> Option<Change<P>> {
-        self.extend(at, true, None, frame_of);
+        self.extend(at, true, None, &frame_of);
         let step = match self.draft.take()? {
             Draft::Draw { pin, frame, mark } => {
+                if mark.tool == Tool::Laser {
+                    return None;
+                }
+                if mark.editing() {
+                    let search = mark.search_area();
+                    let tap = mark.short() || matches!(mark.tool, Tool::Pick | Tool::Fill);
+                    let targets = self
+                        .strokes
+                        .iter()
+                        .filter_map(|s| {
+                            let search = search?;
+                            let frame = frame_of(&s.pin)?;
+                            if tap && !frame.clip.contains(&at) {
+                                return None;
+                            }
+                            let screen = s.on_screen(frame.scale);
+                            if !frame.translate(screen.1).intersects(search)
+                                || !frame.on_screen(screen.1).intersects(&frame.clip)
+                            {
+                                return None;
+                            }
+                            Some(Target {
+                                key: Key::Page(s.id.clone()),
+                                mark: frame.project(&s.mark),
+                            })
+                        })
+                        .collect();
+                    let edit = tools.select_edit(&mark, targets, 1.)?;
+                    return self.edit(tools, edit, frame_of);
+                }
+                if !mark.complete() || matches!(mark.tool, Tool::Shape(_)) && !mark.usable_shape() {
+                    return None;
+                }
+                let bounds = mark.bounds();
+                let bounds = Bounds::from_corners(
+                    point(px(bounds.x as f32), px(bounds.y as f32)),
+                    point(
+                        px((bounds.x + bounds.width) as f32),
+                        px((bounds.y + bounds.height) as f32),
+                    ),
+                );
+                let (pin, frame) = settle(bounds).unwrap_or((pin, frame));
+                let mark = frame.store(&mark);
                 if !mark.complete() {
                     return None;
                 }
-                let bounds = frame.on_screen(scaled(&mark, frame.scale).bounds());
-                let (pin, mark) = match settle(bounds) {
-                    Some((pin, to)) => (pin, mark.moved(|at| frame.within(at, &to))),
-                    None => (pin, mark),
-                };
                 Step {
                     before: Vec::new(),
                     after: vec![Rc::new(Stroke::new(pin, mark))],
@@ -397,6 +443,104 @@ impl<P: Clone> Layer<P> {
                 step
             }
         };
+        self.record(step)
+    }
+
+    pub(in crate::ui) fn take_trace(&mut self, at: Point<Pixels>) -> Option<Trace> {
+        let Draft::Draw { mut mark, .. } = self.draft.take()? else {
+            return None;
+        };
+        mark.extend(screen(at), true, None);
+        Some(*mark)
+    }
+
+    pub(in crate::ui) fn release_laser(
+        &mut self,
+        at: Point<Pixels>,
+        tools: &Tools,
+        cx: &gpui::App,
+    ) {
+        if let Some(trace) = self.take_trace(at) {
+            tools
+                .lasers
+                .release(Rc::new(trace.mark), cx.background_executor().now());
+        }
+    }
+
+    pub(in crate::ui) fn add_group(&mut self, strokes: Vec<(P, Mark)>) -> Option<Change<P>> {
+        let after = strokes
+            .into_iter()
+            .map(|(pin, mark)| Rc::new(Stroke::new(pin, mark)))
+            .collect();
+        self.record(Step {
+            before: Vec::new(),
+            after,
+        })
+    }
+
+    pub(in crate::ui) fn edit(
+        &mut self,
+        tools: &mut Tools,
+        edit: Edit,
+        frame_of: impl Fn(&P) -> Option<Frame>,
+    ) -> Option<Change<P>> {
+        let mut step = Step {
+            before: Vec::new(),
+            after: Vec::new(),
+        };
+        let mut targets = Vec::new();
+        for stroke in &self.strokes {
+            if !tools.selection.keys.contains(&Key::Page(stroke.id.clone())) {
+                continue;
+            }
+            let Some(frame) = frame_of(&stroke.pin) else {
+                continue;
+            };
+            let copy = matches!(edit, Edit::Duplicate);
+            if matches!(edit, Edit::Delete) {
+                step.before.push(stroke.clone());
+                continue;
+            }
+            let screen = frame
+                .project(&stroke.mark)
+                .edited(&edit, tools.edit_center(), 1.);
+            let mark = if edit.transforms() {
+                frame.store(&screen)
+            } else {
+                stroke.mark.edited(&edit, tools.edit_center(), 1.)
+            };
+            if !mark.complete() {
+                continue;
+            }
+            let id = if copy { new_id() } else { stroke.id.clone() };
+            let mut value = stroke.value.clone();
+            mark.replace(&mut value, &id);
+            targets.push(Target {
+                key: Key::Page(id.clone()),
+                mark: screen,
+            });
+            if value == stroke.value {
+                continue;
+            }
+            if !copy {
+                step.before.push(stroke.clone());
+            }
+            step.after.push(Rc::new(Stroke {
+                id,
+                pin: stroke.pin.clone(),
+                mark,
+                value,
+                on_screen: RefCell::default(),
+            }));
+        }
+        tools.edited(&targets);
+        self.record(step)
+    }
+
+    fn record(&mut self, step: Step<P>) -> Option<Change<P>> {
+        if step.before.is_empty() && step.after.is_empty() {
+            return None;
+        }
         let change = self.apply(&step, true);
         self.undo.push(step);
         self.redo.clear();
@@ -465,7 +609,7 @@ impl<P: Clone> Layer<P> {
     }
 
     /// What to paint of the strokes whose pins are shown.
-    pub(in crate::ui) fn picture(&self, shown: impl Fn(&P) -> bool) -> Picture<P> {
+    pub(in crate::ui) fn picture(&self, tools: &Tools, shown: impl Fn(&P) -> bool) -> Picture<P> {
         let edits = match &self.draft {
             Some(Draft::Erase { edits, .. }) => Some(edits),
             _ => None,
@@ -480,10 +624,18 @@ impl<P: Clone> Layer<P> {
                     .map_or(Some(stroke), Option::as_ref)
             });
         Picture {
-            strokes: strokes.cloned().collect(),
+            lasers: tools.lasers.clone(),
+            selected: tools.selection.bounds.clone(),
+            strokes: strokes
+                .map(|stroke| {
+                    let keys = &tools.selection.keys;
+                    let selected = !keys.is_empty() && keys.contains(&Key::Page(stroke.id.clone()));
+                    (stroke.clone(), selected)
+                })
+                .collect(),
             draft: match &self.draft {
                 Some(Draft::Draw { pin, mark, .. }) if shown(pin) => {
-                    Some((pin.clone(), mark.clone()))
+                    Some((pin.clone(), mark.tool, mark.preview_mark(&tools.selection)))
                 }
                 _ => None,
             },
@@ -492,13 +644,21 @@ impl<P: Clone> Layer<P> {
 }
 
 pub(in crate::ui) struct Picture<P> {
-    strokes: Vec<Rc<Stroke<P>>>,
-    draft: Option<(P, Mark)>,
+    strokes: Vec<(Rc<Stroke<P>>, bool)>,
+    draft: Option<(P, Tool, Mark)>,
+    selected: Rc<Cell<Option<Rect>>>,
+    lasers: Lasers,
 }
 
 impl<P> Picture<P> {
-    pub(in crate::ui) fn paint(&self, frame_of: impl Fn(&P) -> Option<Frame>, window: &mut Window) {
-        for stroke in &self.strokes {
+    pub(in crate::ui) fn paint(
+        &self,
+        frame_of: impl Fn(&P) -> Option<Frame>,
+        window: &mut Window,
+        cx: &gpui::App,
+    ) {
+        let mut selection = None;
+        for (stroke, selected) in &self.strokes {
             let Some(frame) = frame_of(&stroke.pin) else {
                 continue;
             };
@@ -506,12 +666,28 @@ impl<P> Picture<P> {
             let (mark, bounds) = &*on_screen;
             if frame.on_screen(*bounds).intersects(&frame.clip) {
                 paint(mark, &frame, window);
+                if *selected {
+                    let rect = frame.translate(*bounds);
+                    selection = Some(selection.map_or(rect, |s| Rect::union(s, rect)));
+                }
             }
         }
-        if let Some((pin, mark)) = &self.draft
+        let origin = Point::default();
+        self.lasers.paint(SCREEN, origin, window, cx);
+        self.selected.set(selection);
+        if let Some(selected) = selection {
+            Selection::paint(selected, SCREEN, origin, window);
+        }
+        if let Some((pin, tool, mark)) = &self.draft
             && let Some(frame) = frame_of(pin)
         {
-            paint(&scaled(mark, frame.scale), &frame, window);
+            window.with_content_mask(Some(ContentMask { bounds: frame.clip }), |window| {
+                if *tool == Tool::Laser {
+                    mark.paint_laser(SCREEN, origin, window);
+                } else {
+                    mark.paint(SCREEN, origin, window);
+                }
+            });
         }
     }
 }

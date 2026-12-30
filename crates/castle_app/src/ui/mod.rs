@@ -61,6 +61,7 @@ mod text_input;
 pub(crate) mod top_bar;
 mod trash;
 mod view_settings;
+pub(crate) mod zoom;
 
 use std::{
     path::PathBuf,
@@ -90,6 +91,7 @@ use text_input::{TextInput, TextInputKind};
 pub(crate) fn bind_keys(cx: &mut gpui::App) {
     dictation::install(cx);
     actions::bind_keys(cx);
+    zoom::bind_keys(cx);
     text_input::bind_keys(cx);
     note_editor::bind_keys(cx);
     #[cfg(not(target_os = "ios"))]
@@ -191,6 +193,7 @@ pub struct CastleApp {
     tasks: tasks::TasksState,
     calendar: calendar::CalendarState,
     calendar_ink: calendar::ink::CalendarInk,
+    ink_styles: Option<ink::Styles>,
     ink_saves: ink::Saves,
     canvas: canvas::CanvasState,
     sheets: sheets::SheetsState,
@@ -257,8 +260,12 @@ impl CastleApp {
         .detach();
         let task_search_input =
             cx.new(|cx| TextInput::new(cx, TextInputKind::TaskSearch, "Filter tasks…"));
-        cx.observe(&task_search_input, |this, _, cx| {
-            this.reconcile_task_selection(cx);
+        cx.observe(&task_search_input, |this, input, cx| {
+            // Clearing a search can only widen the results. After creation the
+            // selected task may still be on its way in the next snapshot.
+            if !input.read(cx).text().trim().is_empty() {
+                this.reconcile_task_selection(cx);
+            }
             cx.notify();
         })
         .detach();
@@ -356,6 +363,7 @@ impl CastleApp {
             tasks: tasks::TasksState::new(policy),
             calendar,
             calendar_ink: calendar::ink::CalendarInk::new(cx),
+            ink_styles: None,
             ink_saves: ink::Saves::default(),
             canvas: canvas::CanvasState::new(),
             sheets: sheets::SheetsState::default(),
@@ -627,6 +635,7 @@ impl CastleApp {
         self.route = self.history().current().route.clone();
         self.calendar = calendar::CalendarState::for_layout(self.policy());
         self.calendar_ink = calendar::ink::CalendarInk::new(cx);
+        self.ink_styles = None;
         self.ink_saves.invalidate();
         self.canvas = canvas::CanvasState::new();
         self.sheets = sheets::SheetsState::default();

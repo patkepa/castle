@@ -128,6 +128,11 @@ fn chats_can_share_a_worktree_while_another_runs_in_the_project(cx: &mut gpui::T
                 app.open_code_project(folder.join(name), None, window, cx);
             });
         });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.debug_bounds("code-shared-checkout").is_some(),
+            name == "repo-next"
+        );
         cx.simulate_input("Something else");
         click(cx, "code-send");
         assert!(busy(&app, cx), "{name}");

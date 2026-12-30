@@ -79,6 +79,7 @@ pub struct NoteResource {
 #[derive(Debug, Clone)]
 pub(crate) struct SourceNote {
     pub task_source_revision: Option<String>,
+    pub calendar_color: Option<castle_contracts::CalendarEventColor>,
     pub id: String,
     pub section: String,
     pub section_label: String,

@@ -72,6 +72,43 @@ impl Mark {
         inside
     }
 
+    /// Merge the actual outlines so a stamp retains pressure, holes and
+    /// disconnected ink. Store just geometry, centered in a 100-unit square.
+    pub(in crate::ui::ink) fn stencil(marks: &[Mark]) -> Option<Mark> {
+        use i_overlay::float::simplify::SimplifyShape;
+        let rings: Rings = marks.iter().flat_map(Self::filled_rings).collect();
+        let mut stamp = Self::new(super::Kind::Pen, 0, 1., (0., 0.));
+        stamp.points.clear();
+        for ring in rings
+            .simplify_shape_as::<i64>(FillRule::NonZero)
+            .into_iter()
+            .flatten()
+        {
+            if ring.len() < 3 {
+                continue;
+            }
+            stamp.points.extend(ring.into_iter().map(|[x, y]| (x, y)));
+            stamp.contour_ends.push(stamp.points.len());
+        }
+        if stamp.points.is_empty() {
+            return None;
+        }
+        let ((x, y), (r, b)) = stamp.extents();
+        let scale = 100. / (r - x).max(b - y);
+        Some(stamp.moved(|(u, v)| ((u - (r + x) / 2.) * scale, (v - (y + b) / 2.) * scale)))
+    }
+
+    pub(super) fn dot(&mut self, at: Position) {
+        let mut rings = self.filled_rings();
+        rings.push(sweep(at, at, self.width * 0.75));
+        self.points.clear();
+        self.contour_ends.clear();
+        for ring in rings {
+            self.points.extend(ring.into_iter().map(|[x, y]| (x, y)));
+            self.contour_ends.push(self.points.len());
+        }
+    }
+
     fn filled_rings(&self) -> Rings {
         if self.is_cut() {
             return self
@@ -91,7 +128,7 @@ impl Mark {
             self.uniform_path(width, local)
         } else {
             let samples = self.centerline().map(local).zip(self.nibs.iter().copied());
-            nib::outline(self.kind, width, samples)
+            nib::outline(self.nib_kind(), width, samples)
         };
         let mut paths = Vec::new();
         for event in path.build().iter().flattened(width * 0.005) {
@@ -146,6 +183,9 @@ impl Mark {
         }
         Erasure::Cut(Self {
             kind: self.kind,
+            brush: self.brush,
+            link: self.link.clone(),
+            legacy_revealed: self.legacy_revealed,
             color: self.color,
             width: self.width,
             points,

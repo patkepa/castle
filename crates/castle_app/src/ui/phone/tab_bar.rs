@@ -200,11 +200,12 @@ impl CastleApp {
                     .child(div().flex().items_center().gap_1().child(glyph).when_some(
                         badge,
                         |row, n| {
-                            row.child(div().figures().child(if n > 99 {
-                                "99+".into()
-                            } else {
-                                n.to_string()
-                            }))
+                            row.child(
+                                div()
+                                    .figures()
+                                    .text_color(rgb(ink.status(StatusTone::Waiting)))
+                                    .child(if n > 99 { "99+".into() } else { n.to_string() }),
+                            )
                         },
                     ))
                     .when(labels, |column| {

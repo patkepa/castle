@@ -658,6 +658,7 @@ impl CastleApp {
                             );
                         }
                         let mut board = OpenCanvas::new(document, cx.focus_handle());
+                        board.drawing.styles = this.ink_styles();
                         // A sync event may have landed between the open
                         // request and its callback.
                         board.synced.pending = this.canvas.catalog_changed;

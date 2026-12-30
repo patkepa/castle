@@ -358,6 +358,16 @@ pub enum CalendarEventKind {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+pub enum CalendarEventColor {
+    Red,
+    Amber,
+    Green,
+    Blue,
+    Violet,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 pub enum CalendarEventRecurrence {
     Weekly,
 }
@@ -423,6 +433,8 @@ pub struct CalendarEvent {
     pub title: String,
     pub description: String,
     pub kind: CalendarEventKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<CalendarEventColor>,
     pub people: Vec<CalendarEventPerson>,
 }
 

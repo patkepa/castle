@@ -1,6 +1,6 @@
 //! The iPhone task screen: the title and notes edited in place, status
 //! buttons, a card of rows that each open an editor beneath them,
-//! the checklist, and the note and delete actions at the end.
+//! the checklist, and the delete action at the end.
 
 use castle_runtime::{AppSnapshot, Task, TaskCommand, TaskFields, TaskStatus};
 use chrono::Local;
@@ -20,12 +20,12 @@ use super::{
         form::{SelectedTask, is_reserved, quick::date_label},
         presentation::{DateGroup, due_label},
         readable_status,
+        stone::status_tone,
     },
     detail::{DetailRow, TaskDetail, deadline, group},
     row::status_mark,
 };
 use crate::{
-    route::Route,
     theme::*,
     ui::{
         CastleApp,
@@ -185,7 +185,11 @@ impl CastleApp {
             .disabled(self.client.is_none())
             .h(px(44.))
             .rounded(brick::CORNER)
-            .child(div().text_color(rgb(inks.title)).child(label))
+            .child(
+                div()
+                    .text_color(rgb(inks.status(status_tone(status))))
+                    .child(label),
+            )
             .child(icon("chevron-down", 14, inks.body))
             .on_click(cx.listener(|this, _, window, cx| {
                 this.focus_shell(window, cx);
@@ -247,7 +251,7 @@ impl CastleApp {
                 .custom(
                     ButtonCustomVariant::new(cx)
                         .color(clear)
-                        .foreground(rgb(if selected { TEXT } else { MUTED }).into())
+                        .foreground(rgb(status_tone(next).ink(false)).into())
                         .hover(clear)
                         .active(rgb(SEGMENT).into()),
                 )
@@ -631,8 +635,6 @@ impl CastleApp {
     }
 
     fn phone_detail_actions(&self, task: &Task, cx: &mut Context<Self>) -> Div {
-        let note = Route::Note(task.note_id.clone());
-        let id = task.id.clone();
         let today = Local::now().date_naive();
         let footnote = match DateGroup::for_task(task, today) {
             DateGroup::Completed if !task.completed_at.is_empty() => {
@@ -643,48 +645,31 @@ impl CastleApp {
             }
             _ => due_label(task, today),
         };
-        let action = |id: &'static str, name: &'static str, label: &'static str, color: u32| {
-            div()
-                .id(id)
-                .h(px(ROW))
-                .px_4()
-                .flex()
-                .items_center()
-                .gap_3()
-                .cursor_pointer()
-                .active(|row| row.bg(rgb(HOVER)))
-                .child(icon(name, 18, color))
-                .child(div().text_color(rgb(color)).child(label))
-        };
         div()
             .flex()
             .flex_col()
             .gap_2()
-            .child(
-                card()
-                    .child(
-                        action(
-                            "phone-detail-open-note",
-                            "document",
-                            "Open note",
-                            ACCENT_HOVER,
-                        )
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.follow_reader_route(note.clone(), None, window, cx);
-                            },
-                        )),
-                    )
-                    .when(self.client.is_some(), |card| {
-                        card.child(divider()).child(
-                            action("phone-detail-delete", "trash", "Delete task", DANGER).on_click(
-                                cx.listener(move |this, _, window: &mut Window, cx| {
-                                    this.delete_from_phone_detail(id.clone(), window, cx);
-                                }),
-                            ),
-                        )
-                    }),
-            )
+            .when(self.client.is_some(), |footer| {
+                let id = task.id.clone();
+                footer.child(
+                    card()
+                        .id("phone-detail-delete")
+                        .role(gpui::Role::Button)
+                        .aria_label("Delete task")
+                        .h(px(ROW))
+                        .px_4()
+                        .flex_row()
+                        .items_center()
+                        .gap_3()
+                        .cursor_pointer()
+                        .active(|row| row.bg(rgb(HOVER)))
+                        .child(icon("trash", 18, DANGER))
+                        .child(div().text_color(rgb(DANGER)).child("Delete task"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.delete_from_phone_detail(id.clone(), window, cx);
+                        })),
+                )
+            })
             .child(
                 div()
                     .px_1()

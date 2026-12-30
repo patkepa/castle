@@ -104,6 +104,7 @@ impl Render for CastleApp {
             self.brick.update_light(offline, window, cx);
         }
         let search = self.search_layer(has_bar, window, cx);
+        let task_dialog = self.new_task_dialog(window, cx);
         // How high the white has to fly when something covers the page.
         // An on-page search palette carries its own flight. Otherwise the
         // phone orders its offers from the dock up through the front layer.
@@ -205,6 +206,7 @@ impl Render for CastleApp {
             }))
             .on_action(|_: &Minimize, window, _| window.minimize_window())
             .on_action(|_: &Zoom, window, _| window.zoom_window())
+            .on_action(cx.listener(Self::zoom_ui))
             .on_action(cx.listener(|this, _: &FocusNext, window, cx| {
                 if this.search_palette.is_some() {
                     this.step_search_selection(1, cx);
@@ -316,7 +318,7 @@ impl Render for CastleApp {
         };
         #[cfg(target_os = "macos")]
         let shell = shell.children(self.controller_cursor(window));
-        match fullscreen {
+        let shell = match fullscreen {
             Some(player) => shell.child(player),
             None if let Some(phone) = &self.phone => {
                 shell.child(self.render_phone(phone, heading.as_deref(), window, cx))
@@ -343,7 +345,9 @@ impl Render for CastleApp {
                             ))
                             // Over the bar and the page, but under everything
                             // that can cover them.
-                            .when(flight.is_none(), |row| row.child(self.brick.flight()))
+                            .when(flight.is_none() && task_dialog.is_none(), |row| {
+                                row.child(self.brick.flight())
+                            })
                             .when(self.view_settings.narrow, |row| {
                                 row.children(self.render_sidebar_overlay(cx))
                             })
@@ -395,6 +399,12 @@ impl Render for CastleApp {
             self.dictation_overlay(window, cx)
                 .map(|view| deferred(view).with_priority(100)),
         )
-        .children(start.map(|start| self.brick.frame_times(start)))
+        .children(start.map(|start| self.brick.frame_times(start)));
+        // A modal has its own focus scope. Shell shortcuts and tab traversal
+        // must not reach the page behind it.
+        match task_dialog {
+            Some(dialog) => div().size_full().child(shell).child(dialog),
+            None => shell,
+        }
     }
 }

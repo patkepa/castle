@@ -56,14 +56,23 @@ mod ipad {
     }
 
     fn tip(tool: Tool, sample: Sample) -> Option<Nib> {
-        let Tool::Draw(kind) = tool else { return None };
-        Some(Nib::new(
+        let kind = match tool {
+            Tool::Draw(kind) => kind,
+            Tool::Brush(super::super::Brush::Marker) => super::super::Kind::Highlighter,
+            Tool::Brush(_) => super::super::Kind::Pen,
+            _ => return None,
+        };
+        let mut nib = Nib::new(
             kind,
             sample.force,
             sample.angle,
             sample.altitude,
             sample.index,
-        ))
+        );
+        if tool == Tool::Brush(super::super::Brush::Pencil) {
+            nib.size = (f32::from(nib.size) + sample.altitude.cos().abs() * 55.).min(160.) as u8;
+        }
+        Some(nib)
     }
 
     impl Surface {
@@ -147,6 +156,10 @@ mod ipad {
                     .mark(kind, 1., (0., 0.), tip(tool, sample))
                     .paint(SCREEN, at, window),
                 Tool::Erase => self.tools.eraser(1.).preview(at, window),
+                _ => self
+                    .tools
+                    .trace((0., 0.), 1., tip(tool, sample))
+                    .paint(SCREEN, at, window),
             }
         }
     }

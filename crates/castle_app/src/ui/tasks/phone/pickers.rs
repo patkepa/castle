@@ -6,13 +6,9 @@
 use std::collections::BTreeMap;
 
 use castle_runtime::{AppSnapshot, TaskFields};
-use chrono::{Datelike, Local, Months, NaiveDate, NaiveTime, Timelike};
-use gpui::{AnyElement, Context, Div, FontWeight, SharedString, div, prelude::*, px, rgb};
-use gpui_kit::component::{
-    Sizable,
-    button::{Button, ButtonVariants},
-    input::Input,
-};
+use chrono::{Local, NaiveDate, NaiveTime, Timelike};
+use gpui::{AnyElement, Context, Div, div, prelude::*, rgb};
+use gpui_kit::component::{Sizable, input::Input};
 
 use super::{
     super::{
@@ -25,7 +21,11 @@ use super::{
 };
 use crate::{
     theme::*,
-    ui::{CastleApp, calendar::month_days, icons::icon},
+    ui::{
+        CastleApp,
+        controls::{MonthPicker, Picker},
+        icons::icon,
+    },
 };
 
 /// Times a task is most often due at.
@@ -34,7 +34,6 @@ const TIMES: [&str; 5] = ["09:00", "12:00", "15:00", "18:00", "21:00"];
 const MORNING: &str = "09:00";
 /// How many of the library's tags the tag editor suggests.
 const SUGGESTED_TAGS: usize = 12;
-const DAY: f32 = 36.;
 
 /// Which date a calendar edits.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -65,10 +64,8 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let editor = match row {
-            DetailRow::Due => self.date_editor(DateField::Due, &fields.target_date, detail, cx),
-            DetailRow::Deadline => {
-                self.date_editor(DateField::Deadline, deadline(fields), detail, cx)
-            }
+            DetailRow::Due => self.date_editor(DateField::Due, &fields.target_date, cx),
+            DetailRow::Deadline => self.date_editor(DateField::Deadline, deadline(fields), cx),
             DetailRow::Time => self.time_editor(fields, cx),
             DetailRow::Repeat => self.schedule_editor(
                 fields,
@@ -88,7 +85,16 @@ impl CastleApp {
             ),
             DetailRow::Group => self.group_editor(fields, cx),
             DetailRow::Tags => self.tags_editor(detail, fields, library, cx),
-            DetailRow::People => self.people_editor(fields, library, cx),
+            DetailRow::People => detail.people_input.render(
+                "phone-detail-people",
+                library,
+                &fields.people_ids,
+                self.metrics(),
+                cx,
+                |app, choice, cx| {
+                    app.edit_phone_detail(cx, |fields| choice.apply(&mut fields.people_ids))
+                },
+            ),
             DetailRow::Estimate => self.estimate_editor(fields, cx),
         };
         editor.px_4().pb_4().into_any_element()
@@ -101,13 +107,7 @@ impl CastleApp {
         }
     }
 
-    fn date_editor(
-        &self,
-        field: DateField,
-        current: &str,
-        detail: &TaskDetail,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    fn date_editor(&self, field: DateField, current: &str, cx: &mut Context<Self>) -> Div {
         let today = Local::now().date_naive();
         let selected = NaiveDate::parse_from_str(current, "%Y-%m-%d").ok();
         let choose = move |this: &mut Self, date: Option<NaiveDate>, cx: &mut Context<Self>| {
@@ -132,99 +132,26 @@ impl CastleApp {
                     .on_click(cx.listener(move |this, _, _, cx| choose(this, date, cx)))
             })
             .collect::<Vec<_>>();
-        let month = detail.month;
-        let shift = |forward: bool| {
-            cx.listener(move |this: &mut Self, _, _, cx: &mut Context<Self>| {
-                if let Some(detail) = this.tasks.detail.as_mut() {
-                    let months = Months::new(1);
-                    detail.month = if forward {
-                        detail.month.checked_add_months(months)
-                    } else {
-                        detail.month.checked_sub_months(months)
-                    }
-                    .unwrap_or(detail.month);
-                    cx.notify();
-                }
-            })
+        let id = match field {
+            DateField::Due => "phone-due-calendar",
+            DateField::Deadline => "phone-deadline-calendar",
         };
-        let (back, next) = (shift(false), shift(true));
-        let weeks = month_days(month, true)
-            .chunks(7)
-            .map(|week| {
-                div().flex().children(week.iter().map(|&day| {
-                    let in_month = day.month() == month.month();
-                    let picked = selected == Some(day);
-                    let color = match () {
-                        _ if picked => TEXT,
-                        _ if day == today => ACCENT_HOVER,
-                        _ if in_month => TEXT_SECONDARY,
-                        _ => MUTED,
-                    };
-                    div()
-                        .id(SharedString::from(format!("phone-detail-day-{day}")))
-                        .flex_1()
-                        .h(px(DAY + 4.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| choose(this, Some(day), cx)))
-                        .child(
-                            div()
-                                .size(px(DAY))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded_full()
-                                .when(picked, |cell| cell.bg(rgb(ACCENT)))
-                                .when(!in_month, |cell| cell.opacity(0.5))
-                                .text_color(rgb(color))
-                                .when(day == today || picked, |cell| {
-                                    cell.font_weight(FontWeight::SEMIBOLD)
-                                })
-                                .child(day.day().to_string()),
-                        )
-                }))
-            })
-            .collect::<Vec<_>>();
+        let calendar = MonthPicker::inline(
+            id,
+            current,
+            self.metrics().menu_row,
+            cx.listener(move |this, date: &str, _, cx| {
+                if let Ok(date) = date.parse() {
+                    choose(this, Some(date), cx);
+                }
+            }),
+        );
         div()
             .flex()
             .flex_col()
             .gap_3()
             .child(div().flex().flex_wrap().gap_2().children(chips))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .child(
-                        div()
-                            .flex_1()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(TEXT))
-                            .child(month.format("%B %Y").to_string()),
-                    )
-                    .child(
-                        nav_button("phone-detail-month-back", "chevron-left", "Previous month")
-                            .on_click(back),
-                    )
-                    .child(
-                        nav_button("phone-detail-month-next", "chevron-right", "Next month")
-                            .on_click(next),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .children(["M", "T", "W", "T", "F", "S", "S"].map(|day| {
-                        div()
-                            .flex_1()
-                            .text_center()
-                            .text_xs()
-                            .text_color(rgb(MUTED))
-                            .child(day)
-                    })),
-            )
-            .child(div().flex().flex_col().children(weeks))
+            .child(calendar)
     }
 
     fn time_editor(&self, fields: &TaskFields, cx: &mut Context<Self>) -> Div {
@@ -267,6 +194,17 @@ impl CastleApp {
             .gap_3()
             .child(div().flex().flex_wrap().gap_2().children(chips))
             .child(div().flex().flex_wrap().gap_2().children(nudges))
+            .child(
+                Picker::time("phone-detail-clock", "Due time", &current)
+                    .placeholder("Choose a time")
+                    .on_pick(
+                        self.metrics(),
+                        cx.listener(move |this, time: &str, _, cx| {
+                            this.close_detail_editor();
+                            this.edit_phone_detail(cx, set(time.to_owned()));
+                        }),
+                    ),
+            )
     }
 
     fn schedule_editor<T: Copy + Eq + 'static, const N: usize>(
@@ -399,71 +337,6 @@ impl CastleApp {
             .child(div().flex().flex_wrap().gap_2().children(suggestions))
     }
 
-    fn people_editor(
-        &self,
-        fields: &TaskFields,
-        library: &AppSnapshot,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let mut people = library
-            .notes
-            .iter()
-            .filter(|note| note.section == "people")
-            .map(|note| (fields.people_ids.contains(&note.id), note))
-            .collect::<Vec<_>>();
-        // Those on the task first, then by name.
-        people.sort_by(|left, right| right.0.cmp(&left.0).then(left.1.title.cmp(&right.1.title)));
-        div().child(
-            div()
-                .id("phone-detail-people")
-                .max_h(px(264.))
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .when(people.is_empty(), |list| {
-                    list.child(
-                        div()
-                            .py_2()
-                            .text_sm()
-                            .text_color(rgb(MUTED))
-                            .child("There are no people in this library yet."),
-                    )
-                })
-                .children(people.into_iter().map(|(chosen, note)| {
-                    let id = note.id.clone();
-                    div()
-                        .id(SharedString::from(format!("phone-detail-person-{id}")))
-                        .h(px(44.))
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .cursor_pointer()
-                        .active(|row| row.bg(rgb(HOVER)))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.edit_phone_detail(cx, |fields| {
-                                if let Some(index) =
-                                    fields.people_ids.iter().position(|known| *known == id)
-                                {
-                                    fields.people_ids.remove(index);
-                                } else {
-                                    fields.people_ids.push(id.clone());
-                                }
-                            });
-                        }))
-                        .child(icon("person", 16, MUTED))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(rgb(TEXT))
-                                .child(note.title.clone()),
-                        )
-                        .when(chosen, |row| row.child(icon("tick", 16, ACCENT_HOVER)))
-                })),
-        )
-    }
-
     fn estimate_editor(&self, fields: &TaskFields, cx: &mut Context<Self>) -> Div {
         let current = fields.estimate_minutes;
         let chips = [0]
@@ -480,16 +353,6 @@ impl CastleApp {
             });
         div().flex().flex_wrap().gap_2().children(chips)
     }
-}
-
-fn nav_button(id: &'static str, name: &'static str, label: &'static str) -> Button {
-    Button::new(id)
-        .ghost()
-        .rounded_full()
-        .w(px(40.))
-        .h(px(40.))
-        .accessibility_label(label)
-        .child(icon(name, 20, ACCENT_HOVER))
 }
 
 #[cfg(test)]

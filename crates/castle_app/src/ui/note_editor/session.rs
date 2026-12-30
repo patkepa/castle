@@ -665,7 +665,10 @@ impl CastleApp {
             // Nothing says when another program writes the file.
             NoteEvent::Returned => this.check_open_note(cx),
         });
-        let presence = cx.observe(&editor, |app, _, cx| app.schedule_presence(cx));
+        let presence = cx.observe(&editor, |app, _, cx| {
+            app.save_ink_styles(cx);
+            app.schedule_presence(cx);
+        });
         State::Ready(Box::new(Ready {
             editor,
             base: Arc::new(source.markdown.clone()),

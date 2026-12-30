@@ -125,6 +125,101 @@ fn the_white_follows_the_group_and_then_the_selected_card(cx: &mut gpui::TestApp
 }
 
 #[gpui::test]
+fn keyboard_moves_carry_the_selected_card_across_columns(cx: &mut gpui::TestAppContext) {
+    exercise_with_events(cx, |app, cx, session, events| {
+        const CARD: &str = "task-card-task_next";
+        show_board(&app, cx, session);
+        cx.simulate_accessibility_activation();
+        cx.simulate_keystrokes("down");
+        settle(cx);
+        let source = stone(cx, CARD);
+        let destination = stone(cx, "task-column-in_progress").origin;
+        assert!(source.top() > destination.y);
+        cx.simulate_keystrokes("shift-right");
+        cx.run_until_parked();
+        // Waiting for the new snapshot must not use up the animation.
+        advance_frame(cx, 400);
+        assert_eq!(stone(cx, CARD), source);
+        super::drag::publish_move(&app, cx, events);
+        assert_eq!(stone(cx, CARD), source);
+        advance_frame(cx, 80);
+        let between = stone(cx, CARD);
+        assert!(
+            source.left() < between.left() && between.left() < destination.x,
+            "{source:?} -> {between:?} -> {destination:?}"
+        );
+        assert!(destination.y < between.top() && between.top() < source.top());
+        assert_eq!(white(cx), [between]);
+        cx.update(|window, cx| {
+            assert!(app.read(cx).task_list_focus.is_focused(window));
+            let tree = window.debug_a11y_tree_json().unwrap();
+            assert_eq!(tree.as_str().matches("Next task, In progress").count(), 1);
+        });
+
+        // Reversing direction should start where the card is on screen.
+        let neighbor = "task-card-task_explore_castle";
+        let before = stone(cx, neighbor);
+        cx.simulate_keystrokes("shift-left");
+        cx.run_until_parked();
+        super::drag::publish_move(&app, cx, events);
+        assert_eq!(stone(cx, CARD), between);
+        assert_eq!(stone(cx, neighbor), before);
+        advance_frame(cx, 80);
+        let returning = stone(cx, CARD);
+        let shifting = stone(cx, neighbor);
+        assert!(source.left() < returning.left() && returning.left() < between.left());
+        settle(cx);
+        let landed = stone(cx, CARD);
+        assert!(before.top() < shifting.top() && shifting.top() < stone(cx, neighbor).top());
+        assert_eq!(landed.origin, stone(cx, "task-column-todo").origin);
+        assert_eq!(white(cx), [landed]);
+        assert_eq!(settle(cx), 0);
+
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        cx.simulate_keystrokes("shift-right");
+        cx.run_until_parked();
+        super::drag::publish_move(&app, cx, events);
+        assert_eq!(stone(cx, CARD).origin, destination);
+        assert_eq!(white(cx), [stone(cx, CARD)]);
+    });
+}
+
+#[gpui::test]
+fn keyboard_moves_pan_the_board_when_the_destination_is_offscreen(cx: &mut gpui::TestAppContext) {
+    exercise_with_events(cx, |app, cx, session, events| {
+        const CARD: &str = "task-card-task_explore_castle";
+        cx.simulate_resize(gpui::size(px(580.), px(600.)));
+        show_board(&app, cx, session);
+        app.update(cx, |app, cx| {
+            app.tasks.selected.as_mut().unwrap().automatic = true;
+            cx.notify();
+        });
+        settle(cx);
+        let board = app.read_with(cx, |app, _| app.tasks.board_horizontal_scroll.clone());
+        for _ in 0..2 {
+            let start = board.offset().x;
+            cx.simulate_keystrokes("shift-right");
+            cx.run_until_parked();
+            super::drag::publish_move(&app, cx, events);
+            assert_eq!(board.offset().x, start);
+            advance_frame(cx, 80);
+            assert!(board.bounds().contains(&stone(cx, CARD).center()));
+            let between = board.offset().x;
+            settle(cx);
+            if board.offset().x != start {
+                assert!(board.offset().x < between && between < start);
+            }
+        }
+        assert!(board.offset().x < px(0.));
+        assert_eq!(
+            stone(cx, CARD).origin,
+            stone(cx, "task-column-in_review").origin
+        );
+        assert_eq!(white(cx), [stone(cx, CARD)]);
+    });
+}
+
+#[gpui::test]
 fn the_draft_caret_takes_the_white_from_a_selected_card(cx: &mut gpui::TestAppContext) {
     exercise_tasks(cx, |app, cx, session| {
         show_board(&app, cx, session);
@@ -133,7 +228,7 @@ fn the_draft_caret_takes_the_white_from_a_selected_card(cx: &mut gpui::TestAppCo
         cx.update(|window, cx| window.click("new-task", cx));
         cx.simulate_input("Review");
         settle(cx);
-        let row = stone(cx, "task-entry-row");
+        let dialog = stone(cx, "new-task-dialog");
         assert!(white(cx).is_empty());
         cx.update(|window, cx| {
             let form = app.read(cx).tasks.form.as_ref().unwrap();
@@ -145,7 +240,7 @@ fn the_draft_caret_takes_the_white_from_a_selected_card(cx: &mut gpui::TestAppCo
                     .brick
                     .is_on(&crate::ui::brick::Place::Caret(input.entity_id().as_u64()))
             );
-            assert!(row.contains(&window.find("submit-task-form").bounds().center()));
+            assert!(dialog.contains(&window.find("submit-task-form").bounds().center()));
         });
     });
 }
@@ -433,8 +528,8 @@ fn a_dragged_task_keeps_its_mark_visible_on_dark_ground(cx: &mut gpui::TestAppCo
                     .expect("completed task mark")
             })
         };
-        let light: Hsla = rgb(STILL).into();
-        let dark: Hsla = rgb(crate::ui::brick::SOFT_INK).into();
+        let light: Hsla = rgb(SUCCESS).into();
+        let dark: Hsla = rgb(StatusTone::Success.ink(true)).into();
         let original = stone(cx, row);
         assert_eq!(mark(cx, original), light);
 

@@ -372,7 +372,7 @@ impl CastleApp {
                 list.child(
                     self.quiet_row()
                         .gap(px(10.))
-                        .child(brick::mark(true, MUTED))
+                        .child(brick::mark(true, PROGRESS))
                         .child("Searching…"),
                 )
             });
@@ -527,7 +527,7 @@ impl CastleApp {
             .child(
                 div()
                     .flex_none()
-                    .text_color(rgb(inks.faint))
+                    .text_color(rgb(row.tone.map_or(inks.faint, |tone| inks.status(tone))))
                     .child(row.about.clone()),
             )
     }
@@ -593,7 +593,7 @@ impl CastleApp {
             return contents.child(
                 self.quiet_row()
                     .gap(px(10.))
-                    .child(brick::mark(true, MUTED))
+                    .child(brick::mark(true, PROGRESS))
                     .child("Working…"),
             );
         }

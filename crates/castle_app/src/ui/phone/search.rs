@@ -11,7 +11,7 @@ pub(super) use return_path::SearchPath;
 
 use std::time::Duration;
 
-use castle_runtime::AppSnapshot;
+use castle_runtime::{AppSnapshot, TaskStatus};
 use gpui::{
     AnyElement, Context, Div, Entity, Focusable, FontWeight, HighlightStyle, ScrollHandle,
     SharedString, Stateful, StyledText, Window, div, img, prelude::*, px, rgb,
@@ -25,6 +25,7 @@ use crate::{
         actions::{OpenSearchResult, SearchNext, SearchPrevious},
         brick::{self, Brick, Place},
         icons::icon,
+        tasks::stone::status_tone,
         text_input::{TextInput, TextInputKind},
     },
 };
@@ -585,12 +586,16 @@ impl CastleApp {
         let target = hit.target.clone();
         let place = Place::Choice(format!("result-{target:?}").into());
         let inks = self.brick.inks(&place);
+        let done = hit.task_status == Some(TaskStatus::Done);
+        let icon_color = hit
+            .task_status
+            .map_or(inks.body, |status| inks.status(status_tone(status)));
         let title =
             StyledText::new(hit.title.clone()).with_highlights(hit.marks.iter().map(|range| {
                 (
                     range.clone(),
                     HighlightStyle {
-                        color: Some(rgb(if hit.done { inks.body } else { inks.title }).into()),
+                        color: Some(rgb(if done { inks.body } else { inks.title }).into()),
                         font_weight: Some(FontWeight::BOLD),
                         ..Default::default()
                     },
@@ -604,7 +609,7 @@ impl CastleApp {
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open_phone_search_hit(target.clone(), window, cx);
             }))
-            .child(leading(&hit, inks.body))
+            .child(leading(&hit, icon_color))
             .child(
                 div()
                     .min_w_0()
@@ -623,8 +628,8 @@ impl CastleApp {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_color(rgb(if hit.done { inks.faint } else { inks.title }))
-                                    .when(hit.done, |title| title.line_through())
+                                    .text_color(rgb(if done { inks.faint } else { inks.title }))
+                                    .when(done, |title| title.line_through())
                                     .child(title),
                             )
                             .when(!hit.detail.is_empty(), |text| {

@@ -12,7 +12,7 @@ use crate::{
     theme::NAV,
     ui::{
         brick::{CORNER, GAP},
-        motion::{POPOVER, TRAVEL},
+        motion::{POPOVER, travel_remaining},
     },
 };
 
@@ -26,18 +26,6 @@ struct Slot {
 struct Landing {
     from: Point<Pixels>,
     started: Instant,
-}
-
-impl Landing {
-    fn remaining(&self, cx: &App) -> f32 {
-        if cx.reduce_motion() {
-            return 0.;
-        }
-        let elapsed = cx.background_executor().now().duration_since(self.started);
-        (1. - elapsed.as_secs_f32() / TRAVEL.as_secs_f32())
-            .max(0.)
-            .powi(3)
-    }
 }
 
 pub(super) struct CardDrag {
@@ -256,7 +244,7 @@ impl CastleApp {
             drag.release(drag.source, window.mouse_position() - drag.grab, cx);
         }
         let Some(landing) = &drag.landing else { return };
-        if landing.remaining(cx) > 0. {
+        if travel_remaining(landing.started, cx) > 0. {
             window.request_animation_frame();
             return;
         }
@@ -290,7 +278,7 @@ impl CastleApp {
         let Some(landing) = &drag.landing else {
             return slot;
         };
-        let remaining = landing.remaining(cx);
+        let remaining = travel_remaining(landing.started, cx);
         let from = landing.from;
         let position = drag.position.clone();
         let face = self

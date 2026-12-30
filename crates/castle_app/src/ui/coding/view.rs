@@ -1,10 +1,7 @@
 use gpui::{Context, Div, SharedString, Window, div, prelude::*, px, relative, rgb};
 use gpui_kit::component::{Icon, Selectable, Sizable, input, menu::PopupMenuItem};
 
-use super::{
-    Action, Activity, Agent, CastleApp, Connection, Panel, Thread,
-    transcript::{progress, sending},
-};
+use super::{Action, Activity, Agent, CastleApp, Connection, Panel, Thread, transcript::progress};
 use crate::{
     theme::*,
     ui::{
@@ -75,8 +72,10 @@ pub(super) fn thread_menu_item(
     })
 }
 
+pub(super) const CHAT_LINE: f32 = 26.;
+
 pub(super) fn chat_text<T: Styled>(element: T) -> T {
-    element.text_size(px(15.5)).line_height(px(26.))
+    element.text_size(px(15.5)).line_height(px(CHAT_LINE))
 }
 
 pub(super) fn caption(text: impl Into<SharedString>) -> Div {
@@ -103,19 +102,21 @@ pub(super) fn column() -> Div {
 }
 
 impl Thread {
-    pub(super) fn status(&self, cx: &gpui::App) -> (&'static str, u32) {
+    pub(super) fn status(&self, cx: &gpui::App) -> (&'static str, StatusTone) {
         if !self.questions.is_empty() {
-            ("Answer", TEXT)
+            ("Answer", StatusTone::Waiting)
         } else if !self.approvals.is_empty() {
-            ("Approve", TEXT)
+            ("Approve", StatusTone::Waiting)
         } else if self.busy() {
-            ("Working", QUIET)
-        } else if self.unread {
-            ("Unread", TEXT)
-        } else if self.has_draft(cx) {
-            ("Draft", MUTED)
+            ("Working", StatusTone::Progress)
+        } else if !self.unread && self.has_draft(cx) {
+            ("Draft", StatusTone::Neutral)
         } else {
-            (self.last_result.unwrap_or(""), MUTED)
+            let result = self.last_result.unwrap_or("");
+            (
+                if self.unread { "Unread" } else { result },
+                super::agent_tone(result),
+            )
         }
     }
 
@@ -129,12 +130,24 @@ impl Thread {
             let minutes = self
                 .started
                 .map_or(0, |start| start.elapsed().as_secs() / 60);
-            match minutes {
-                0 => "Working".into(),
-                _ => format!("Working for {}", count(minutes as i64, "minute", "minutes")),
+            let activity = self
+                .turns
+                .last()
+                .filter(|_| self.activity == Activity::Working)
+                .and_then(|turn| super::steps::current(&turn.items, self.checkout()));
+            match (activity, minutes) {
+                (Some(action), 0) => action,
+                (Some(action), _) => format!("{action} · {minutes} min"),
+                (None, 0) => "Working".into(),
+                (None, _) => format!("Working for {}", count(minutes as i64, "minute", "minutes")),
             }
         } else if self.unread {
-            "Finished, not read yet".into()
+            match self.last_result {
+                Some("Failed") => "Failed, not read yet",
+                Some("Stopped") => "Stopped, not read yet",
+                _ => "Finished, not read yet",
+            }
+            .into()
         } else if self.has_draft(cx) {
             "Draft".into()
         } else {
@@ -157,8 +170,8 @@ impl Thread {
 }
 
 impl CastleApp {
-    /// How wide Changes is when it fits beside the conversation. In a smaller
-    /// window it takes the conversation's place.
+    /// Changes and file previews share the right side. In a smaller window
+    /// they take the conversation's place above the composer.
     pub(super) fn code_review_width(&self, window: &Window) -> Option<f32> {
         match self.page_width(window) {
             ..860. => None,
@@ -176,32 +189,35 @@ impl CastleApp {
         let ready = coding.ready();
         let open = coding.open();
         let blocked = thread.blocked();
-        let review = self.code_review_width(window).filter(|_| {
+        let preview = coding.media.as_ref();
+        let inspector = self.code_review_width(window).filter(|_| {
             open && thread.folder.is_some()
-                && thread.panel == Panel::Changes
+                && (thread.panel == Panel::Changes || preview.is_some())
                 && !matches!(thread.activity, Activity::Resuming | Activity::Archiving)
         });
-        let width = self.page_width(window) - review.unwrap_or_default();
+        let width = self.page_width(window) - inspector.unwrap_or_default();
         let inset = if width < 580. {
             NARROW_INSET
         } else {
             TEXT_INSET
         };
-        let place = (inset, review.is_none() && !coding.terminal_open());
+        let place = (inset, inspector.is_none() && !coding.terminal_open());
+        let inline_preview = preview.filter(|_| inspector.is_none());
         let mut body = div()
             .relative()
             .size_full()
             .flex()
             .flex_col()
-            .max_w(px(TEXT_WIDTH + 2. * inset))
-            .px(px(inset));
+            .when(inline_preview.is_none(), |body| {
+                body.max_w(px(TEXT_WIDTH + 2. * inset)).px(px(inset))
+            });
         let mut foot = None;
         if let Some(pending) = &thread.resume {
             let key = thread.key();
             body = body.child(
                 row()
                     .gap_2()
-                    .child(caption(pending.label()).flex_1())
+                    .child(caption(pending.label()).text_color(rgb(WAITING)).flex_1())
                     .child(button("code-cancel-resume", "Cancel auto-resume").on_click(
                         cx.listener(move |app, _, window, cx| app.stop_code(key, window, cx)),
                     )),
@@ -221,10 +237,12 @@ impl CastleApp {
             };
             body = body.justify_end().pb(px(TEXT_END)).child(progress(text));
         } else {
-            if thread.panel != Panel::None && review.is_none() && !thread.waiting() {
+            if let Some(preview) = inline_preview {
+                body = body.child(self.chat_preview(preview, cx));
+            } else if thread.panel != Panel::None && inspector.is_none() && !thread.waiting() {
                 body = body.child(self.code_panel(thread, false, window, cx).pt(px(PANEL_TOP)));
             } else if let Some(message) = thread.recovered.as_ref().filter(|_| empty) {
-                body = body.child(sending(thread, message.prompt.clone()));
+                body = body.child(self.code_sending(thread, &message.prompt, cx));
             } else if empty {
                 let words = column()
                     .gap_3()
@@ -233,6 +251,12 @@ impl CastleApp {
                     } else {
                         "What should we build?"
                     }))
+                    .when(thread.unsent() && coding.occupied(thread), |words| {
+                        words.child(
+                            caption("Another chat is using the same files.")
+                                .debug_selector(|| "code-shared-checkout".into()),
+                        )
+                    })
                     .when(thread.folder.is_none(), |words| {
                         words.child(self.code_first_folder(cx))
                     });
@@ -297,13 +321,21 @@ impl CastleApp {
                 .child(div().w_full().flex_1().min_h_0().flex().child(talk).child(
                     motion::inspector(
                         "code-review",
-                        review.unwrap_or_default(),
+                        inspector.unwrap_or_default(),
                         brick::GROUND,
-                        review.map(|width| {
-                            self.code_panel(thread, true, window, cx)
+                        inspector.map(|width| {
+                            let panel = match preview {
+                                Some(preview) => self.chat_preview(preview, cx),
+                                None => {
+                                    self.code_panel(thread, true, window, cx).into_any_element()
+                                }
+                            };
+                            div()
                                 .flex_none()
                                 .h_full()
                                 .w(px(width - brick::GAP))
+                                .flex()
+                                .child(panel)
                         }),
                     ),
                 ));

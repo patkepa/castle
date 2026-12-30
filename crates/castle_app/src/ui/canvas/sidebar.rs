@@ -1,8 +1,4 @@
 use gpui::{Context, Div, SharedString, div, prelude::*};
-use gpui_kit::component::{
-    Sizable,
-    button::{Button, ButtonVariants},
-};
 
 use super::*;
 use crate::ui::{
@@ -33,17 +29,7 @@ impl CastleApp {
             .as_ref()
             .map(|active| active.document.file.relative_path.as_str());
         div()
-            .child(
-                sidebar_label("Canvases").child(
-                    Button::new("canvas-refresh")
-                        .ghost()
-                        .xsmall()
-                        .accessibility_label("Refresh canvases")
-                        .tooltip("Refresh canvases")
-                        .child(icon("refresh", 12, MUTED))
-                        .on_click(cx.listener(|this, _, _, cx| this.refresh_canvas_catalog(cx))),
-                ),
-            )
+            .child(sidebar_label("Canvases"))
             .when(self.canvas.files.is_empty(), |list| {
                 list.child(sidebar_message(if self.canvas.loading {
                     "Reading your canvases…"

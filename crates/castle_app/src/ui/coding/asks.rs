@@ -56,34 +56,53 @@ impl CastleApp {
     ) -> Div {
         let key = thread.key();
         let request = approval.request;
-        let decide = |allow| {
-            cx.listener(move |this, _, _, _| {
-                this.decide_code(key, request, allow);
+        let interrupted = thread.interrupted_draft(cx);
+        let choose = |decision| {
+            cx.listener(move |this, _, window, cx| {
+                match decision {
+                    Some(allow) => this.decide_code(key, request, allow),
+                    None => this.stop_code(key, window, cx),
+                }
+                // A keyboard choice moved focus onto the button. Hand it back
+                // to the page so sync_focus can restore the interrupted draft.
+                let thread = this.coding.current();
+                if interrupted
+                    && thread.key() == key
+                    && thread.page_focus.contains_focused(window, cx)
+                {
+                    window.focus(&thread.page_focus, cx);
+                }
+                cx.notify();
             })
         };
         let stopping = thread.activity == Activity::Stopping;
-        let stop = cx.listener(move |app, _, window, cx| app.stop_code(key, window, cx));
         let answers = row()
             .flex_none()
             .gap(px(crate::ui::brick::GAP))
             .mt(px(8.))
             .child(self.code_pick("code-stop", "Stop", false, cx, |button| {
-                button.disabled(stopping).on_click(stop)
+                button.disabled(stopping).on_click(choose(None))
             }))
             .child(
                 self.code_pick("code-decline", "Decline", false, cx, |button| {
-                    button.on_click(decide(false))
+                    button.on_click(choose(Some(false)))
                 }),
             )
             .child(
-                self.code_pick("code-allow", "Allow once", true, cx, |button| {
-                    button.on_click(decide(true))
+                self.code_pick("code-allow", "Allow once", !interrupted, cx, |button| {
+                    button.on_click(choose(Some(true)))
                 }),
             );
         let contents = column()
             .pt(px(20.))
             .pb(px(20.))
-            .child(div().flex_none().map(chat_text).child(approval.title))
+            .child(
+                div()
+                    .flex_none()
+                    .map(chat_text)
+                    .text_color(rgb(WAITING))
+                    .child(approval.title),
+            )
             .child(caption("This may allow access outside the workspace sandbox.").flex_none())
             .child(
                 div()
@@ -97,6 +116,14 @@ impl CastleApp {
                         code(&approval.detail)
                     }),
             )
+            .when(interrupted, |contents| {
+                contents.child(
+                    caption("Your draft will return after you choose. Use Tab to select a button.")
+                        .debug_selector(|| "code-approval-draft".into())
+                        .mt(px(8.))
+                        .flex_none(),
+                )
+            })
             .child(answers);
         // As tall as the request, up to a point. The conversation keeps the rest.
         self.code_foot(inset, in_corner, contents)
@@ -132,6 +159,7 @@ impl CastleApp {
                 div()
                     .pb(px(14.))
                     .map(chat_text)
+                    .text_color(rgb(WAITING))
                     .child(question.text.clone()),
             );
         for (j, (label, description)) in question.options.iter().enumerate() {

@@ -201,6 +201,7 @@ impl CastleApp {
                         label: label.to_owned(),
                         detail,
                         about: action.about().into(),
+                        tone: None,
                         target: PaletteTarget::Action(action),
                     },
                 ))

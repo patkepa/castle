@@ -1,7 +1,9 @@
 use std::sync::LazyLock;
 
 use anyhow::{Context, Result, ensure};
-use castle_contracts::{CalendarEvent, CalendarEventKind, CalendarEventRecurrence};
+use castle_contracts::{
+    CalendarEvent, CalendarEventColor, CalendarEventKind, CalendarEventRecurrence,
+};
 use chrono::NaiveDate;
 use regex::Regex;
 use unicode_normalization::UnicodeNormalization;
@@ -20,6 +22,32 @@ use crate::{
 static FILENAME_DATE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[0-9]{4}_[0-9]{2}_[0-9]{2}_").unwrap());
 
+// Version 1 readers reject unknown YAML keys for the entire library. Keep
+// this optional presentation hint in a comment that those readers preserve.
+const COLOR_COMMENT: &str = "# castle-event-color: ";
+
+pub(crate) fn color_comment(line: &str) -> Option<CalendarEventColor> {
+    serde_json::from_str(line.strip_prefix(COLOR_COMMENT)?).ok()
+}
+
+fn with_color(yaml: String, color: Option<CalendarEventColor>) -> Result<String> {
+    if yaml.lines().find_map(color_comment) == color {
+        return Ok(yaml);
+    }
+    let mut result = String::new();
+    if let Some(color) = color {
+        let newline = if yaml.contains("\r\n") { "\r\n" } else { "\n" };
+        result.push_str(COLOR_COMMENT);
+        result.push_str(&serde_json::to_string(&color)?);
+        result.push_str(newline);
+    }
+    result.extend(
+        yaml.split_inclusive('\n')
+            .filter(|line| color_comment(line).is_none()),
+    );
+    Ok(result)
+}
+
 pub(crate) const EVENT_FORM_FIELDS: &[&str] = &[
     "title",
     "date",
@@ -29,6 +57,7 @@ pub(crate) const EVENT_FORM_FIELDS: &[&str] = &[
     "recurrence",
     "repeat_until",
     "kind",
+    "color",
     "people",
     "description",
 ];
@@ -44,6 +73,7 @@ pub struct CalendarEventFields {
     pub recurrence: Option<CalendarEventRecurrence>,
     pub repeat_until: String,
     pub kind: CalendarEventKind,
+    pub color: Option<CalendarEventColor>,
     pub people_ids: Vec<String>,
 }
 
@@ -59,6 +89,7 @@ impl From<&CalendarEvent> for CalendarEventFields {
             recurrence: event.recurrence,
             repeat_until: event.repeat_until.clone().unwrap_or_default(),
             kind: event.kind,
+            color: event.color,
             people_ids: event
                 .people
                 .iter()
@@ -197,7 +228,7 @@ impl CalendarEventFields {
 
         let description = self.description.trim();
         if !original.is_empty() {
-            return edit_event(original, &rows.join("\n"), title, description);
+            return edit_event(original, &rows.join("\n"), title, description, self.color);
         }
         let body = if description.is_empty() {
             String::new()
@@ -206,14 +237,20 @@ impl CalendarEventFields {
         };
         Ok(format!(
             "---\n{}\n---\n\n# {title}{body}\n",
-            rows.join("\n")
+            with_color(rows.join("\n"), self.color)?
         ))
     }
 }
 
 /// Preserve the rest of the record, including the distinction between an
 /// explicit description and one that the calendar reads from the body.
-fn edit_event(original: &str, fields: &str, title: &str, description: &str) -> Result<String> {
+fn edit_event(
+    original: &str,
+    fields: &str,
+    title: &str,
+    description: &str,
+    color: Option<CalendarEventColor>,
+) -> Result<String> {
     let source = original.strip_prefix('\u{feff}').unwrap_or(original);
     let (yaml, body) = split_frontmatter(source).context("This event has no properties.")?;
     let old = parse_markdown(original)?.frontmatter;
@@ -244,7 +281,7 @@ fn edit_event(original: &str, fields: &str, title: &str, description: &str) -> R
 
     let start = original.find('\n').unwrap() + 1;
     let mut text = original[..start].to_owned();
-    text.push_str(&updated);
+    text.push_str(&with_color(updated, color)?);
     text.push_str(&original[start + yaml.len()..original.len() - body.len()]);
 
     let old_title = if old_title.is_empty() {
@@ -291,12 +328,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn editing_a_colored_event_keeps_its_yaml_readable_by_version_one_clients() {
+        let fields = "type: calendar_event\nschema_version: 1\nid: event_trip\ntitle: Trip\ndate: \"2026-09-10\"\nstart: \"09:00\"\nkind: work";
+        let original =
+            format!("---\n{fields}\n# keep this comment\ntags: [travel]\n---\n\n# Trip\n")
+                .replace('\n', "\r\n");
+        let legacy = original.replace("kind: work", "kind: work\r\ncolor: violet");
+        let edit = |source, color| edit_event(source, fields, "Trip", "", color).unwrap();
+        let blue = edit(&legacy, Some(CalendarEventColor::Blue));
+        assert_eq!(
+            parse_markdown(&blue).unwrap().frontmatter,
+            parse_markdown(&original).unwrap().frontmatter
+        );
+        assert_eq!(
+            blue.lines().find_map(color_comment),
+            Some(CalendarEventColor::Blue)
+        );
+        let red = edit(&blue, Some(CalendarEventColor::Red));
+        assert_eq!(
+            red.lines().filter_map(color_comment).collect::<Vec<_>>(),
+            [CalendarEventColor::Red]
+        );
+        assert_eq!(edit(&red, None), original);
+    }
+
+    #[test]
     fn editing_an_event_preserves_a_separate_body_and_unmanaged_properties() {
         let fields = "type: calendar_event\nschema_version: 1\nid: event_trip\ntitle: New\ndate: \"2026-09-10\"\nstart: \"09:00\"\nkind: work";
         let original = format!("\u{feff}---\n{fields} # keep\nproject: Travel\ntimezone: Europe/Warsaw\ndescription: Meet here\n---\n\n# New\n\n## Notes\n\n- [x] Send details\n")
             .replace("New", "Old").replace('\n', "\r\n");
         assert_eq!(
-            edit_event(&original, fields, "New", "Meet there").unwrap(),
+            edit_event(&original, fields, "New", "Meet there", None).unwrap(),
             original
                 .replace("Old", "New")
                 .replace("Meet here", "Meet there")
@@ -308,11 +370,11 @@ mod tests {
         let original = "---\ntitle: Old\n---\n\n# Agenda\n\nKeep me  \n";
         let fields = "title: New";
         assert_eq!(
-            edit_event(original, fields, "New", "Keep me").unwrap(),
+            edit_event(original, fields, "New", "Keep me", None).unwrap(),
             original.replace("Old", "New")
         );
         assert_eq!(
-            edit_event(original, fields, "New", "Updated").unwrap(),
+            edit_event(original, fields, "New", "Updated", None).unwrap(),
             "---\ntitle: New\n---\n\n# Agenda\n\nUpdated\n"
         );
     }

@@ -3,6 +3,8 @@ mod poster_fetch;
 mod posters;
 mod queue;
 
+pub(super) use poster_fetch::{allowed_url as allowed_media_url, load_web_picture};
+
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashSet},

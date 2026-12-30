@@ -21,6 +21,7 @@ pub(super) struct Field {
     pub(super) scope: FocusHandle,
     pub(super) card_zoom: Option<f32>,
     pub(super) auto_height: Option<Pixels>,
+    min_height: Pixels,
     // Drawing, dirty checks and draft recovery can read the same value many
     // times per edit. Keep the original bytes until the first actual edit.
     pub(super) markdown: OnceCell<String>,
@@ -41,6 +42,7 @@ impl NoteEditor {
                 scope: cx.focus_handle(),
                 card_zoom: None,
                 auto_height: None,
+                min_height: px(0.),
                 markdown: OnceCell::from(source.to_owned()),
             });
             editor
@@ -80,20 +82,22 @@ impl NoteEditor {
         self.state.select(self.state.selection());
     }
 
-    pub(in crate::ui) fn auto_grow(&mut self, brick: crate::ui::brick::Brick) {
+    pub(in crate::ui) fn auto_grow(&mut self, brick: crate::ui::brick::Brick, min_height: Pixels) {
         self.pen.borrow(brick);
         if let Some(field) = &mut self.field {
-            field.auto_height = Some(px(36.));
+            field.min_height = min_height;
+            field.auto_height = Some(min_height);
         }
     }
 
     // The list's intrinsic size is measured before the page width is known.
     // Use the laid-out rows so wrapped lines count, up to a scrollable viewport.
     pub(super) fn measure_field(&mut self, cx: &mut Context<Self>) {
-        let Some(height) = self
-            .field
-            .as_mut()
-            .and_then(|field| field.auto_height.as_mut())
+        let Some(Field {
+            auto_height: Some(height),
+            min_height,
+            ..
+        }) = &mut self.field
         else {
             return;
         };
@@ -104,7 +108,7 @@ impl NoteEditor {
         let measured = match (first, last) {
             (Some(first), Some(last)) => (last.bottom() - first.top())
                 .ceil()
-                .clamp(px(36.), px(240.)),
+                .clamp(*min_height, px(240.)),
             _ => px(240.),
         };
         if *height != measured {

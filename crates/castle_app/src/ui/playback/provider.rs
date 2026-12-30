@@ -314,7 +314,7 @@ mod platform {
             let player = self.0.clone();
             canvas(
                 |_, _, _| {},
-                move |bounds, (), window, _| {
+                move |bounds, (), window, cx| {
                     let parent = HasWindowHandle::window_handle(window)
                         .ok()
                         .and_then(|handle| {
@@ -329,8 +329,8 @@ mod platform {
                         castle_playlist_web_player_place(
                             player.pointer.as_ptr(),
                             parent.map_or(null_mut(), NonNull::as_ptr),
-                            bounds.into(),
-                            visible.into(),
+                            crate::ui::zoom::native_bounds(bounds, cx).into(),
+                            crate::ui::zoom::native_bounds(visible, cx).into(),
                         )
                     };
                 },

@@ -522,7 +522,7 @@ impl Element for Surface {
         for bounds in empty.drain(..) {
             window.paint_quad(fill(bounds, color));
         }
-        self.view.read(cx).paint_ink(window);
+        self.view.read(cx).paint_ink(window, cx);
         if !self.view.read(cx).peers.is_empty() {
             self.view
                 .update(cx, |editor, cx| editor.paint_peers(bounds, window, cx));

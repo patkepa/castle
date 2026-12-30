@@ -90,7 +90,9 @@ fn canvas_fixture(
             app.client = Some(session.client());
             app.session = Some(session);
             app.route = Route::Canvas;
-            app.canvas.active = Some(OpenCanvas::new(document, cx.focus_handle()));
+            let mut board = OpenCanvas::new(document, cx.focus_handle());
+            board.drawing.styles = app.ink_styles();
+            app.canvas.active = Some(board);
             app
         });
         content = Some(view.clone());
@@ -160,7 +162,10 @@ fn position(
 
 #[gpui::test]
 fn canvas_sidebar_can_start_creation_without_moving_the_board(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestQueryExt;
+
     let (app, cx, _fixture) = canvas_window(cx);
+    cx.update(|window, _| assert!(window.try_find_by_label("Refresh canvases").is_none()));
     let bounds = |cx: &gpui::VisualTestContext| {
         cx.read(|cx| app.read(cx).canvas.active.as_ref().unwrap().scroll.bounds())
     };
@@ -805,7 +810,9 @@ fn task_canvas_window(
             app.library_state.apply(ready);
             app.client = Some(session.client());
             app.route = Route::Canvas;
-            app.canvas.active = Some(OpenCanvas::new(document, cx.focus_handle()));
+            let mut board = OpenCanvas::new(document, cx.focus_handle());
+            board.drawing.styles = app.ink_styles();
+            app.canvas.active = Some(board);
             app
         });
         content = Some(view.clone());

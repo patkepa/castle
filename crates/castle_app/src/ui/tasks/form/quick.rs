@@ -24,7 +24,7 @@ use super::{
 };
 use crate::{
     theme::*,
-    ui::{brick, icons::icon, tasks::presentation::custom_groups},
+    ui::{brick, controls::Picker as FieldPicker, icons::icon, tasks::presentation::custom_groups},
 };
 
 const TITLE: usize = 0;
@@ -82,6 +82,28 @@ pub(super) enum Picker {
     Time,
     Group,
     Tags,
+}
+
+impl super::TaskForm {
+    pub(super) fn choose_value(&mut self, index: usize, value: &str, cx: &mut Context<CastleApp>) {
+        // Consume suggestions before an explicit choice, so parsing on Save
+        // cannot undo it. A full form's title is always literal.
+        if self.is_quick() || self.is_entry() {
+            apply_typed_details(self, cx);
+        }
+        let date_empty = self.inputs[DATE].text(cx).trim().is_empty();
+        if let Some((other, text)) =
+            paired_value(index, value, date_empty, Local::now().date_naive())
+        {
+            self.inputs[other].set_text(text, cx);
+        }
+        if index == DATE && value.is_empty() {
+            self.reminder_minutes = None;
+            self.recurrence = None;
+        }
+        self.inputs[index].set_text(value, cx);
+        cx.notify();
+    }
 }
 
 impl CastleApp {
@@ -152,16 +174,7 @@ impl CastleApp {
         let Some(form) = self.quick_task_form() else {
             return;
         };
-        // Consume any suggestion before applying the user's explicit choice.
-        // Otherwise parsing the title again on Save would undo the choice.
-        apply_typed_details(form, cx);
-        let date_empty = form.inputs[DATE].text(cx).trim().is_empty();
-        if let Some((other, text)) =
-            paired_value(index, &value, date_empty, Local::now().date_naive())
-        {
-            form.inputs[other].set_text(text, cx);
-        }
-        form.inputs[index].set_text(value, cx);
+        form.choose_value(index, &value, cx);
         form.picker = None;
         let title = form.inputs[TITLE].focus_handle(cx);
         window.focus(&title, cx);
@@ -549,7 +562,23 @@ impl CastleApp {
                     }),
                 )
             });
-        choice_row("quick-task-date-choices", choices)
+        let choices = choice_row("quick-task-date-choices", choices);
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                FieldPicker::date("quick-date-picker", "Due date", current)
+                    .placeholder("Choose a date")
+                    .on_pick(
+                        self.metrics(),
+                        cx.listener(|this, date: &str, window, cx| {
+                            this.choose_quick_value(DATE, date.to_owned(), window, cx);
+                        }),
+                    ),
+            )
+            .child(choices)
+            .into_any_element()
     }
 
     fn quick_time_choices(&self, current: &str, cx: &mut Context<Self>) -> AnyElement {
@@ -574,7 +603,23 @@ impl CastleApp {
                     this.choose_quick_value(TIME, time.clone(), window, cx);
                 }))
             });
-        choice_row("quick-task-time-choices", choices)
+        let choices = choice_row("quick-task-time-choices", choices);
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                FieldPicker::time("quick-time-picker", "Due time", current)
+                    .placeholder("Choose a time")
+                    .on_pick(
+                        self.metrics(),
+                        cx.listener(|this, time: &str, window, cx| {
+                            this.choose_quick_value(TIME, time.to_owned(), window, cx);
+                        }),
+                    ),
+            )
+            .child(choices)
+            .into_any_element()
     }
 
     /// After a quick entry saves, empties the title for the next task and
@@ -639,14 +684,7 @@ impl CastleApp {
         let chosen = split_tags(current)
             .map(str::to_lowercase)
             .collect::<Vec<_>>();
-        let known = library
-            .tasks
-            .iter()
-            .flat_map(|task| &task.tags)
-            .map(|tag| tag.trim())
-            .filter(|tag| !tag.is_empty() && !is_reserved(tag))
-            .map(|tag| (tag.to_lowercase(), tag.to_owned()))
-            .collect::<BTreeMap<_, _>>();
+        let known = known_tags(library);
         let choices = known
             .into_iter()
             .take(KNOWN_TAGS)
@@ -853,12 +891,23 @@ pub(in crate::ui::tasks) fn date_label(text: &str, today: NaiveDate) -> String {
     }
 }
 
-fn split_tags(text: &str) -> impl Iterator<Item = &str> {
+pub(super) fn known_tags(library: &AppSnapshot) -> BTreeMap<String, String> {
+    library
+        .tasks
+        .iter()
+        .flat_map(|task| &task.tags)
+        .map(|tag| tag.trim())
+        .filter(|tag| !tag.is_empty() && !is_reserved(tag))
+        .map(|tag| (tag.to_lowercase(), tag.to_owned()))
+        .collect::<BTreeMap<_, _>>()
+}
+
+pub(super) fn split_tags(text: &str) -> impl Iterator<Item = &str> {
     text.split(',').map(str::trim).filter(|tag| !tag.is_empty())
 }
 
 /// Adds `tag` to a comma-separated list, or removes it, ignoring case.
-fn toggle_tag(text: &str, tag: &str) -> String {
+pub(super) fn toggle_tag(text: &str, tag: &str) -> String {
     let mut tags = split_tags(text).map(str::to_owned).collect::<Vec<_>>();
     match tags.iter().position(|item| item.eq_ignore_ascii_case(tag)) {
         Some(index) => {

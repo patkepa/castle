@@ -9,10 +9,11 @@ use gpui::SharedString;
 use super::commands::PaletteAction;
 use crate::{
     route::{Route, folder_path},
+    theme::StatusTone,
     ui::{
         library::title_case,
         sentence::{self, day},
-        tasks::readable_status,
+        tasks::{readable_status, stone::status_tone},
     },
 };
 
@@ -71,6 +72,7 @@ pub(super) struct ResultRow {
     pub(super) detail: String,
     /// What it is, at the end of the row.
     pub(super) about: SharedString,
+    pub(super) tone: Option<StatusTone>,
     pub(super) target: PaletteTarget,
 }
 
@@ -99,9 +101,11 @@ impl ResultRow {
 
     fn note(library: &AppSnapshot, note: &CatalogNote, excerpt: &str) -> Self {
         // The global index includes the Markdown behind each app's records.
+        let mut tone = None;
         let (about, target) = match note.section.as_str() {
             "tasks" => {
                 let task = library.tasks.iter().find(|task| task.note_id == note.id);
+                tone = task.map(|task| status_tone(task.status));
                 (
                     task.map_or("Task", |task| readable_status(task.status))
                         .into(),
@@ -136,6 +140,7 @@ impl ResultRow {
             label: note.title.clone(),
             detail: crate::ui::preview::plain_preview(excerpt),
             about,
+            tone,
             target,
         }
     }
@@ -180,6 +185,7 @@ pub(super) fn find(client: &LibraryClient, library: &AppSnapshot, query: &str) -
                         label: label.to_owned(),
                         detail: description.to_owned(),
                         about: "Page".into(),
+                        tone: None,
                         target: PaletteTarget::Route(Route::from_path(path, |_| None)),
                     },
                 )
@@ -283,6 +289,7 @@ fn folder_rows(library: &AppSnapshot, search: Option<(&str, &[&str])>) -> Vec<Re
                     label,
                     detail: trail,
                     about: sentence::count(count as i64, "1 note", "notes").into(),
+                    tone: None,
                     target: PaletteTarget::Route(route),
                 },
             ))

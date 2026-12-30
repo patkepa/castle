@@ -106,7 +106,8 @@ impl CastleApp {
         if self.route == Route::Code
             && (self.finish_code_rename(false, window, cx)
                 || self.dismiss_suggestions(window, cx)
-                || self.escape_comment(window, cx))
+                || self.escape_comment(window, cx)
+                || self.close_chat_preview(window, cx))
         {
             return true;
         }
@@ -748,7 +749,10 @@ impl CastleApp {
                 let Some((key, request)) = visible_approval else {
                     return;
                 };
-                self.decide_code(key, request, true);
+                // Return may have been intended for the draft the request replaced.
+                if !t.interrupted_draft(cx) {
+                    self.decide_code(key, request, true);
+                }
             }
             "enter" if command && focused && self.coding.current().busy() => {
                 self.code_followup(true, window, cx)

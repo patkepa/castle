@@ -22,6 +22,34 @@ to browse other items at that level. With a menu open, hover over another
 name to switch levels. Choose **Open** to go up to that folder, or
 **Shift-click** its name to go there directly. **Esc** closes the menu.
 
+## Interface size on Mac
+
+Press **⌘+** or **⌘−** to resize the [whole interface](../../DESIGN.md#motion-and-layout).
+**⌘=** also zooms in. Press **⌘0** to return to 100%. While browsing, you
+can use **+** and **−** on their own. Text fields, the terminal, sheet cells
+and the People graph keep their usual keys.
+
+You can also open the [project menu](../../docs/screenshots/zoom-menu.png) and use **−** and **+** beside
+**Interface size**. Sizes range from 80% to 150% in steps of 10 percentage
+points. Click the percentage to reset it. Castle remembers the size on
+this Mac across projects.
+
+## Dates, times and people
+
+Click or tap a date to open the calendar. Choose the month or year at the top
+to jump to a birthday or a distant deadline. For times, type the hour and
+minutes or use the plus and minus buttons, then choose **Set time**. Use
+**Clear** to remove an optional value. Setting a time on an undated task
+gives it today's date.
+
+For a task estimate, choose a preset or type a duration such as `1h 30m`.
+The tag and group menus offer existing values. You can still type a new one.
+Note properties keep direct typing alongside date, time and integer controls.
+
+In a task or event, search **People** by name or alias. Tap a match or use
+the arrow keys and Return to add it. Choose a selected name to remove it.
+These [Brick controls](../../DESIGN.md) follow the form's usual save behavior.
+
 ## iPad controls
 
 - Swipe left with three fingers anywhere in the workspace to open the next
@@ -207,7 +235,9 @@ change **This thread** here or from the composer. The effort menu appears
 for models that offer reasoning choices. **Refresh** reloads available
 models and usage.
 Turn off **Send with Return** to write multiple lines with Return. In that
-case, ⌘Return sends an idle draft and **Queue** schedules a follow-up.
+case, ⌘Return sends an idle draft and **Queue for later** schedules a
+follow-up. While a turn runs, **Steer now** sends a correction immediately.
+If an approval interrupts your draft, click a choice or use Tab and Return.
 
 | Shortcut | Action |
 | --- | --- |
@@ -242,7 +272,8 @@ conversation. In a narrow window, the panel takes the conversation’s
 place. Comment on lines or whole files. Comments wait in the composer
 until you send them together, with or without a note. Select one there to
 edit or delete it.
-**Stop** leaves applied edits in place and pauses the queue.
+**Stop** leaves applied edits in place and pauses the queue. Review, edit
+or remove individual messages before resuming.
 Select the title to rename the thread. Use the pin and archive icons on the
 right to organize it. Right-click the header to fork or compact a thread
 or start a worktree from a local branch or HEAD. In a new thread, this
@@ -282,15 +313,26 @@ text card, pasting inserts the image at the cursor.
   ten units. Dragging a group moves cards fully inside its frame when the
   drag begins. Resizing the frame leaves its contents in place.
 
-On Mac, tools appear above the board when space allows. Hold **Option**
-while dragging a toolbar to move it to an edge. On iPad, touch and hold
-either toolbar, then drag it to an edge. Pinch to zoom. Dropping one
-toolbar on the other swaps their positions. Each project remembers both
-positions.
+The [element and drawing palettes](../../DESIGN.md) float on the board.
+Drag an element such as **Pinned location** from the palette and release
+it where you want it. The outline shows its size and position. You can
+also click or tap a tool, then click or tap the board to place it, or
+drag on the board to set its size.
 
-To draw over the board, choose **Pen (P)**,
-**Highlighter (H)** or **Arrow**, then drag across empty space, cards or
-connections. While drawing, press **A** to switch to arrows.
+On Mac, drag the dotted handle to any edge, or **Option-drag** anywhere on
+the palette. On iPad, touch and hold either palette, then drag it to an edge.
+Pinch to zoom. You can also click or tap the handle to move to the next edge.
+An outline shows where the palette will land. Drop it on the other palette
+to swap their positions.
+
+Use **×** to hide either palette. To bring it back, open **Canvas actions**
+(**…**) and choose **Show element tools** or **Show drawing tools**.
+Each project remembers which palettes are visible and where they sit.
+
+To draw over the board, choose **Pen (P)**, **Highlighter (H)** or
+**Arrow**, then drag across empty space, cards or connections. While
+drawing, press **A** to switch to arrows. The [drawing tools](#drawing-tools)
+also work in notes and Calendar.
 Press **V** or **Esc** to return to selection.
 
 Click **Eraser** to choose a mode. **Object** (the default) removes a whole
@@ -303,10 +345,11 @@ pieces, **Object** still removes those pieces together. Older Castle versions
 preserve partially erased strokes in the project but cannot display them.
 
 The line beside the color dot shows the current stroke size. Click it to
-choose one of five widths. Pen and Arrow share their size and color.
-Highlighter has its own settings.
+choose one of five widths. Each tool, including each shape, remembers its
+own color and size. These choices follow you between Canvas, notes and
+Calendar and come back when you reopen the project.
 
-Click the color dot to choose a swatch or open **Color wheel**. Drag around
+Click the color dot to [choose a swatch](../../docs/screenshots/canvas-tools.png) or open **Color wheel**. Drag around
 the wheel to change hue, toward the center to soften the color, and along
 the bar below to change brightness. **Save** adds the current color to the
 project's swatches on Canvas, in notes and on the calendar. To remove one,
@@ -409,7 +452,20 @@ The iOS app keeps opening web links externally.
 Castle saves changes automatically. When you switch boards, Castle remembers
 your position and zoom for the rest of the session.
 
-## Moving calendar events by touch
+## Calendar events
+
+Open an event or choose **New event**. Pick a [color](../../DESIGN.md#calendar-colors)
+and choose **Save event** or **Create event**. The first swatch, **Default**,
+clears the color. A weekly event uses the same color for every occurrence.
+
+See the color picker on [Mac](../../docs/screenshots/calendar-mac.png)
+and [iPhone](../../docs/screenshots/calendar-phone.png).
+
+Castle saves the color in a YAML comment so earlier format 5 clients can open
+the project and show the event in its default color. Removing comments in
+another Markdown editor also clears the color.
+
+### Moving calendar events by touch
 
 On iPhone and iPad, tap an event to edit it or hold it until the handles
 appear. Drag the middle to move it. You can lift your finger and drag again
@@ -425,13 +481,54 @@ dates or use the left and right handles to adjust the start and end dates.
 Release inside the grid to save or outside it to cancel. Moving or resizing
 a repeating event changes the series.
 
+## Drawing tools
+
+The [drawing palette](../../DESIGN.md#motion-and-layout) works on Canvas,
+in notes and on the calendar. Shortcuts work while the drawing surface has
+focus.
+
+- Tap the active **Pen** again or choose **… → Pens** for a textured
+  **Pencil**, a **Fountain** pen or a broad **Marker**.
+- Open **Shapes** and choose **Outline** or **Filled**. Pick a rectangle,
+  ellipse, triangle or diamond, then drag to draw it. The icons preview the
+  style, which stays selected for the next shape. Lines have their own
+  width. Drag a nearly square ellipse for a circle. **S** selects a rectangle.
+- With the regular pen, draw a line, box or oval, pause at the end for about
+  half a second and lift to straighten it.
+- Choose **Lasso (Q)** and tap a stroke or loop around several. Drag inside
+  the dashed outline to move them. Tap **Lasso** again to bring back the
+  actions. You can duplicate, rotate by 90°, resize or delete the selection.
+  Choose **Fill shape** or **Outline** to change an existing shape.
+  To change its color, pick a swatch, then choose **Lasso → Recolor**.
+- Choose **Link to…** on selected ink to attach a note, task, person or
+  canvas. Select the ink again for **Open link** or **Unlink**.
+- Choose **New task** on selected handwriting. On Mac, iPhone and iPad,
+  Castle uses Apple Vision on the device to read just the selected ink.
+  Review or enter the title in the task draft before saving.
+- Choose **Save stamp** to reuse selected ink as a single-color stamp.
+  **Shapes → Stamps** also includes a check, star, cross and question mark.
+  Tap to place one or drag to size it.
+
+Open **…** on the drawing palette for more tools.
+
+| Tool | How to use it |
+| --- | --- |
+| Laser (Z) | Choose a color and width, then point or draw a trail. Each trail fades away over 1.5 seconds after you lift. Collaborators see the fade on shared canvases. |
+| Eyedropper | Tap ink to sample its color. On Canvas you can also sample an image card, a card color or the board background. |
+| Fill | Choose a color for Fill, then tap inside a closed stroke. |
+
 ## Drawing on the calendar and notes
 
-Click **Draw**, the pencil on the right edge of a note or the calendar's Day,
-Week or Month view. The pen, highlighter, arrow and eraser work as they do on
-Canvas. While drawing, dragging selects no text and creates no events, and
-scrolling still moves the page. **⌘Z** and **⇧⌘Z** step through strokes. Press
-**Esc** or click **×** to stop.
+Click **Draw**, the pencil on the right edge of a note or any calendar view.
+While drawing, you can still scroll the page. **⌘Z** and **⇧⌘Z** step
+through ink edits. Press **Esc** or click **×** to stop.
+
+- In notes, choose **… → Text highlight** and drag over words in one
+  paragraph. The highlight follows the words when text wraps. Undo removes
+  the whole highlight in one step.
+- In Calendar, choose **… → Event draft** and drag over a time range or
+  dates. Review the event before saving. Ordinary drawing leaves events
+  alone.
 
 On iPad, touch and hold the pencil or the open toolbar, then drag it to
 any edge. On desktop, hold **Alt** (**Option** on Mac) while dragging.
@@ -440,16 +537,17 @@ menu also lets you move the tools, hide them or show them again. Hiding them
 stops drawing and leaves existing ink visible. Each project remembers these
 choices separately for Notes and Calendar.
 
-Ink stays where you put it until you erase it:
+Castle keeps each stroke attached to its original place as the page changes.
 
-- **Calendar:** ink belongs to a day and time, or to a place in a Month cell.
-  It stays there when you move or delete an event. Day, Week and Month each
-  keep their own ink. It gets wider and narrower with its day.
-- **Notes:** ink belongs to the character nearest its center, and an underline
-  to the line above it. It moves with that place when lines wrap differently or
-  you add a paragraph above. If you rewrite the words, erase the ink and draw it
-  again. If you delete the paragraph, its ink stays with the one that takes its
-  place.
+- **Calendar** keeps separate drawings for Day, Week, Month and Year. Ink
+  stays with the date and time or cell where the stroke starts, even when
+  you move or delete an event. It scales with the width of the day. In
+  [Year](../../DESIGN.md#motion-and-layout), your marks follow their dates
+  when months wrap onto different rows.
+- In **Notes**, ink belongs to the character nearest its center, and an
+  underline to the line above it. It moves with that place when lines wrap
+  differently or you add a paragraph above. Use the lasso to reposition ink.
+  If you delete the paragraph, its ink stays with the one that takes its place.
 
 Moving a note to Trash takes its ink along, and restoring it brings the ink
 back. Markdown files stay unchanged. Castle saves ink as JSON in the project's
@@ -458,7 +556,8 @@ back. Markdown files stay unchanged. Castle saves ink as JSON in the project's
 ## Apple Pencil Pro on iPad
 
 Choose a drawing tool on Canvas or tap **Draw** in a note or Calendar.
-Press harder with **Pen** for a wider line. With **Highlighter**, roll the
+Press harder with **Pen** for a wider line. Tilt **Pencil** to shade and
+vary pressure for a lighter or heavier stroke. With **Highlighter**, roll the
 barrel to turn the chisel tip and tilt the Pencil for a wider mark. Hover
 to preview the tip or eraser before touching the page.
 
@@ -494,7 +593,9 @@ saves changes to that project. Use `-- --library` with a copy to experiment.
 At launch, the Dock and the app read `resources/app-icons/castle.png` from
 the current checkout. Packaged builds embed the artwork.
 
-Click the project icon in the top bar or press **⌘,** to open Settings.
+Click the project name or icon in the top bar to open the project menu.
+Choose **Sync & devices** to [check sync and see who’s connected](../../docs/cloud-sync.md#see-whos-connected).
+Choose **Settings** or press **⌘,** to open Settings.
 Choose **Project icon** to change the icon saved with this project. The default is **Castle**.
 Projects saved with the former Book default now show Castle. Select **Book** to keep using it.
 Choose **Switch project** to open or create a project.

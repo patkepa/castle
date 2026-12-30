@@ -39,9 +39,39 @@ pub(crate) const FIELD: u32 = 0x171717;
 /// A button that asks to be pressed, and the same under the pointer.
 pub(crate) const BUTTON: u32 = 0x2e2e2e;
 pub(crate) const BUTTON_HOVER: u32 = 0x3a3a3a;
-/// A task waiting on unfinished blockers, and the arrows from its blockers.
-pub(crate) const WAITING: u32 = 0xa8a8a8;
-pub(crate) const DANGER: u32 = 0xe5707a;
+/// Status marks and short labels on dark surfaces.
+pub(crate) const PROGRESS: u32 = 0x77b7ff;
+pub(crate) const SUCCESS: u32 = 0x6dd6a1;
+pub(crate) const WAITING: u32 = 0xf5bd67;
+pub(crate) const DANGER: u32 = 0xf9858d;
+
+/// Keep the meaning of a mark as the white moves between rows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum StatusTone {
+    #[default]
+    Neutral,
+    Inactive,
+    Progress,
+    Review,
+    Waiting,
+    Success,
+    Danger,
+}
+
+impl StatusTone {
+    pub(crate) fn ink(self, on_white: bool) -> u32 {
+        let (stone, white) = match self {
+            Self::Neutral => (QUIET, 0x565656),
+            Self::Inactive => (0x9faec2, 0x506075),
+            Self::Progress => (PROGRESS, 0x175fa9),
+            Self::Review => (0xc1a1ff, 0x7040b6),
+            Self::Waiting => (WAITING, 0x8a5100),
+            Self::Success => (SUCCESS, 0x0c6944),
+            Self::Danger => (DANGER, 0xaf293e),
+        };
+        if on_white { white } else { stone }
+    }
+}
 
 /// Over a page while something on top of it needs an answer.
 pub(crate) const DIMMED_PAGE: u32 = 0x000000a6;
@@ -115,7 +145,7 @@ pub(crate) fn init_kit(cx: &mut App) {
         theme.list_active_border = rgb(ACCENT).into();
         theme.shadow = false;
         let colors = &mut theme.colors;
-        for (color, gray) in [
+        for (color, value) in [
             // Under the pointer, in menus and behind quiet buttons.
             (&mut colors.accent, 0x303030),
             (&mut colors.accent_foreground, TEXT),
@@ -142,7 +172,7 @@ pub(crate) fn init_kit(cx: &mut App) {
             (&mut colors.button_secondary_foreground, TEXT_SECONDARY),
             (&mut colors.danger, DANGER),
             // The new lines of a diff.
-            (&mut colors.success, TEXT),
+            (&mut colors.success, SUCCESS),
             (&mut colors.button_danger, 0x35191c),
             (&mut colors.button_danger_hover, 0x452125),
             (&mut colors.button_danger_active, 0x452125),
@@ -154,14 +184,46 @@ pub(crate) fn init_kit(cx: &mut App) {
             (&mut colors.skeleton, HOVER),
             (&mut colors.switch, BUTTON_HOVER),
             (&mut colors.switch_thumb, TEXT),
-            (&mut colors.progress_bar, ACCENT),
+            (&mut colors.progress_bar, PROGRESS),
             (&mut colors.scrollbar_thumb, BUTTON_HOVER),
             (&mut colors.scrollbar_thumb_hover, STILL),
         ] {
-            *color = rgb(gray).into();
+            *color = rgb(value).into();
         }
         colors.overlay = rgba(DIMMED_PAGE).into();
     });
+}
+
+#[test]
+fn status_labels_keep_contrast_on_both_sides_of_selection() {
+    // Relative luminance in linear sRGB. Include a hovered button on each
+    // surface since picking a status can put the pointer over its label.
+    fn luminance(color: u32) -> f32 {
+        let channel = |value: f32| {
+            if value <= 0.04045 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let color = gpui::rgb(color);
+        0.2126 * channel(color.r) + 0.7152 * channel(color.g) + 0.0722 * channel(color.b)
+    }
+
+    for tone in [
+        StatusTone::Neutral,
+        StatusTone::Inactive,
+        StatusTone::Progress,
+        StatusTone::Review,
+        StatusTone::Waiting,
+        StatusTone::Success,
+        StatusTone::Danger,
+    ] {
+        let on_stone = (luminance(tone.ink(false)) + 0.05) / (luminance(BUTTON_HOVER) + 0.05);
+        let on_white = (luminance(0xdbdbdb) + 0.05) / (luminance(tone.ink(true)) + 0.05);
+        assert!(on_stone >= 4.5, "{tone:?} on stone {on_stone}");
+        assert!(on_white >= 4.5, "{tone:?} on white {on_white}");
+    }
 }
 
 #[cfg(all(test, target_os = "macos"))]

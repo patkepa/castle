@@ -3,7 +3,7 @@ use super::{
     geometry::Rect,
     web_preview::{HEADER_HEIGHT, PreviewKey, page_size},
 };
-use crate::theme::*;
+use crate::{theme::*, ui::media::webview};
 use castle_runtime::CanvasNodeKind;
 use gpui::{
     Bounds, Context, Div, MouseButton, Pixels, SharedString, Window, canvas, div, prelude::*, px,
@@ -13,7 +13,7 @@ use std::{
     cell::{Cell, RefCell},
     rc::Rc,
 };
-use wry::{WebView, WebViewBuilder};
+use wry::WebView;
 
 const LIMIT: usize = 4;
 
@@ -188,20 +188,6 @@ impl Browser {
         cx: &mut Context<CastleApp>,
     ) -> anyhow::Result<Self> {
         let url = &key.url;
-        #[cfg(target_os = "linux")]
-        {
-            // Wry embeds child windows using Xlib. Avoid a Wayland GDK display
-            // when Castle is running under XWayland.
-            if !gtk::is_initialized() {
-                unsafe extern "C" {
-                    fn gdk_set_allowed_backends(backends: *const std::ffi::c_char);
-                }
-                unsafe {
-                    gdk_set_allowed_backends(c"x11".as_ptr());
-                }
-            }
-            gtk::init()?;
-        }
         let location = Rc::new(RefCell::new(url.to_string()));
         let current = location.clone();
         let (tx, rx) = async_channel::bounded(1);
@@ -213,20 +199,13 @@ impl Browser {
         let committed = Rc::new(Cell::new(false));
         #[cfg(target_os = "macos")]
         let loaded = committed.clone();
-        let view = WebViewBuilder::new()
+        let view = webview::builder()?
             .with_bounds(wry::Rect {
                 position: wry::dpi::LogicalPosition::new(0, 0).into(),
                 size: wry::dpi::LogicalSize::new(key.width, key.height).into(),
             })
-            .with_visible(false)
-            .with_focused(false)
-            .with_incognito(true)
-            .with_autoplay(false)
             .with_url(url.as_str())
             .with_navigation_handler(|s| allowed(&s) || s == "about:blank")
-            .with_permission_handler(|_| wry::PermissionResponse::Deny)
-            .with_download_started_handler(|_, _| false)
-            .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
             .with_initialization_script(include_str!("browser/viewport.js"))
             .with_ipc_handler(move |request| {
                 if let Some(frame) = viewport_message(request.body()) {
@@ -248,15 +227,7 @@ impl Browser {
             loop {
                 #[cfg(target_os = "linux")]
                 {
-                    cx.background_executor()
-                        .timer(std::time::Duration::from_millis(16))
-                        .await;
-                    for _ in 0..16 {
-                        if !gtk::events_pending() {
-                            break;
-                        }
-                        gtk::main_iteration_do(false);
-                    }
+                    webview::pump(cx.background_executor()).await;
                     if rx.try_recv().is_err() {
                         continue;
                     }
@@ -463,12 +434,12 @@ impl Browser {
                 .child(
                     canvas(
                         |_, _, _| (),
-                        move |bounds, (), window, _| {
+                        move |bounds, (), window, cx| {
                             let Some(page) = page.upgrade() else { return };
-                            let area = page.clip.get();
+                            let mask = page.clip.get().intersect(&window.content_mask().bounds);
                             page.place(
-                                bounds,
-                                area.intersect(&window.content_mask().bounds),
+                                crate::ui::zoom::native_bounds(bounds, cx),
+                                crate::ui::zoom::native_bounds(mask, cx),
                                 viewport,
                             );
                             #[cfg(target_os = "macos")]
@@ -670,7 +641,7 @@ mod tests {
 
     fn default_page_area(area: Bounds<Pixels>, details: bool, selected: bool) -> Bounds<Pixels> {
         let edges = castle_runtime::ViewPreferences::default().canvas_tool_edges;
-        let layout = super::super::toolbars::Layout::new(area.size, px(32.), true, edges);
+        let layout = super::super::toolbars::Layout::new(area.size, px(32.), true, edges.map(Some));
         page_area(area, details, selected, &layout.insets)
     }
 
@@ -693,9 +664,10 @@ mod tests {
     #[test]
     fn compact_board_keeps_both_tool_rows_accessible() {
         let board = Bounds::new(point(px(0.), px(0.)), size(px(400.), px(520.)));
-        assert_eq!(default_page_area(board, false, false).size.height, px(408.));
+        assert_eq!(default_page_area(board, false, false).size.height, px(402.));
         let short = Bounds::new(point(px(0.), px(0.)), size(px(600.), px(240.)));
-        assert_eq!(default_page_area(short, false, false).size.width, px(496.));
+        // The eleven drawing controls wrap into three columns of 39 pt.
+        assert_eq!(default_page_area(short, false, false).size.width, px(459.));
         let tiny = Bounds::new(point(px(0.), px(0.)), size(px(200.), px(80.)));
         assert!(default_page_area(tiny, true, true).is_empty());
     }

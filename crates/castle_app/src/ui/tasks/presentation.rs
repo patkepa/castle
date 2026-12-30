@@ -155,6 +155,16 @@ pub(super) enum DateGroup {
 }
 
 impl DateGroup {
+    pub(super) fn ink(self) -> u32 {
+        use crate::theme::*;
+        match self {
+            Self::Overdue | Self::Failed => DANGER,
+            Self::Completed => SUCCESS,
+            Self::Cancelled => StatusTone::Inactive.ink(false),
+            _ => QUIET,
+        }
+    }
+
     pub(super) fn for_task(task: &Task, today: NaiveDate) -> Self {
         match task.status {
             TaskStatus::Done => return Self::Completed,

@@ -5,7 +5,8 @@ use super::text_input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 
 const PLAYLIST_FULLSCREEN_CONTEXT: &str = "CastlePlaylistView && !CastleTextInput";
 const FOCUS_REGION_CONTEXT: &str = "Castle && !CastleTextInput";
-const TASK_BROWSE_CONTEXT: &str = "CastleTasks && !CastleTextInput && !Input && !PopupMenu";
+const TASK_BROWSE_CONTEXT: &str =
+    "CastleTasks && !CastleTextInput && !Input && !PopupMenu && !PopoverContent";
 const AGENT_THREAD_CONTEXT: &str =
     "(CastleAgents && !CastleTextInput && !Input) || (CastleAgentDraft > Input)";
 
@@ -17,6 +18,17 @@ pub(super) struct CanvasNudge(pub i64, pub i64);
 #[action(namespace = castle, no_json)]
 pub(super) struct CycleAgentThread {
     pub forward: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, gpui::Action)]
+#[action(namespace = castle, no_json)]
+pub(super) enum BrowseTask {
+    Row(isize),
+    Column(isize),
+    First,
+    Last,
+    Previous,
+    Next,
 }
 
 actions!(
@@ -46,8 +58,11 @@ actions!(
         LibraryRight,
         OpenSelected,
         OpenLibraryContext,
-        TaskListFirst,
-        TaskListLast,
+        CreateTask,
+        OpenTask,
+        EditTask,
+        SetTaskStatus,
+        ToggleTaskDone,
         PreviousTask,
         NextTask,
         ReorderTaskUp,
@@ -77,6 +92,7 @@ actions!(
 );
 
 pub(crate) fn bind_keys(cx: &mut App) {
+    let tasks = Some(TASK_BROWSE_CONTEXT);
     let sidebar_keys = Some(
         "Castle && !CastleTextInput && !Input && !CastleTerminal && !CastleWidget && !PopupMenu",
     );
@@ -213,7 +229,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new(
             "enter",
             OpenSelected,
-            Some("Castle && !CastleAgentApproval"),
+            Some("Castle && !CastleAgentApproval && !CastleChatMessage"),
         ),
         KeyBinding::new("shift-f10", OpenLibraryContext, Some(FOCUS_REGION_CONTEXT)),
         KeyBinding::new("menu", OpenLibraryContext, Some(FOCUS_REGION_CONTEXT)),
@@ -235,10 +251,23 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-right", NavigateForward, Some(FOCUS_REGION_CONTEXT)),
         KeyBinding::new("home", PlaylistQueueFirst, Some("CastlePlaylistQueue")),
         KeyBinding::new("end", PlaylistQueueLast, Some("CastlePlaylistQueue")),
-        KeyBinding::new("home", TaskListFirst, Some("CastleTaskList")),
-        KeyBinding::new("end", TaskListLast, Some("CastleTaskList")),
-        KeyBinding::new("shift-up", PreviousTask, Some(TASK_BROWSE_CONTEXT)),
-        KeyBinding::new("shift-down", NextTask, Some(TASK_BROWSE_CONTEXT)),
+        KeyBinding::new("up", BrowseTask::Row(-1), tasks),
+        KeyBinding::new("down", BrowseTask::Row(1), tasks),
+        KeyBinding::new("left", BrowseTask::Column(-1), tasks),
+        KeyBinding::new("right", BrowseTask::Column(1), tasks),
+        KeyBinding::new("home", BrowseTask::First, tasks),
+        KeyBinding::new("end", BrowseTask::Last, tasks),
+        KeyBinding::new("shift-up", PreviousTask, tasks),
+        KeyBinding::new("shift-down", NextTask, tasks),
+        KeyBinding::new("shift-left", ReorderTaskLeft, tasks),
+        KeyBinding::new("shift-right", ReorderTaskRight, tasks),
+        KeyBinding::new("c", CreateTask, tasks),
+        KeyBinding::new("enter", OpenTask, Some("CastleTasks > CastleTaskBrowser")),
+        KeyBinding::new("e", EditTask, tasks),
+        KeyBinding::new("s", SetTaskStatus, tasks),
+        KeyBinding::new("x", ToggleTaskDone, tasks),
+        KeyBinding::new("cmd-enter", SaveNote, Some("CastleTaskDialog")),
+        KeyBinding::new("ctrl-enter", SaveNote, Some("CastleTaskDialog")),
         KeyBinding::new("alt-up", ReorderTaskUp, Some("CastleTaskBrowser")),
         KeyBinding::new("alt-down", ReorderTaskDown, Some("CastleTaskBrowser")),
         KeyBinding::new("alt-left", ReorderTaskLeft, Some("CastleTaskBrowser")),
@@ -255,6 +284,11 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-s", SaveNote, Some("CastleCanvas")),
         KeyBinding::new("escape", Cancel, Some("Castle")),
     ]);
+    // Let the calendar move between days before a browser can move its selection.
+    cx.bind_keys(
+        ["up", "down", "left", "right"]
+            .map(|key| KeyBinding::new(key, gpui::NoAction, Some("CastleDatePicker"))),
+    );
     let selection = Some("CastleCanvasSelection && !CastleTextInput");
     for (key, large, x, y) in [
         ("left", "shift-left", -1, 0),

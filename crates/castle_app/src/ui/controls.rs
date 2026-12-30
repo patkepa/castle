@@ -1,5 +1,10 @@
 //! Castle's standard GPUI Kit controls. Feature code owns the actions and state.
 
+mod people;
+mod picker;
+pub(super) use people::PeopleInput;
+pub(super) use picker::{MonthPicker, Picker, month_grid};
+
 use gpui::{
     Action, App, BoxShadow, Div, ElementId, Entity, FontWeight, MouseButton, SharedString, Window,
     div, prelude::*, px, rgb, rgba,
@@ -159,6 +164,28 @@ pub(super) fn panel_button(
         .rounded(px(6.))
 }
 
+/// A checked swatch for a palette of light colors. The dark swatch restores the default.
+pub(super) fn color_button(
+    id: SharedString,
+    label: &'static str,
+    color: Option<u32>,
+    selected: bool,
+    cx: &App,
+) -> Button {
+    let tick = if color.is_some() { brick::INK } else { TEXT };
+    stone_button(id.clone(), cx)
+        .debug_selector(move || id.to_string())
+        .p_0()
+        .tooltip(label)
+        .accessibility_label(format!("{label} color"))
+        .toggled(selected)
+        .child(
+            super::ink::swatch(color.unwrap_or(ACTIVE))
+                .relative()
+                .child(motion::check(selected, px(16.), tick)),
+        )
+}
+
 /// Keep Kit's controlled checkbox, including its keyboard and accessibility
 /// behaviour, and let the tick draw inside the indicator.
 pub(super) fn completion_checkbox(
@@ -209,8 +236,8 @@ pub(super) fn completion_indicator(checked: bool) -> CheckboxIndicator {
         .size(px(16.))
         .rounded(px(4.))
         .border(px(1.5))
-        .border_color(rgb(if checked { ACCENT } else { MUTED }))
-        .when(checked, |mark| mark.bg(rgb(ACCENT)))
+        .border_color(rgb(if checked { SUCCESS } else { MUTED }))
+        .when(checked, |mark| mark.bg(rgb(SUCCESS)))
         .child(motion::check(checked, px(16.), RAISED))
 }
 

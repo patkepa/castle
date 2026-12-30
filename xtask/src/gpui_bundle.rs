@@ -20,7 +20,7 @@ pub(super) struct PackageArgs {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(super) fn install(_: &Xtask) -> Result<()> {
+pub(super) fn install(_: &Xtask, _: Option<String>) -> Result<()> {
     bail!(
         "installation on {} is not supported yet (macOS only)",
         std::env::consts::OS
@@ -28,9 +28,61 @@ pub(super) fn install(_: &Xtask) -> Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn install(xtask: &Xtask) -> Result<()> {
-    let app = build_bundle(xtask, "-")?;
+pub(super) fn install(xtask: &Xtask, identity: Option<String>) -> Result<()> {
+    let identity = match identity {
+        Some(identity) => identity,
+        None => default_install_identity()?,
+    };
+    let app = build_bundle(xtask, &identity)?;
     install_bundle(xtask, &app, Path::new("/Applications"))
+}
+
+#[cfg(target_os = "macos")]
+fn default_install_identity() -> Result<String> {
+    let output = std::process::Command::new("/usr/bin/security")
+        .args(["find-identity", "-v", "-p", "codesigning"])
+        .output()
+        .context("failed to list signing identities in Keychain")?;
+    if !output.status.success() {
+        bail!(
+            "security find-identity failed ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    let identities = String::from_utf8(output.stdout)?;
+    match development_identity(&identities)? {
+        Some(fingerprint) => Ok(fingerprint.to_owned()),
+        None => {
+            eprintln!(
+                "warning: No valid Apple Development identity found. Signing ad hoc. \
+                 macOS may forget Input Monitoring permission after updates."
+            );
+            Ok("-".into())
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn development_identity(listing: &str) -> Result<Option<&str>> {
+    // security prints: 1) <SHA-1> "Apple Development: Name (ID)"
+    // A certificate can appear in more than one keychain.
+    let mut matches = listing.lines().filter_map(|line| {
+        let (prefix, _) = line.split_once("\"Apple Development: ")?;
+        let fingerprint = prefix.split_whitespace().next_back()?;
+        (fingerprint.len() == 40 && fingerprint.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then_some(fingerprint)
+    });
+    let Some(first) = matches.next() else {
+        return Ok(None);
+    };
+    if matches.any(|fingerprint| !fingerprint.eq_ignore_ascii_case(first)) {
+        bail!(
+            "Multiple Apple Development identities found. Run `security find-identity -v -p codesigning` \
+             and select one with `cargo xtask install --identity <fingerprint>`."
+        );
+    }
+    Ok(Some(first))
 }
 
 #[cfg(target_os = "macos")]
@@ -265,6 +317,36 @@ fn desktop_info_plist(name: &str, bundle_id: &str, version: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selects_one_development_certificate_even_across_keychains() -> Result<()> {
+        let fingerprint = "0123456789ABCDEF0123456789ABCDEF01234567";
+        let listing = format!(
+            r#"  1) AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA "Developer ID Application: Example (TEAM1)"
+  2) {fingerprint} "Apple Development: Example Developer (TEAM1)"
+  3) {fingerprint} "Apple Development: Example Developer (TEAM1)"
+     3 valid identities found"#
+        );
+        assert_eq!(development_identity(&listing)?, Some(fingerprint));
+        Ok(())
+    }
+
+    #[test]
+    fn ignores_distribution_identities_and_invalid_fingerprints() -> Result<()> {
+        assert_eq!(development_identity("0 valid identities found")?, None);
+        let listing = r#"  1) AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA "Apple Distribution: Example"
+  2) invalid "Apple Development: Example""#;
+        assert_eq!(development_identity(listing)?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn requires_a_choice_for_distinct_certificates_with_the_same_name() {
+        let listing = r#"  1) AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA "Apple Development: Example"
+  2) BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB "Apple Development: Example""#;
+        let error = development_identity(listing).unwrap_err();
+        assert!(error.to_string().contains("--identity"));
+    }
 
     #[cfg(target_os = "macos")]
     #[test]

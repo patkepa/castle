@@ -2,7 +2,7 @@
 //! navigating away, moving the camera or saving a received edit back.
 use super::super::{
     brick::{Tail, paint_guest},
-    ink::Mark,
+    ink::{LASER_TIME, Lasers, Mark},
 };
 use super::*;
 use anyhow::Context as _;
@@ -17,12 +17,13 @@ use cursor::Cursor;
 struct PeerDrawing {
     cursor: Option<Cursor>,
     tail: Option<Tail>,
+    lasers: Lasers,
     // Keep the mark and its tessellated outline across cursor frames.
     ink: Vec<(Arc<LiveStroke>, Rc<Mark>)>,
 }
 
 impl PeerDrawing {
-    fn update_ink(&mut self, ink: &[Arc<LiveStroke>]) {
+    fn update_ink(&mut self, ink: &[Arc<LiveStroke>], now: Instant) {
         if self.ink.iter().map(|(value, _)| value).eq(ink) {
             return;
         }
@@ -34,11 +35,33 @@ impl PeerDrawing {
                     .iter()
                     .find(|(old, _)| old == value)
                     .map(|(_, mark)| mark.clone())
-                    .unwrap_or_else(|| Rc::new(Mark::from_preview(value)));
+                    .unwrap_or_else(|| {
+                        let mark = Rc::new(Mark::from_preview(value));
+                        if value.id.starts_with("laser-up-") {
+                            self.lasers.release(mark.clone(), now);
+                        }
+                        mark
+                    });
                 (value.clone(), mark)
             })
             .collect();
     }
+}
+
+#[test]
+fn remote_laser_fades_once_even_as_other_previews_arrive_or_leave() {
+    let mut peer = PeerDrawing::default();
+    let now = Instant::now();
+    let mark = Mark::new(crate::ui::ink::Kind::Pen, 0xff5148, 3., (12., 20.));
+    peer.update_ink(&[mark.preview("laser-test")], now);
+    assert!(peer.lasers.is_empty());
+    let released = mark.preview("laser-up-test");
+    peer.update_ink(std::slice::from_ref(&released), now);
+    assert_eq!(peer.lasers.count(), 1);
+    peer.update_ink(&[released, mark.preview("drawing-2")], now + LASER_TIME / 2);
+    assert_eq!(peer.lasers.count(), 1);
+    peer.update_ink(&[], now + LASER_TIME / 2);
+    assert_eq!(peer.lasers.count(), 1);
 }
 
 #[derive(Default)]
@@ -164,7 +187,7 @@ impl CastleApp {
             &board.gesture
         {
             cursor = Some(mark.endpoints().1);
-            if mark.complete() {
+            if mark.complete() && mark.share() {
                 ink.push(mark.preview(id));
             }
         }
@@ -173,11 +196,13 @@ impl CastleApp {
         let now = cx.background_executor().now();
         for (when, preview) in &board.synced.recent {
             if ink.len() == LiveStroke::MAX_STROKES
-                || now.saturating_duration_since(*when) > Duration::from_secs(2)
+                || now.saturating_duration_since(*when) >= Duration::from_secs(2)
             {
                 break;
             }
-            if board.drawing.ids.contains(&preview.id) {
+            let laser = preview.id.starts_with("laser-up-")
+                && now.saturating_duration_since(*when) < LASER_TIME;
+            if board.drawing.ids.contains(&preview.id) || laser {
                 ink.push(preview.clone());
                 if !LiveStroke::fits(&ink) {
                     ink.pop();
@@ -206,6 +231,7 @@ impl CastleApp {
 
     pub(super) fn canvas_peers(&self, board: &OpenCanvas, cx: &App) -> Option<gpui::AnyElement> {
         let mut previews = Vec::new();
+        let mut trails = Vec::new();
         let mut cursors = Vec::new();
         let mut moving = false;
         let now = cx.background_executor().now();
@@ -222,12 +248,15 @@ impl CastleApp {
                 && path == file
             {
                 let drawing = drawings.entry(peer.id.clone()).or_default();
-                drawing.update_ink(ink);
+                drawing.update_ink(ink, now);
+                if !drawing.lasers.is_empty() {
+                    trails.push(drawing.lasers.clone());
+                }
                 previews.extend(drawing.ink.iter().filter_map(|(value, mark)| {
-                    if board.drawing.ids.contains(&value.id) {
+                    if board.drawing.ids.contains(&value.id) || value.id.starts_with("laser-up-") {
                         return None;
                     }
-                    Some(mark.clone())
+                    Some((value.id.starts_with("laser-"), mark.clone()))
                 }));
                 if let Some(&at) = cursor.as_ref() {
                     // The ink is already at the latest sample. Don't leave
@@ -251,7 +280,7 @@ impl CastleApp {
                 }
             }
         }
-        if previews.is_empty() && cursors.is_empty() {
+        if previews.is_empty() && cursors.is_empty() && trails.is_empty() {
             return None;
         }
         let view = board.viewport;
@@ -262,8 +291,15 @@ impl CastleApp {
                     if moving {
                         window.request_animation_frame();
                     }
-                    for mark in previews {
-                        mark.paint(view, bounds.origin, window);
+                    for lasers in trails {
+                        lasers.paint(view, bounds.origin, window, cx);
+                    }
+                    for (laser, mark) in previews {
+                        if laser {
+                            mark.paint_laser(view, bounds.origin, window);
+                        } else {
+                            mark.paint(view, bounds.origin, window);
+                        }
                     }
                     for ((x, y), label, strips) in cursors {
                         let at = bounds.origin

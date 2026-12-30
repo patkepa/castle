@@ -365,23 +365,32 @@ fn drag(
             (window.insert_hitbox(bounds, HitboxBehavior::Normal), held)
         },
         move |bounds, (hitbox, held), window, _| {
-            let choose = Rc::new(move |at, window: &mut gpui::Window, cx: &mut gpui::App| {
-                cx.stop_propagation();
-                act(Action::Color(pick(bounds, at)), window, cx);
-            });
+            // Redraw continuously but save only the final choice in the project.
+            let choose = Rc::new(
+                move |at, commit: bool, window: &mut gpui::Window, cx: &mut gpui::App| {
+                    cx.stop_propagation();
+                    let color = pick(bounds, at);
+                    let action = if commit {
+                        Action::Color(color)
+                    } else {
+                        Action::PreviewColor(color)
+                    };
+                    act(action, window, cx);
+                },
+            );
             let (start, down, field) = (choose.clone(), held.clone(), hitbox.clone());
             window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                 if phase.bubble() && event.button == MouseButton::Left && field.is_hovered(window) {
                     down.read(cx).set(true);
                     window.prevent_default();
-                    start(event.position, window, cx);
+                    start(event.position, false, window, cx);
                 }
             });
             let (change, moving) = (choose.clone(), held.clone());
             window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                 if phase.capture() && moving.read(cx).get() {
                     if event.pressed_button == Some(MouseButton::Left) {
-                        change(event.position, window, cx);
+                        change(event.position, false, window, cx);
                     } else {
                         moving.read(cx).set(false);
                     }
@@ -393,7 +402,7 @@ fn drag(
                     && event.button == MouseButton::Left
                     && held.read(cx).replace(false)
                 {
-                    finish(event.position, window, cx);
+                    finish(event.position, true, window, cx);
                 }
             });
             window.on_mouse_event(move |event: &TouchDragEvent, phase, window, cx| {
@@ -402,7 +411,7 @@ fn drag(
                     && event.phase != TouchPhase::Cancelled
                 {
                     window.prevent_default();
-                    choose(event.position, window, cx);
+                    choose(event.position, event.phase == TouchPhase::Ended, window, cx);
                 }
             });
         },

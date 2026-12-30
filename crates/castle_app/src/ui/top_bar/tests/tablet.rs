@@ -116,6 +116,31 @@ fn tablet_swipes_switch_apps_and_drive_the_sidebar_in_split_view(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn sync_is_reachable_from_the_project_icon_in_split_view(cx: &mut TestAppContext) {
+    let (app, cx, fixture) = open_layout(cx, FormFactor::Tablet, |_| {});
+    cx.simulate_resize(size(px(320.), px(800.)));
+    app.update(cx, |app, cx| {
+        app.project_cloud.simulate_offline(true);
+        cx.notify();
+    });
+    click(cx, "castle-settings");
+    let row = cx.debug_bounds("view-cloud").unwrap();
+    assert!(row.left() >= px(0.) && row.right() <= px(320.));
+    assert_eq!(row.size.height, px(44.));
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("view-cloud").description(),
+            Some("Offline · saved on device")
+        );
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("live-peers").is_none());
+    fixture.session.shutdown();
+}
+
+#[gpui::test]
 fn tablet_toolbar_keeps_search_and_sidebar_reachable_at_narrow_widths(cx: &mut TestAppContext) {
     let (_, cx, fixture) = open_layout(cx, FormFactor::Tablet, |_| {});
     for width in [

@@ -7,9 +7,9 @@ use gpui::{
     App, Bounds, Div, FontWeight, IntoElement, PathBuilder, Pixels, SharedString, Window, canvas,
     div, fill, point, prelude::*, px, rgb,
 };
-use gpui_kit::base::CheckboxIndicator;
+use gpui_kit::{base::CheckboxIndicator, component::menu::PopupMenuItem};
 
-use super::{presentation::DateGroup, task_date};
+use super::{presentation::DateGroup, readable_status, task_date};
 use crate::{
     theme::*,
     ui::{
@@ -35,9 +35,58 @@ const MARK: f32 = 14.;
 /// The date of a late card.
 pub(in crate::ui) const LOOSE_CARD: u32 = 0x363636;
 
+pub(in crate::ui) fn status_tone(status: TaskStatus) -> StatusTone {
+    match status {
+        TaskStatus::Todo => StatusTone::Neutral,
+        TaskStatus::InProgress => StatusTone::Progress,
+        TaskStatus::InReview => StatusTone::Review,
+        TaskStatus::Blocked => StatusTone::Waiting,
+        TaskStatus::Done => StatusTone::Success,
+        TaskStatus::Failed => StatusTone::Danger,
+        TaskStatus::Cancelled => StatusTone::Inactive,
+    }
+}
+
+/// A task's status beside a link to it in a details panel.
+pub(in crate::ui) fn status_label(status: TaskStatus) -> Div {
+    div()
+        .text_color(rgb(status_tone(status).ink(false)))
+        .child(readable_status(status))
+}
+
+/// A choice in a status menu uses the same mark as a task in that state.
+pub(in crate::ui) fn status_choice(status: TaskStatus) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(task_mark(
+            &Task {
+                status,
+                ..Default::default()
+            },
+            false,
+        ))
+        .child(readable_status(status))
+}
+
+pub(super) fn status_item(status: TaskStatus) -> PopupMenuItem {
+    PopupMenuItem::element(move |_, _| status_choice(status))
+        .accessibility_label(readable_status(status))
+}
+
 /// Whether a task can't go on until something else happens.
 pub(super) fn stuck(task: &Task) -> bool {
     task.status == TaskStatus::Blocked || (task.waiting && !task.status.is_closed())
+}
+
+/// A dependency can block a task without changing its saved status.
+pub(super) fn mark_status(task: &Task) -> TaskStatus {
+    if stuck(task) {
+        TaskStatus::Blocked
+    } else {
+        task.status
+    }
 }
 
 pub(in crate::ui) fn is_late(task: &Task, today: NaiveDate) -> bool {
@@ -59,19 +108,16 @@ pub(in crate::ui) fn task_mark(task: &Task, on_white: bool) -> CheckboxIndicator
 /// The same block on a canvas, which is seen at any `zoom`.
 pub(in crate::ui) fn scaled_task_mark(task: &Task, on_white: bool, zoom: f32) -> CheckboxIndicator {
     let scale = |size: f32| px(size * zoom);
-    let done = task.status == TaskStatus::Done;
-    let color = match (on_white, task.status) {
-        (true, _) => SOFT_INK,
-        (_, TaskStatus::Done | TaskStatus::Cancelled) => STILL,
-        _ => QUIET,
-    };
-    let whole = match task.status {
-        TaskStatus::Done => None,
+    let status = mark_status(task);
+    let done = status == TaskStatus::Done;
+    let color = status_tone(status).ink(on_white);
+    let whole = match status {
         TaskStatus::Failed => Some("failed"),
         TaskStatus::Cancelled => Some("cancelled"),
-        _ => stuck(task).then_some("cracked"),
+        TaskStatus::Blocked => Some("cracked"),
+        _ => None,
     };
-    let filled = match task.status {
+    let filled = match status {
         // A review is the last step before a task is whole.
         TaskStatus::InReview => 0.85,
         TaskStatus::InProgress if task.subtasks.is_empty() => 0.5,
@@ -127,7 +173,13 @@ pub(super) fn steps(task: &Task, on_white: bool) -> Div {
         .items_center();
     if count > MOST_STEPS {
         let done = task.subtasks.iter().filter(|step| step.completed).count();
-        let color = if on_white { SOFT_INK } else { MUTED };
+        let color = if done == count {
+            StatusTone::Success.ink(on_white)
+        } else if on_white {
+            SOFT_INK
+        } else {
+            MUTED
+        };
         return row
             .figures()
             .text_size(px(12.5))
@@ -152,9 +204,8 @@ pub(in crate::ui) fn squares(
 
 pub(in crate::ui) fn step_square(done: bool, on_white: bool, zoom: f32) -> Div {
     let color = match (on_white, done) {
-        (true, true) => SOFT_INK,
+        (_, true) => StatusTone::Success.ink(on_white),
         (true, false) => 0xb5b5b5,
-        (false, true) => QUIET,
         (false, false) => 0x3e3e3e,
     };
     div()
@@ -185,7 +236,8 @@ pub(super) fn due_tag(task: &Task, today: NaiveDate, on_white: bool) -> Div {
     let late = is_late(task, today);
     let color = match (on_white, late) {
         (true, false) => SOFT_INK,
-        (_, true) => TEXT,
+        // A late tag has its own dark background even on a white card.
+        (_, true) => DANGER,
         _ => QUIET,
     };
     div()
@@ -236,10 +288,10 @@ pub(super) fn due_column(task: &Task, today: NaiveDate, on_white: bool) -> Div {
         return column.pr(px(16.)).child(words(color));
     }
     // The stone of the row ends before it, and this one has slipped.
-    let (stone, edge, ink) = if on_white {
-        (WHITE, WHITE, INK)
+    let (stone, edge) = if on_white {
+        (WHITE, WHITE)
     } else {
-        (LOOSE, LOOSE_EDGE, TEXT)
+        (LOOSE, LOOSE_EDGE)
     };
     column.bg(rgb(GROUND)).child(
         div()
@@ -256,7 +308,7 @@ pub(super) fn due_column(task: &Task, today: NaiveDate, on_white: bool) -> Div {
             .flex()
             .items_center()
             .justify_center()
-            .child(words(ink).font_weight(FontWeight::SEMIBOLD)),
+            .child(words(StatusTone::Danger.ink(on_white)).font_weight(FontWeight::SEMIBOLD)),
     )
 }
 
@@ -363,6 +415,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn each_status_has_a_distinct_mark_color_even_when_selected() {
+        for on_white in [false, true] {
+            let colors =
+                super::super::TASK_STATUSES.map(|status| status_tone(status).ink(on_white));
+            for (index, color) in colors.iter().enumerate() {
+                assert!(!colors[..index].contains(color));
+            }
+        }
+    }
+
+    #[test]
     fn closing_a_crack_releases_title_space_and_straightens_the_cut() {
         let task = Task {
             status: TaskStatus::Blocked,
@@ -402,12 +465,15 @@ mod tests {
     #[test]
     fn a_finished_task_is_never_stuck() {
         let mut task = Task {
+            status: TaskStatus::InProgress,
             waiting: true,
             ..Default::default()
         };
         assert!(stuck(&task));
+        assert_eq!(mark_status(&task), TaskStatus::Blocked);
         task.status = TaskStatus::Done;
         assert!(!stuck(&task));
+        assert_eq!(mark_status(&task), TaskStatus::Done);
         task.waiting = false;
         task.status = TaskStatus::Blocked;
         assert!(stuck(&task));

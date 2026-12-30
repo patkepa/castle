@@ -30,7 +30,7 @@ use gpui::{
 use gpui_kit::base::StyledExt;
 
 use super::motion;
-use crate::theme::{LINE, MUTED, QUIET, TEXT};
+use crate::theme::{LINE, MUTED, QUIET, StatusTone, TEXT};
 use block::Block;
 pub(super) use course::aside;
 pub(super) use flick::heading;
@@ -77,6 +77,10 @@ pub(super) struct Inks {
 }
 
 impl Inks {
+    pub fn status(self, tone: StatusTone) -> u32 {
+        tone.ink(self == Self::ON_WHITE)
+    }
+
     pub const ON_STONE: Self = Self {
         title: TEXT,
         body: QUIET,

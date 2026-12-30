@@ -834,6 +834,16 @@
         "kind": {
           "$ref": "#/$defs/CalendarEventKind"
         },
+        "color": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CalendarEventColor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "people": {
           "type": "array",
           "items": {
@@ -864,6 +874,16 @@
       "enum": [
         "work",
         "social"
+      ]
+    },
+    "CalendarEventColor": {
+      "type": "string",
+      "enum": [
+        "red",
+        "amber",
+        "green",
+        "blue",
+        "violet"
       ]
     },
     "CalendarEventPerson": {

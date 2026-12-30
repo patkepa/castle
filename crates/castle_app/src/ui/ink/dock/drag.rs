@@ -1,11 +1,14 @@
 //! A page owns one dock. Moving either toolbar previews the same exchange
 //! of edges that will be saved on release.
 use super::{Edge, next_edge};
-use crate::{theme::ACCENT, ui::CastleApp};
+use crate::{
+    theme::{ACCENT, LOOSE, LOOSE_EDGE},
+    ui::{CastleApp, panel::FLOAT_CORNER},
+};
 use gpui::{
-    Bounds, Context, CursorStyle, Div, Entity, GestureTuning, HitboxBehavior, MouseButton,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, Size, Task, TouchDragEvent, TouchPhase, Window,
-    canvas, div, prelude::*, rgb,
+    App, Bounds, Context, CursorStyle, Div, Entity, GestureTuning, HitboxBehavior, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Size, Task, TouchDragEvent,
+    TouchPhase, Window, canvas, div, prelude::*, rgb,
 };
 use std::rc::Rc;
 
@@ -22,11 +25,28 @@ pub(in crate::ui) struct Drag {
     from: Edge,
     to: Edge,
     touch: bool,
+    moved: bool,
     /// The other rail's original bounds, before either preview moved.
     occupied: Option<(Edge, Bounds<Pixels>)>,
 }
 
 impl Drag {
+    fn new(
+        start: Point<Pixels>,
+        from: Edge,
+        occupied: Option<(Edge, Bounds<Pixels>)>,
+        touch: bool,
+    ) -> Self {
+        Self {
+            start,
+            from,
+            to: from,
+            touch,
+            moved: false,
+            occupied,
+        }
+    }
+
     pub(in crate::ui) fn destination(self, edge: Edge) -> Edge {
         if edge == self.from {
             self.to
@@ -37,7 +57,7 @@ impl Drag {
         }
     }
 
-    fn target(self, area: Bounds<Pixels>, at: Point<Pixels>) -> Edge {
+    fn target(&mut self, area: Bounds<Pixels>, at: Point<Pixels>) -> Edge {
         let slop = if self.touch {
             f64::from(GestureTuning::default().touch_slop)
         } else {
@@ -46,6 +66,7 @@ impl Drag {
         if (at - self.start).magnitude() < slop {
             return self.from;
         }
+        self.moved = true;
         if let Some((edge, bounds)) = self.occupied
             && bounds.contains(&(at - area.origin))
         {
@@ -82,6 +103,73 @@ impl Dock {
         self.drag.map_or(saved, |drag| drag.destination(saved))
     }
 
+    pub(in crate::ui) fn dragging(&self, edge: Edge) -> bool {
+        self.drag.is_some_and(|drag| drag.from == edge)
+    }
+
+    /// Let a tool own a press through release while keeping keyboard activation
+    /// on the button. The rail gets first choice of Option-drag and long press.
+    pub(in crate::ui) fn tool_press(
+        press: impl Fn(Bounds<Pixels>, &mut App) + Clone + 'static,
+    ) -> impl IntoElement {
+        canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |bounds, hit, window, _| {
+                let begin = move |window: &mut Window, cx: &mut App| {
+                    if hit.is_hovered(window) {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        press(bounds, cx);
+                    }
+                };
+                let mouse = begin.clone();
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                    if phase.capture() && event.button == MouseButton::Left {
+                        mouse(window, cx);
+                    }
+                });
+                window.on_mouse_event(move |event: &TouchDragEvent, phase, window, cx| {
+                    if phase.bubble() && event.phase == TouchPhase::Started {
+                        begin(window, cx);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+
+    /// The grip starts the same move as Option-drag anywhere on the rail.
+    pub(in crate::ui) fn grip(
+        dock: &Entity<Self>,
+        from: Edge,
+        occupied: Option<(Edge, Bounds<Pixels>)>,
+    ) -> Div {
+        let grip = div().absolute().inset_0().cursor(CursorStyle::OpenHand);
+        Self::mouse_drag(dock, grip, from, occupied, false)
+    }
+
+    fn mouse_drag(
+        dock: &Entity<Self>,
+        target: Div,
+        from: Edge,
+        occupied: Option<(Edge, Bounds<Pixels>)>,
+        require_alt: bool,
+    ) -> Div {
+        let mouse = dock.clone();
+        target.capture_any_mouse_down(move |event, window, cx| {
+            if event.button == MouseButton::Left && (!require_alt || event.modifiers.alt) {
+                window.prevent_default();
+                cx.stop_propagation();
+                mouse.update(cx, |state, cx| {
+                    state.hold = None;
+                    state.drag = Some(Drag::new(event.position, from, occupied, false));
+                    cx.notify();
+                });
+            }
+        })
+    }
+
     pub(in crate::ui) fn rail(
         dock: &Entity<Self>,
         rail: Div,
@@ -90,30 +178,34 @@ impl Dock {
         app: &CastleApp,
         cx: &Context<CastleApp>,
     ) -> Div {
-        let mouse = dock.clone();
         let touch = dock.clone();
-        let drag = move |start, touch| Drag {
-            start,
-            from,
-            to: from,
-            touch,
-            occupied,
-        };
-        rail.when(dock.read(cx).drag.is_some_and(|d| d.from == from), |rail| {
-            rail.border_color(rgb(ACCENT))
-        })
-        .capture_any_mouse_down(move |event, window, cx| {
-            if event.button == MouseButton::Left && event.modifiers.alt {
-                window.prevent_default();
-                cx.stop_propagation();
-                mouse.update(cx, |state, cx| {
-                    state.hold = None;
-                    state.drag = Some(drag(event.position, false));
-                    cx.notify();
-                });
-            }
-        })
-        .when(app.policy().hold_to_move_tools, |rail| {
+        let state = dock.read(cx);
+        let moving = state.dragging(from);
+        // Outline the preview without resizing its contents. A thinner edge
+        // distinguishes the toolbar that would trade places with this one.
+        let rail = rail.when(moving || state.edge(from) != from, |rail| {
+            rail.when(moving, |rail| rail.bg(rgb(LOOSE))).child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(FLOAT_CORNER)
+                    .map(|outline| {
+                        if moving {
+                            outline
+                                .debug_selector(|| "dragging-tools".into())
+                                .border_2()
+                                .border_color(rgb(ACCENT))
+                        } else {
+                            outline
+                                .debug_selector(|| "swapping-tools".into())
+                                .border_1()
+                                .border_color(rgb(LOOSE_EDGE))
+                        }
+                    }),
+            )
+        });
+        let rail = Self::mouse_drag(dock, rail, from, occupied, true);
+        rail.when(app.policy().hold_to_move_tools, |rail| {
             rail.child(
                 canvas(
                     |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
@@ -128,7 +220,7 @@ impl Dock {
                             // Buttons claim TouchDrag for forgiving taps, so GPUI won't
                             // offer LongPress. Time the hold on the same touch stream.
                             window.prevent_default();
-                            let drag = drag(event.start_position, true);
+                            let drag = Drag::new(event.start_position, from, occupied, true);
                             touch.update(cx, |state, cx| state.begin_hold(drag, cx));
                         });
                     },
@@ -173,7 +265,8 @@ impl Dock {
         if phase == TouchPhase::Cancelled {
             return None;
         }
-        drag.to = if !drag.touch && (at - drag.start).magnitude() < 4. {
+        // Coming back to the grip after a drag isn't a click.
+        drag.to = if !drag.touch && !drag.moved {
             next_edge(drag.from)
         } else {
             target
