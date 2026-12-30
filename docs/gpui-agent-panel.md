@@ -147,7 +147,8 @@ forms are declined. Unsupported callbacks return an error.
   Codex finishes each edit. The summary calls out files that already had
   edits when the latest turn started. A clock marks each one.
   Drag across lines and press **⌘C** to copy the text without line numbers
-  or diff markers. Added and modified images appear under their filenames.
+  or diff markers. [Added and modified images](screenshots/agents/mac-image-changes.png)
+  appear under their filenames.
   Click an image to open it at a larger size.
   **Draft commit** and **Draft PR** prepare prompts for review.
   Neither action commits, pushes or publishes.
@@ -198,8 +199,9 @@ It keeps the draft and removes files attached from the previous project.
 older threads to extend the results.
 
 Open a Markdown link in a reply or click a Markdown file attached to your
-draft. In **Changes**, switch between **Preview** for formatted text and
-**Source** for the original Markdown. Links to specific lines open in
+draft. In **Changes**, switch between [**Preview**](screenshots/agents/mac-markdown-preview.png)
+for formatted text and [**Source**](screenshots/agents/mac-markdown-source.png)
+for the original Markdown. Links to specific lines open in
 **Source**. You can select and copy text in either view.
 
 Click a local HTML, image, video or audio link in an agent’s reply to
