@@ -633,7 +633,8 @@ impl CastleService {
             assert_revision(&source.markdown, &edit.expected_revision)?;
             let markdown = fields.markdown(&event.id, &people, &source.markdown)?;
             let destination = fields.destination(&source.source_file);
-            if destination == source.source_file {
+            // Imported events can have undated filenames that other notes link to.
+            if fields.date == event.date || destination == source.source_file {
                 self.save_source(SaveSourceInput {
                     note_id: source.note_id,
                     source_file: source.source_file,

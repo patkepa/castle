@@ -649,7 +649,9 @@ fn calendar_event_colors_can_be_previewed_discarded_saved_and_cleared(cx: &mut T
             window.click("calendar-save-event", cx);
         });
         page.receive_change();
-        assert_eq!(page.review().0.color, Some(CalendarEventColor::Blue));
+        let (event, source) = page.review();
+        assert_eq!(event.color, Some(CalendarEventColor::Blue));
+        assert_eq!(source.source_file, "events/2026/review.md");
     });
     project.open(cx, FormFactor::Phone, 375., 812., |page| {
         let entry = format!("calendar-entry-2026-12-23-{}", page.note()).leak();
