@@ -74,10 +74,24 @@ register a widget, route input and store portable state in a JSON Canvas file.
 
 `crates/castle_project` owns the versioned Turso database, incremental writes,
 attachments, and import and export. Each writable project has a single owner.
-The owner exposes a private working directory to file-based editors and the
-compiler. During extraction it reads entries in path order and writes text
-files in bounded parallel batches. It checks each text file's digest and
-size and restores its modification time before handing it to the compiler.
+The daemon and file-based clients have a complete source tree. The native
+app can pass verified Markdown and modification times directly to the
+compiler for built-in collections. This starts at 512 text entries or 8 MiB
+of text and has a 96 MiB handoff budget. Opening a source editor materializes
+one file. Structural writes and full refreshes restore the remaining sources
+in bounded batches. The working tree scan covers materialized files and
+rejects collisions with deferred paths.
+
+Castle accepts only format 5. It checks the version before reading sync
+settings or reclaiming space. The project header holds an optional Iroh
+endpoint and a revision cursor. Enabling sync creates the outbox and remote
+heads without changing the format version.
+
+Entries and queued edits store either UTF-8 text or a Zstandard frame in
+the source column. The writer tries level 3 on text of at least 512 bytes
+and keeps the frame if it saves more than 64 bytes. Sizes, limits, digests
+and wire revisions refer to the uncompressed text. Rebuilding a project
+verifies the original bytes and reuses the compressed frames.
 
 A successful transaction commits a live edit. If the following checkpoint
 fails, the app and daemon report that the edit was saved and retry only
@@ -89,9 +103,40 @@ A source conflict means the file changed since the editor loaded it.
 The draft stays open so the user can copy their changes before reloading
 the current revision.
 
-**Save a copy** requires a successful checkpoint before publishing the copy.
-Media can be streamed through a session-scoped loopback endpoint.
-Search indexes and machine-local preferences can be recreated.
+**Save a copy** hydrates attachments and rebuilds the current entries and
+their referenced chunks under a fresh ID. **Compact** preserves the ID and
+all sync tables, including deferred revisions and the operation ancestry of
+pending writes. Both stage a new database beside the destination, checkpoint
+and reopen it, verify the revision, and publish without overwriting a file.
+
+Audio and video use a session-scoped loopback endpoint. The app extracts
+images of at least 64 KiB on first use into a private, digest-keyed cache.
+It retains up to 128 files and 128 MiB, allowing one larger image by itself.
+Export always reads original bytes. Attachments use authenticated binary
+PUT and GET requests at `/v2/chunks/{project}/{digest}`. Each chunk is at
+most 1 MiB. Both ends verify the digest.
+
+Search schema 8 keeps two immutable local generations. Castle rebuilds
+older local indexes automatically. A compact SQL catalog tracks links,
+source revisions and projection digests. Each block groups up to 64 notes
+with a target of 512 KiB of Markdown and search text. A single larger note
+gets its own block. The publisher stores search documents and Markdown in
+separate Zstandard frames and verifies a checksum over both. Passages refer
+to spans of normalized text when possible. Code and other text absent
+from the normalized document stay searchable in passage queries.
+
+When a note changes, the publisher rewrites the affected blocks while
+keeping unchanged catalog rows and links. The runtime shares decoded
+blocks with the previous reader when their checksums match. It caches up
+to 96 MiB of decoded search data, measured before deserialization, and
+streams any remaining blocks per query. Only a request for note context
+needs to decompress a Markdown frame.
+
+After publishing the first generation, the background
+worker can cache derived fields for large libraries. The compiler verifies
+the cache checksum, rechecks source integrity, resolves links and keys
+each lookup by the transformed Markdown and its metadata. A missing or
+damaged cache falls back to computing those fields.
 
 To measure opening a project, saving a single note and searching during
 index publication, run
@@ -102,6 +147,16 @@ It reports the median of three body edits from submission through snapshot
 delivery. The search test times a query 140 ms after an edit and reports
 index publication time separately. Compare runs with the same build profile
 and disk, with no competing builds.
+
+For a 50 MiB Markdown workload, run
+`cargo test --locked --release -p castle-runtime --test library_save measure_large_project_storage -- --ignored --nocapture`.
+This reports source and project bytes, first and warm opens, temporary
+files, median edit latency, initial and incremental search publication,
+indexed query latency, search cache bytes, derived cache bytes and shutdown
+time.
+Use the same command with `measure_image_project_storage` for 128 image
+paths totaling 50 MiB. It measures extraction and copying with synthetic
+bytes and excludes image decoding.
 
 To measure Library redraws, run
 `cargo test --locked -p castle-app --bin castle-app large_library_draw_times -- --ignored --nocapture`.
@@ -115,18 +170,18 @@ the median of the next 50 redraws for each view.
 rules. On opt-in, the project owner journals edits and outgoing operations in
 the same database transaction. A device advances its cursor when it applies a
 server page. `crates/castle_server` authorizes operations, orders revisions,
-stores chunks and serves paired devices exclusively over Iroh. The HTTP framing
-inside a QUIC stream preserves compatibility with earlier Iroh peers. There is
-no HTTP listener. Backups and standalone project exports require local access
-to the host database.
+stores chunks and serves paired devices exclusively over Iroh. The client
+and host require the `castle/sync/2` ALPN. Each QUIC stream carries an
+HTTP request, with control messages at `/v2/sync`. There is no HTTP
+listener. Backups and standalone project exports require local access to
+the host database.
 
 The desktop app links the server library. A dedicated worker owns a private
 database and Iroh endpoint across window and project changes. Requests to
 the app’s own endpoint use an in-process stream with the same authorization.
 Only a private control channel can enroll the host. A standalone host can
 approve its first pairing at the terminal. iOS builds include the client only.
-A project with an older, non-Iroh address keeps its local data and outbox.
-See [pairing and recovery](docs/cloud-sync.md) for upgrade instructions.
+See [pairing and recovery](docs/cloud-sync.md) for setup instructions.
 
 When a device shows a pairing QR from a synced project, the host associates
 the request with that project's ID for the lifetime of the code. The QR
@@ -141,10 +196,9 @@ active cursors by project-specific IDs. Other members see a display name and
 device type without access to the account’s device IDs or pairing controls.
 
 Project presence uses two authenticated Iroh streams, one for publishing
-and one for receiving project snapshots. The JSON presence RPC offers
-both HTTP upgrades. Hosts prefer `castle-presence/2` (Protobuf), accept
-`castle-presence/1` (JSON), or answer the original RPC. Each stream allows
-six frames in flight and samples the latest pending state when space opens.
+and one for receiving project snapshots. Both require the
+`castle-presence/2` HTTP upgrade. Each stream allows six Protobuf frames
+in flight and samples the latest pending state when space opens.
 Larger frames use the last frame on that stream as an LZ4 dictionary.
 The host rechecks authorization after role, membership or device changes.
 

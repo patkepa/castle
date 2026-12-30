@@ -2,7 +2,7 @@
 //! single replaceable slot so slow links don't accumulate pointer samples.
 use super::*;
 use crate::ui::brick::{GUEST, mark};
-use castle_runtime::{CloudRequest, LivePeer, LiveView, PresencePage};
+use castle_runtime::{LivePeer, LiveView, PresencePage};
 use gpui::App;
 use std::time::{Duration, Instant};
 
@@ -35,12 +35,9 @@ impl ProjectCloud {
     }
 }
 
-// Older servers reject the new requests. Leave revision sync running
-// and probe for an upgrade infrequently. Avoid repeated Keychain reads
-// during a network outage.
+// Reuse credentials during a network outage and reload them on access errors.
 fn retry(error: &anyhow::Error, client: &mut Option<CloudClient>) {
     let seconds = match castle_runtime::cloud_response_status(error) {
-        Some(400 | 404) => 60,
         Some(401 | 403) => {
             *client = None;
             15
@@ -58,26 +55,10 @@ fn publish(endpoint: String, project: String, outgoing: async_channel::Receiver<
                 client = Some(CloudClient::saved(&endpoint)?);
             }
             let connection = client.as_ref().unwrap();
-            if connection.publish_presence(&project, async || {
+            connection.publish_presence(&project, async || {
                 let view = outgoing.recv().await.ok()?;
                 (!outgoing.is_closed()).then_some(view)
-            })? {
-                return Ok(());
-            }
-            // An older host answered the handshake with an ordinary RPC.
-            let session = uuid::Uuid::new_v4().simple().to_string();
-            loop {
-                let view = outgoing.recv_blocking();
-                let switching = view.is_err() || outgoing.is_closed();
-                connection.call::<bool>(&CloudRequest::Present {
-                    project: project.clone(),
-                    session: session.clone(),
-                    view: if switching { None } else { view.ok().flatten() },
-                })?;
-                if switching {
-                    return Ok(());
-                }
-            }
+            })
         })();
         if let Err(error) = result
             && !outgoing.is_closed()
@@ -108,18 +89,7 @@ fn listen(
                 client = Some(CloudClient::saved(&endpoint)?);
             }
             let connection = client.as_ref().unwrap();
-            if !connection.subscribe_presence(&project, deliver)? {
-                let mut after = None;
-                while !incoming.is_closed() {
-                    let page: PresencePage = connection.call(&CloudRequest::WatchPresence {
-                        project: project.clone(),
-                        after,
-                    })?;
-                    after = Some(page.version);
-                    deliver(page);
-                }
-            }
-            Ok(())
+            connection.subscribe_presence(&project, deliver)
         })();
         if let Err(error) = result {
             if incoming.force_send(None).is_err() {

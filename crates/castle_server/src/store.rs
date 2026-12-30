@@ -1,6 +1,5 @@
 pub mod pairing;
 use anyhow::{Context, Result, bail, ensure};
-use base64::{Engine, engine::general_purpose::STANDARD};
 use castle_sync::{
     Change, Content, Entry, Request, Revision, digest, path_key, reconcile, valid_id,
     validate_change,
@@ -224,6 +223,89 @@ pub async fn device_id(db: &Connection, secret: &str) -> Result<Option<String>> 
         .transpose()?)
 }
 
+async fn device_session(db: &Connection, credential: &str) -> Result<Row> {
+    db.query(
+        "SELECT account,id FROM device WHERE credential=?",
+        [digest(credential.as_bytes())],
+    )
+    .await?
+    .next()
+    .await?
+    .context("Sign in required")
+}
+
+async fn authorize(db: &Connection, p: &str, a: &str, write: bool, owner: bool) -> Result<()> {
+    let role = db
+        .query(
+            "SELECT role FROM member WHERE project=? AND account=?",
+            params![p, a],
+        )
+        .await?
+        .next()
+        .await?
+        .context("Project access denied")?
+        .get::<String>(0)?;
+    ensure!(
+        (!write || role != "viewer") && (!owner || role == "owner"),
+        "Project access denied"
+    );
+
+    Ok(())
+}
+
+async fn store_chunk(db: &Connection, project: &str, hash: &str, bytes: Vec<u8>) -> Result<()> {
+    ensure!(
+        bytes.len() <= castle_sync::MAX_CHUNK_BYTES && digest(&bytes) == hash,
+        "Invalid chunk"
+    );
+    db.execute(
+        "INSERT OR IGNORE INTO blob VALUES(?,?,?)",
+        params![project, hash, bytes],
+    )
+    .await?;
+    Ok(())
+}
+
+async fn read_chunk(db: &Connection, project: &str, hash: &str) -> Result<Vec<u8>> {
+    Ok(db
+        .query(
+            "SELECT data FROM blob WHERE project=? AND digest=?",
+            params![project, hash],
+        )
+        .await?
+        .next()
+        .await?
+        .context("Missing chunk")?
+        .get(0)?)
+}
+
+/// Recheck credentials and project access after the request body arrives.
+pub(super) async fn binary_chunk(
+    db: &mut Connection,
+    credential: &str,
+    project: &str,
+    hash: &str,
+    upload: Option<Vec<u8>>,
+) -> Result<Vec<u8>> {
+    ensure!(
+        valid_id(project, 32) && valid_id(hash, 64),
+        "Invalid chunk address"
+    );
+    let tx = db
+        .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
+        .await?;
+    let account = device_session(&tx, credential).await?.get::<String>(0)?;
+    authorize(&tx, project, &account, upload.is_some(), false).await?;
+    let bytes = if let Some(bytes) = upload {
+        store_chunk(&tx, project, hash, bytes).await?;
+        Vec::new()
+    } else {
+        read_chunk(&tx, project, hash).await?
+    };
+    tx.commit().await?;
+    Ok(bytes)
+}
+
 async fn run(db: &Connection, credential: &str, request: Request) -> Result<Value> {
     if let Request::PairDevice { id, device } = &request {
         return pairing::claim(db, credential, id, device).await;
@@ -236,27 +318,18 @@ async fn run(db: &Connection, credential: &str, request: Request) -> Result<Valu
         ).await?;
         return Ok(json!(true));
     }
-    let session = db
-        .query(
-            "SELECT account,id FROM device WHERE credential=?",
-            [digest(credential.as_bytes())],
-        )
-        .await?
-        .next()
-        .await?
-        .context("Sign in required")?;
+    let session = device_session(db, credential).await?;
     let account = session.get::<String>(0)?;
     let a = account.as_str();
     let (project, write, owner) = match &request {
-        Request::Resolve { project, .. }
-        | Request::Push { project, .. }
-        | Request::PutChunk { project, .. } => (Some(project), true, false),
+        Request::Resolve { project, .. } | Request::Push { project, .. } => {
+            (Some(project), true, false)
+        }
         Request::StartProjectPairing { project }
         | Request::Conflicts { project, .. }
         | Request::Watch { project, .. }
         | Request::Pull { project, .. }
         | Request::History { project, .. }
-        | Request::GetChunk { project, .. }
         | Request::MissingChunks { project, .. }
         | Request::SnapshotPage { project, .. }
         | Request::Snapshot { project } => (Some(project), false, false),
@@ -267,20 +340,7 @@ async fn run(db: &Connection, credential: &str, request: Request) -> Result<Valu
         _ => (None, false, false),
     };
     if let Some(p) = project {
-        let role = db
-            .query(
-                "SELECT role FROM member WHERE project=? AND account=?",
-                params![p.as_str(), a],
-            )
-            .await?
-            .next()
-            .await?
-            .context("Project access denied")?
-            .get::<String>(0)?;
-        ensure!(
-            (!write || role != "viewer") && (!owner || role == "owner"),
-            "Project access denied"
-        );
+        authorize(db, p, a, write, owner).await?;
     }
     match request {
         Request::Create { project, name } => {
@@ -565,23 +625,6 @@ async fn run(db: &Connection, credential: &str, request: Request) -> Result<Valu
             return Ok(json!(castle_sync::SnapshotPage { through, revisions }));
         }
         Request::Snapshot { project } => return Ok(json!(snapshot(db, &project).await?)),
-        Request::PutChunk {
-            project,
-            digest: hash,
-            data,
-        } => {
-            ensure!(data.len() <= 1_398_104, "Chunk too large");
-            let bytes = STANDARD.decode(data)?;
-            ensure!(
-                digest(&bytes) == hash && bytes.len() <= 1024 * 1024,
-                "Invalid chunk"
-            );
-            db.execute(
-                "INSERT OR IGNORE INTO blob VALUES(?,?,?)",
-                params![project, hash, bytes],
-            )
-            .await?;
-        }
         Request::MissingChunks { project, digests } => {
             ensure!(digests.len() <= 4096, "Too many chunks");
             let mut missing = Vec::new();
@@ -600,19 +643,6 @@ async fn run(db: &Connection, credential: &str, request: Request) -> Result<Valu
                 }
             }
             return Ok(json!(missing));
-        }
-        Request::GetChunk { project, digest } => {
-            let bytes = db
-                .query(
-                    "SELECT data FROM blob WHERE project=? AND digest=?",
-                    params![project, digest],
-                )
-                .await?
-                .next()
-                .await?
-                .context("Missing chunk")?
-                .get::<Vec<u8>>(0)?;
-            return Ok(json!(STANDARD.encode(bytes)));
         }
         Request::Invite { project, role } => {
             ensure!(matches!(role.as_str(), "editor" | "viewer"), "Invalid role");
@@ -701,7 +731,6 @@ async fn run(db: &Connection, credential: &str, request: Request) -> Result<Valu
                 .await?;
         }
         Request::AgentsV1 { .. } => bail!("Agents are ephemeral"),
-        Request::Present { .. } | Request::WatchPresence { .. } => bail!("Presence is ephemeral"),
         Request::PairDevice { .. } | Request::CancelPairing { .. } => {
             bail!("Unexpected sign-in")
         }
@@ -722,6 +751,69 @@ pub async fn handle(db: &mut Connection, credential: &str, request: Request) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn raw_chunks_enforce_integrity_and_membership_checks() -> Result<()> {
+        let storage = turso::Builder::new_local(":memory:").build().await?;
+        let mut db = storage.connect()?;
+        init(&db).await?;
+        let (token, _) = enroll_local(&db, "owner", "Host").await?;
+        let project = "a".repeat(32);
+        handle(
+            &mut db,
+            &token,
+            Request::Create {
+                project: project.clone(),
+                name: "Test".into(),
+            },
+        )
+        .await?;
+        let data = vec![0, 255, 1, 128, 0];
+        let hash = digest(&data);
+        assert!(
+            binary_chunk(&mut db, &token, &project, &hash, Some(vec![0]))
+                .await
+                .is_err()
+        );
+        assert!(
+            binary_chunk(&mut db, &token, &project, &hash, Some(data.clone()))
+                .await?
+                .is_empty()
+        );
+        assert!(
+            binary_chunk(
+                &mut db,
+                &token,
+                &project,
+                &hash,
+                Some(vec![0; castle_sync::MAX_CHUNK_BYTES + 1])
+            )
+            .await
+            .is_err()
+        );
+        db.execute("UPDATE member SET role='viewer'", ()).await?;
+        assert!(
+            binary_chunk(&mut db, &token, &project, &hash, Some(data.clone()))
+                .await
+                .is_err()
+        );
+        assert!(
+            binary_chunk(&mut db, "bad", &project, &hash, None)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            binary_chunk(&mut db, &token, &project, &hash, None).await?,
+            data
+        );
+        db.execute("DELETE FROM member", ()).await?;
+        assert!(
+            binary_chunk(&mut db, &token, &project, &hash, None)
+                .await
+                .is_err()
+        );
+        Ok(())
+    }
 
     #[tokio::test]
     async fn interrupted_enrollment_rolls_back_before_the_next_request() -> Result<()> {

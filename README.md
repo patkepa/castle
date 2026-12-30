@@ -67,10 +67,35 @@ castle project create Journal.castle
 castle project import path/to/markdown-folder Atlas.castle
 castle validate --library Atlas.castle
 castle project copy Atlas.castle Backup.castle
+castle project inspect Atlas.castle
+castle project compact Atlas.castle Smaller.castle
 castle project export Atlas.castle restored-library
 ```
 
 Choose a new destination for each command. Import and export are data-transfer operations. Castle opens and edits `.castle` files only. A closed project or a successful **Save a copy** can be moved by itself. Use the application's copy action while editing. Castle allows one active owner per project and uses a private temporary directory for existing file-based editors. Search indexes and machine-local preferences can be rebuilt or recreated on another machine.
+
+### Migrate an older project
+
+Close the source project before starting. The script accepts `.castle` projects and recovery archives in formats 1–4. Use Python 3.14 with Zstandard support and the v5 CLI from this checkout.
+
+```sh
+cargo xtask build cli
+python3.14 scripts/migrate_project.py Atlas.castle Atlas-v5.castle
+./target/release/castle project inspect Atlas-v5.castle
+```
+
+The script works offline, leaves the original intact and refuses to overwrite a destination. It preserves the project ID, revision, Iroh connection, sync cursor, queued changes, conflicts and offline pins. Remote-only attachments still need their host. Verify the migrated file and continue editing only that file. If the script reports an uncheckpointed journal, keep it with the original and close the project cleanly in the old build.
+
+For projects linked to an old web host, add `--local-copy`. This creates an independent project with a new ID and requires all current attachments on disk. The original retains the sync history and pending queue. The copy contains only the current files.
+
+### Inspect or reduce project size
+
+Close the project before running the CLI. `inspect` prints aggregate byte counts as JSON without filenames or note text. It shows reusable database pages, logical content by category, local attachment chunks, missing chunks and pending edits. These numbers overlap. For example, two references to one image share its stored chunks.
+
+- Use **Save a copy** or `project copy` for an independent file. Castle downloads missing attachments, copies current content including Trash and assigns a new ID. The copy leaves out sync history, pending operations and unused database pages. Review Trash before sharing.
+- Use `project compact` to rebuild your own file offline. It keeps the project ID, sync connection, pending revisions, conflicts and offline pins. Remote-only attachments can still require the host. Verify the new file, then continue editing only one of the two files.
+
+Castle reads and writes only project format 5. Local and synced projects use the same format. Castle compresses text and pending edits when that saves space. Use the [migration script](#migrate-an-older-project) for earlier files. All devices and the host need sync protocol 2.
 
 Open **Sync & devices → Pair device** on your computer, then [scan the QR code on your iPhone or iPad](docs/cloud-sync.md#pair-an-iphone-or-ipad-with-iroh). Castle syncs automatically over Iroh.
 

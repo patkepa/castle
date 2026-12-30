@@ -1100,12 +1100,13 @@ fn live_ink_previews_then_merges_an_incoming_board_without_moving_the_camera(
 
     // A second device draws while our pen is still down.
     let mut other = file.data;
-    let mut stroke = serde_json::to_value(&ink[0]).unwrap();
-    stroke["id"] = json!("other");
-    stroke["points"] = json!("0,0 30,30");
+    let mut stroke = (*ink[0]).clone();
+    stroke.id = "other".into();
+    stroke.points = vec![(0., 0.), (30., 30.)];
+    let saved = crate::ui::ink::Mark::from_preview(&stroke).write(&stroke.id);
     other
         .extensions
-        .insert("castleDrawings".into(), json!([stroke.clone()]));
+        .insert("castleDrawings".into(), json!([saved]));
     client
         .save_canvas(path.clone(), file.revision, other)
         .unwrap();
@@ -1117,7 +1118,7 @@ fn live_ink_previews_then_merges_an_incoming_board_without_moving_the_camera(
             view: LiveView::Canvas {
                 path: path.clone(),
                 cursor: Some((30., 30.)),
-                ink: vec![serde_json::from_value(stroke).unwrap()],
+                ink: vec![stroke.into()],
             },
         }];
         view.apply_runtime_event(

@@ -1,8 +1,4 @@
-CREATE TABLE sync_state (
-    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-    endpoint TEXT NOT NULL,
-    cursor INTEGER NOT NULL DEFAULT 0
-);
+-- Only synced projects need an outbox and remote heads.
 CREATE TABLE sync_entry (
     path TEXT PRIMARY KEY,
     identity TEXT NOT NULL UNIQUE,

@@ -131,6 +131,7 @@ struct DirectoryKey {
 pub struct AppSnapshot {
     pub project_path: PathBuf,
     pub media_base: Option<String>,
+    pub images: castle_project::ImageResolver,
     epoch: SessionEpoch,
     sequence: u64,
     compilation: Arc<CastleCompilation>,
@@ -253,13 +254,15 @@ impl SnapshotIndexes {
 
 impl AppSnapshot {
     fn from_service(epoch: SessionEpoch, service: &CastleService, previous: Option<&Self>) -> Self {
-        Self::new(
+        let mut snapshot = Self::new(
             epoch,
             service.publication_compilation(),
             service.project_library.identity().to_owned(),
             service.project_library.media_base().map(str::to_owned),
             previous,
-        )
+        );
+        snapshot.images = service.project_library.image_resolver();
+        snapshot
     }
 
     fn new(
@@ -288,6 +291,7 @@ impl AppSnapshot {
         Self {
             project_path,
             media_base,
+            images: Default::default(),
             epoch,
             sequence: NEXT_SNAPSHOT_SEQUENCE.fetch_add(1, Ordering::Relaxed),
             compilation,
@@ -413,7 +417,10 @@ impl AppSnapshot {
         }
         let canonical = path.canonicalize().ok()?;
         let expected = root.canonicalize().ok()?.join(relative);
-        (canonical == expected && canonical.is_file()).then_some(canonical)
+        if canonical != expected || !canonical.is_file() {
+            return None;
+        }
+        self.images.resolve(canonical).ok()
     }
 
     pub fn notes_in_section(&self, section: Option<&str>) -> Vec<usize> {
@@ -1203,7 +1210,7 @@ impl LibrarySession {
         let epoch = SessionEpoch::next();
         let search = Arc::new(search::LibrarySearch::new(
             epoch,
-            options.cache_root.join("knowledge"),
+            options.cache_root.clone(),
         ));
         let (command_sender, command_receiver) = mpsc::sync_channel(COMMAND_CAPACITY);
         let (event_sender, event_receiver) = mpsc::sync_channel(EVENT_CAPACITY);
@@ -1273,11 +1280,15 @@ fn run_library_session(
     if send_status(&events, epoch, RuntimeServiceStatus::opening()).is_err() {
         return;
     }
-    let mut service = match CastleService::open(ServiceOptions {
-        library_root: options.library_root,
-        repository_root: options.repository_root,
-        daemon_cache: None,
-    }) {
+    let cache = search::derived_path(&options.cache_root, &options.library_root);
+    let mut service = match CastleService::open_app(
+        ServiceOptions {
+            library_root: options.library_root,
+            repository_root: options.repository_root,
+            daemon_cache: None,
+        },
+        &cache,
+    ) {
         Ok(service) => service,
         Err(reason) => {
             let _ = send_status(&events, epoch, RuntimeServiceStatus::unavailable(&reason));
@@ -1395,7 +1406,12 @@ fn run_library_session(
                 }
             }
             LibraryCommand::ReadSource { note_id, reply } => {
-                send_reply(reply, service.read_source(&note_id));
+                send_reply(
+                    reply,
+                    service
+                        .prepare_editor(&note_id)
+                        .and_then(|()| service.read_source(&note_id)),
+                );
             }
             LibraryCommand::RunCreationAction { action, reply } => {
                 let result = service.commit_write(|service| service.run_creation_action(action));
@@ -1508,7 +1524,9 @@ fn run_library_session(
                 change,
                 reply,
             } => {
-                let result = service.commit_write(|service| service.save_note(input, change));
+                let result = service.commit_note_write(&input.note_id.clone(), |service| {
+                    service.save_note(input, change)
+                });
                 updates.finish_mutation(&service, reply, result);
             }
             LibraryCommand::ReadCalendarEvent { note_id, reply } => {
@@ -1524,7 +1542,9 @@ fn run_library_session(
                 updates.finish_mutation(&service, reply, result);
             }
             LibraryCommand::SaveSource { input, reply } => {
-                let result = service.commit_write(|service| service.save_source(input));
+                let result = service.commit_note_write(&input.note_id.clone(), |service| {
+                    service.save_source(input)
+                });
                 updates.finish_mutation(&service, reply, result);
             }
             LibraryCommand::CreateSource { input, reply } => {
@@ -1662,7 +1682,6 @@ fn run_library_session(
             LibraryCommand::Shutdown => break,
         }
     }
-
     let _ = send_status(
         &events,
         epoch,

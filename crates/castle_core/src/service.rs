@@ -74,25 +74,58 @@ pub struct CastleService {
     writes: Option<writes::Writes>,
 }
 
+fn count_deferred(library: &castle_project::Library, compilation: &mut CastleCompilation) {
+    if library.has_deferred_notes() {
+        for folder in &mut compilation.knowledge_base.folders {
+            let mut path = library.root().join(&folder.section_id);
+            path.extend(&folder.directory);
+            folder.entry_count += library.deferred_count(&path);
+        }
+    }
+}
+
 impl CastleService {
     pub fn open(options: ServiceOptions) -> Result<Self> {
+        Self::open_mode(options, None)
+    }
+
+    pub fn open_app(options: ServiceOptions, cache: &Path) -> Result<Self> {
+        anyhow::ensure!(
+            options.daemon_cache.is_none(),
+            "File clients need a complete working tree"
+        );
+        Self::open_mode(options, Some(cache))
+    }
+
+    fn open_mode(options: ServiceOptions, cache: Option<&Path>) -> Result<Self> {
         let library_root = options.library_root.canonicalize().with_context(|| {
             format!(
                 "could not resolve Castle library {}",
                 options.library_root.display()
             )
         })?;
-        let (project_library, sources) =
-            castle_project::Library::open_live_with_sources(&library_root)?;
+        let (project_library, sources, modified) = if cache.is_some() {
+            let (library, initial) = castle_project::Library::open_app(&library_root)?;
+            (library, initial.sources, initial.modified)
+        } else {
+            let (library, sources) =
+                castle_project::Library::open_live_with_sources(&library_root)?;
+            (library, sources, BTreeMap::new())
+        };
         let library_root = project_library.root().to_owned();
         let repository_root = options
             .repository_root
             .canonicalize()
             .unwrap_or(options.repository_root);
-        let compilation = compile_library(&CompileOptions {
-            source_overrides: sources,
-            ..CompileOptions::for_library(&project_library, &repository_root)
-        })?;
+        let mut compilation = crate::compiler::compile_initial(
+            std::borrow::Cow::Owned(CompileOptions {
+                source_overrides: sources,
+                ..CompileOptions::for_library(&project_library, &repository_root)
+            }),
+            &modified,
+            cache,
+        )?;
+        count_deferred(&project_library, &mut compilation);
         let snapshots = if let Some(cache) = options.daemon_cache {
             fs::create_dir_all(&cache)?;
             let snapshots = SnapshotOptions {
@@ -214,6 +247,7 @@ impl CastleService {
     }
 
     pub fn refresh(&mut self) -> Result<()> {
+        self.project_library.materialize_all()?;
         let compilation = compile_library(&CompileOptions::for_library(
             &self.project_library,
             &self.repository_root,
@@ -1478,7 +1512,8 @@ impl CastleService {
         Ok(())
     }
 
-    fn publish(&mut self, compilation: CastleCompilation) -> Result<()> {
+    fn publish(&mut self, mut compilation: CastleCompilation) -> Result<()> {
+        count_deferred(&self.project_library, &mut compilation);
         if let Some(snapshots) = &self.snapshots {
             write_snapshot(&compilation, snapshots)?;
             self.publication_base

@@ -29,10 +29,11 @@ pub(super) fn canvas_image(
     );
     let state = window.use_keyed_state(key, cx, |_, cx| {
         let root = library.library_root().to_owned();
+        let images = library.images.clone();
         let relative = relative.to_owned();
         let pending = cx
             .background_executor()
-            .spawn(async move { resolve_canvas_media(&root, &relative) });
+            .spawn(async move { images.resolve(resolve_canvas_media(&root, &relative)?) });
         cx.spawn(async move |state, cx| {
             let image = match pending.await {
                 Ok(path) => CanvasImage::Ready(path),
@@ -270,7 +271,9 @@ impl CastleApp {
         if !file.starts_with("assets/") {
             self.canvas.error = Some("Import this media into the project to open it.".into());
         } else {
-            match resolve_canvas_media(library.library_root(), file) {
+            match resolve_canvas_media(library.library_root(), file)
+                .and_then(|path| library.images.resolve(path))
+            {
                 Ok(path) => {
                     self.canvas.error = None;
                     cx.open_with_system(&path);

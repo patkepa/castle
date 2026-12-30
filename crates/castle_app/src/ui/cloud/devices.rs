@@ -183,7 +183,7 @@ impl CastleApp {
                     Some(others.remove(index))
                 });
                 let online = panel.connection == Connection::Online
-                    && (d.current || d.online == Some(true) || peer.is_some());
+                    && (d.current || d.online || peer.is_some());
                 (d, peer, online)
             })
             .collect();
@@ -240,7 +240,7 @@ impl CastleApp {
             let id = device.id.clone();
             let label = device.label.clone();
             let title = panel.device_title(device);
-            let kind = device.kind.as_deref().unwrap_or(&device.label);
+            let kind = device.kind.as_str();
             let details = if device.current && kind == label {
                 "This device".into()
             } else if device.current {
@@ -260,8 +260,6 @@ impl CastleApp {
                 ("Unknown", MUTED)
             } else if online {
                 ("Online", SUCCESS)
-            } else if device.online.is_none() {
-                ("Paired", MUTED)
             } else {
                 ("Offline", WAITING)
             };
@@ -432,14 +430,14 @@ mod tests {
                     .map(|(name, kind, online, current)| CloudDevice {
                         label: name.into(),
                         id: kind.into(),
-                        kind: Some(kind.into()),
-                        online: Some(online),
+                        kind: kind.into(),
+                        online,
                         current,
                     })
                     .collect();
                     let mut duplicate = panel.devices[1].clone();
                     duplicate.id = "abcdef123456".into();
-                    duplicate.online = Some(false);
+                    duplicate.online = false;
                     panel.devices.push(duplicate);
                     assert_eq!(
                         panel.device_title(&panel.devices[3]),

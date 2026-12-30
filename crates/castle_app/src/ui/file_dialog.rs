@@ -210,11 +210,9 @@ impl CastleApp {
                         let Some(path) = paths.into_iter().next() else {
                             return;
                         };
-                        let local_changes = recovery && path.is_file()
-                            && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("json"));
-                        if !castle_runtime::is_project(&path) && !local_changes {
+                        if !castle_runtime::is_project(&path) {
                             this.show_project_notice(if recovery {
-                                "Choose a .castle recovery archive or JSON export."
+                                "Choose a .castle recovery archive."
                             } else {
                                 "Choose an existing .castle file."
                             }, cx);

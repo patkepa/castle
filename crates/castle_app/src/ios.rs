@@ -40,12 +40,6 @@ fn prepare_library(source: &Path, app_data: &Path, library: &Path) -> Result<()>
     }
 
     fs::create_dir_all(app_data)?;
-    let legacy = app_data.join("library");
-    if legacy.is_dir() {
-        return castle_runtime::import_project(&legacy, library)
-            .context("Could not upgrade Castle's existing library");
-    }
-
     castle_runtime::install_sample_project(source, library)
         .context("Could not install the sample project")
 }
