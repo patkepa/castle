@@ -18,6 +18,7 @@ mod folder_removal;
 mod form_factor;
 mod haptics;
 pub(crate) mod icons;
+mod inbox;
 mod ink;
 #[cfg(target_os = "macos")]
 mod keyboard_focus;
@@ -167,6 +168,8 @@ pub struct CastleApp {
     /// The iPhone Search tab's field and results.
     phone_search: Option<phone::PhoneSearch>,
     view_settings: view_settings::ViewSettings,
+    inbox: inbox::Inbox,
+    inbox_focus: FocusHandle,
     coding: coding::Coding,
     remote_agents: remote_agents::RemoteAgents,
     dictation: dictation::Dictation,
@@ -337,6 +340,8 @@ impl CastleApp {
             search_unfolding: Default::default(),
             phone_search: on_phone.then(|| phone::PhoneSearch::new(brick, cx)),
             view_settings: view_settings::ViewSettings::new(cx),
+            inbox: Default::default(),
+            inbox_focus: cx.focus_handle(),
             coding: coding::Coding::default(),
             remote_agents: Default::default(),
             search_index_update: None,
@@ -382,6 +387,12 @@ impl CastleApp {
         let previous_pin_count = self.library_state.preferences().pinned_note_ids.len();
         let settings_changed = matches!(event, RuntimeEvent::ViewPreferencesChanged { .. });
         let content_changed = matches!(event, RuntimeEvent::ContentChanged { .. });
+        let before_sync = match &event {
+            RuntimeEvent::ContentChanged { synced: true, .. } => {
+                self.library_state.snapshot().cloned()
+            }
+            _ => None,
+        };
         if self.library_state.apply(event) {
             // Pinning appends to the list. Don't replay existing pins on open.
             let pinned = &self.library_state.preferences().pinned_note_ids;
@@ -392,6 +403,9 @@ impl CastleApp {
                 self.mark_pinned_note(id.clone(), cx);
             }
             if opened_library.is_some() || content_changed {
+                if let (Some(before), Some(after)) = (before_sync, self.library_state.snapshot()) {
+                    self.inbox.receive_changes(&before, after);
+                }
                 self.sync_task_reminders(false, cx);
                 self.update_search_index(cx);
             }
@@ -645,6 +659,7 @@ impl CastleApp {
         self.library_creation = None;
         self.pending_library_folder = None;
         self.library_context = None;
+        self.inbox = Default::default();
         self.library_context_feedback = None;
         self.library_context_timer = None;
         self.search_palette = None;

@@ -460,7 +460,7 @@ impl CastleApp {
         div()
             .id("document-tabs")
             // The names of the sections make room for a tab in a narrow window.
-            .min_w(px(DROP_WIDTH + GAP))
+            .min_w(px(38.))
             .flex_1()
             .h_full()
             .flex()
@@ -493,7 +493,10 @@ impl CastleApp {
                     }))
                     .id("tab-drop")
                     .flex_1()
-                    .min_w(px(if dragging { DROP_WIDTH } else { 12. }))
+                    .min_w(px(12.))
+                    .when(dragging, |space| {
+                        space.w(px(DROP_WIDTH)).max_w(gpui::relative(1.))
+                    })
                     .child(space)
                     .when(dragging, |space| {
                         space

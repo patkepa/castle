@@ -8,6 +8,7 @@ mod changes;
 mod commands;
 mod composer;
 mod header;
+mod inbox;
 mod library;
 #[cfg(target_os = "macos")]
 mod open_in;

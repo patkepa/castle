@@ -76,7 +76,7 @@ impl CastleApp {
         let tabs = reserved > 0.;
         let document = self.selected_document_tab();
         let tablet = self.on_tablet();
-        let names = width >= NAMES_MIN_WIDTH + reserved;
+        let names = width >= NAMES_MIN_WIDTH + reserved + f32::from(self.metrics().course) + GAP;
         let roomy = width >= if tablet { 520. } else { ROOMY_MIN_WIDTH };
         let active = self.library_state.snapshot().is_some();
         let named = width >= PROJECT_NAME_MIN_WIDTH + reserved;
@@ -106,6 +106,7 @@ impl CastleApp {
                     // drop target and search stay on screen.
                     div()
                         .id("scrollable-apps")
+                        .when(!tabs && !names, |apps| apps.flex_1())
                         .h_full()
                         .min_w(px(40.))
                         .overflow_x_scroll()
@@ -125,17 +126,14 @@ impl CastleApp {
                 bar.child(self.search_stone(!tabs && names, window, cx))
                     .when(width >= NAMES_MIN_WIDTH, |bar| {
                         bar.child(
-                            div()
-                                .relative()
+                            self.brick
+                                .slab()
                                 .h_full()
                                 .flex_none()
-                                .child(self.brick.stone(None).corners(Corners {
-                                    top_right: brick::OUTER_CORNER,
-                                    ..Corners::all(brick::CORNER)
-                                }))
                                 .child(self.presence_badge(cx)),
                         )
                     })
+                    .child(self.inbox_button(cx))
             })
     }
 
@@ -530,6 +528,7 @@ pub(super) mod tests {
     use super::*;
     use crate::ui::{form_factor::FormFactor, people};
 
+    mod inbox;
     mod phone;
     mod tablet;
 

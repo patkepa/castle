@@ -68,6 +68,21 @@ uses the same theme with bottom tabs and per-tab history. Use
 [`self.metrics()` and `self.policy()`](crates/castle_app/src/ui/form_factor.rs)
 for device sizes and behavior.
 
+## Inbox
+
+Keep the [Inbox](crates/castle_app/src/ui/inbox/view.rs) in a square stone
+at the far right of the top bar. Give it the outside corner. Keep its icon
+in place when activity arrives and expose the count in the button label.
+Show a brief preview beneath the button. Opening the preview must never
+make a decision.
+
+Open the inbox as a right sidebar over the page, preserving the page width
+and focus. Use one stone for each notification, with the source icon and
+short status above the title. Keep all actions visible without hover.
+An approval must identify the chat, show the full request and warn about
+workspace access. Only an explicit choice of **Allow once** grants access.
+Keep the default keyboard focus away from that action.
+
 ## Touch navigation
 
 - On iPhone, put a named Back button or the destination menu in the

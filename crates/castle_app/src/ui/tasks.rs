@@ -8,7 +8,7 @@ mod ordering;
 mod phone;
 mod presentation;
 mod recovery;
-mod reminders;
+pub(super) mod reminders;
 mod transitions;
 pub(crate) use reminders::install_task_notifications;
 pub(super) mod relations;

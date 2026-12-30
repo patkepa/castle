@@ -2,8 +2,9 @@
 //! including changes received from another replica, never from a form draft.
 use std::{collections::BTreeMap, path::Path, time::Duration};
 
-use castle_runtime::{Task, source_revision};
-use chrono::{Local, NaiveDate, NaiveTime, TimeDelta, TimeZone};
+use crate::ui::inbox::{self, project_key};
+use castle_runtime::Task;
+use chrono::{Local, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, TimeZone};
 use gpui::{Context, Div, Subscription, Window, div, prelude::*, rgb};
 use gpui_kit::component::{
     Sizable,
@@ -32,9 +33,13 @@ struct Plan {
 struct Reminder {
     title: String,
     at: i64,
+    calendar: bool,
 }
 
-fn fire_time(task: &Task, zone: &impl TimeZone) -> Option<i64> {
+pub(in crate::ui) fn task_schedule(
+    task: &Task,
+    zone: &impl TimeZone,
+) -> Option<(NaiveDateTime, i64)> {
     if task.status.is_closed() {
         return None;
     }
@@ -45,9 +50,12 @@ fn fire_time(task: &Task, zone: &impl TimeZone) -> Option<i64> {
     } else {
         NaiveTime::parse_from_str(&task.target_time, "%H:%M").ok()?
     };
-    let local = date
-        .and_time(time)
-        .checked_sub_signed(TimeDelta::minutes(i64::from(offset)))?;
+    let due = date.and_time(time);
+    let local = due.checked_sub_signed(TimeDelta::minutes(i64::from(offset)))?;
+    Some((due, local_timestamp(local, zone)?))
+}
+
+pub(in crate::ui) fn local_timestamp(local: NaiveDateTime, zone: &impl TimeZone) -> Option<i64> {
     // Use the first occurrence of an ambiguous time, or the first available
     // minute after a spring-forward gap.
     (0..=180).find_map(|minutes| {
@@ -58,21 +66,20 @@ fn fire_time(task: &Task, zone: &impl TimeZone) -> Option<i64> {
     })
 }
 
-fn reminder_plan(project: &Path, tasks: &[Task]) -> Plan {
-    let identity = source_revision(&format!("{:?}", project.as_os_str()));
-    let prefix = format!("castle.task.{identity}.");
-    let items = tasks
-        .iter()
-        .filter_map(|task| {
-            let at = fire_time(task, &Local)?;
-            let key = format!("{prefix}{}", source_revision(&task.id));
-            Some((
+fn reminder_plan<'a>(project: &Path, reminders: impl Iterator<Item = &'a inbox::Reminder>) -> Plan {
+    // Preserve the existing task identifiers, including OS-snoozed alerts.
+    let prefix = format!("castle.task.{}.", project_key(project));
+    let items = reminders
+        .map(|item| {
+            let key = format!("{prefix}{}", item.key);
+            (
                 key,
                 Reminder {
-                    title: task.title.clone(),
-                    at,
+                    title: item.title.clone(),
+                    at: item.at,
+                    calendar: item.calendar,
                 },
-            ))
+            )
         })
         .collect();
     Plan { prefix, items }
@@ -101,7 +108,12 @@ impl CastleApp {
         let Some(library) = self.library_state.snapshot() else {
             return;
         };
-        let plan = reminder_plan(&library.project_path, &library.tasks);
+        self.inbox.schedule(
+            library,
+            self.launcher.cache_root(),
+            Local::now().timestamp(),
+        );
+        let plan = reminder_plan(&library.project_path, self.inbox.system_reminders());
         let state = &mut self.tasks.reminders;
         // Refresh Today and the phone badge even when Calendar is closed.
         if state.clock.is_none() {
@@ -109,15 +121,17 @@ impl CastleApp {
             state.clock = Some(cx.spawn(async move |this, cx| {
                 let mut day = Local::now().date_naive();
                 loop {
-                    background.timer(Duration::from_secs(60)).await;
-                    let today = Local::now().date_naive();
-                    if today == day {
-                        continue;
-                    }
-                    day = today;
+                    let wait = 60 - Local::now().timestamp().rem_euclid(60);
+                    background.timer(Duration::from_secs(wait as u64)).await;
+                    let now = Local::now();
                     if this
                         .update(cx, |this, cx| {
-                            this.sync_task_reminders(true, cx);
+                            if day != now.date_naive() {
+                                day = now.date_naive();
+                                this.sync_task_reminders(true, cx);
+                            } else {
+                                this.inbox.tick(now.timestamp());
+                            }
                             cx.notify();
                         })
                         .is_err()
@@ -137,17 +151,17 @@ impl CastleApp {
             let _ = this.update(cx, |this, cx| {
                 this.tasks.reminders.notice = match status {
                     0 => None,
-                    1 => Some("Allow Castle notifications in Settings to receive task reminders."),
-                    2 => Some("Open the Castle app bundle to receive task reminders."),
+                    1 => Some("Allow Castle notifications in Settings to receive reminders."),
+                    2 => Some("Open the Castle app bundle to receive system reminders."),
                     4 => Some("Only the nearest reminders fit. Reopen Castle to schedule more."),
-                    _ => Some("Castle couldn’t schedule all task reminders."),
+                    _ => Some("Castle couldn’t schedule all reminders."),
                 };
                 cx.notify();
             });
         }));
     }
 
-    pub(super) fn task_reminder_notice(&self, cx: &mut Context<Self>) -> Option<Div> {
+    pub(in crate::ui) fn task_reminder_notice(&self, cx: &mut Context<Self>) -> Option<Div> {
         let text = self.tasks.reminders.notice?;
         Some(
             div()
@@ -231,6 +245,7 @@ mod tests {
 
     #[test]
     fn task_reminders_use_local_time_midnight_offsets_and_cancel_on_completion() {
+        let fire_time = |task: &Task, zone: &Utc| task_schedule(task, zone).map(|(_, at)| at);
         let mut task = Task {
             id: "id".into(),
             target_date: "2026-12-24".into(),
@@ -247,8 +262,9 @@ mod tests {
         task.target_time = "00:05".into();
         task.reminder_minutes = Some(15);
         assert_eq!(fire_time(&task, &Utc), Some(at(23, 23, 50)));
-        let plan =
-            |path: &str, task: &Task| reminder_plan(Path::new(path), std::slice::from_ref(task));
+        let plan = |path: &str, task: &Task| {
+            reminder_plan(Path::new(path), inbox::Reminder::task(task).iter())
+        };
         assert_eq!(plan("one", &task).items.len(), 1);
         assert_ne!(plan("one", &task).prefix, plan("two", &task).prefix);
         task.status = TaskStatus::InReview;

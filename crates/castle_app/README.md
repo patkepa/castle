@@ -22,6 +22,40 @@ to browse other items at that level. With a menu open, hover over another
 name to switch levels. Choose **Open** to go up to that folder, or
 **Shift-click** its name to go there directly. **Esc** closes the menu.
 
+## Inbox
+
+Use the **Inbox** icon at the far right of the top bar. A small mark means
+there’s something to review. A short preview opens the same
+[Brick sidebar](../../DESIGN.md#inbox). Close it with **×**, Escape or a
+click outside.
+
+See the inbox in a [wide window](../../docs/screenshots/castle-inbox-1240.png)
+or a [narrow window](../../docs/screenshots/castle-inbox-350.png).
+
+- **Agents** shows requests and unread results. Review the chat, working
+  folder and command or change before choosing **Allow once** or **Decline**.
+  Answer questions in **Open chat**. A decision in the inbox leaves the
+  current draft in place. On a paired iPad or iPhone, choose **Review request**
+  to load the full request from the Mac. This requires **Control + approve**.
+  After connecting through Agents or Inbox, Castle keeps watching for
+  requests while the project is in the foreground.
+- **Calendar** shows a reminder 15 minutes before an event, including each
+  weekly occurrence. **Open event** goes to that occurrence.
+- **Tasks** uses each task’s [Reminder](../../docs/tasks.md#repeats-and-reminders).
+  To try it, set a task due in two minutes and choose **At due time**.
+- Newly synced tasks and events appear when they arrive in an open project.
+  Opening a project or creating a record yourself doesn't announce it as new.
+
+Reminders and synced additions stay for 24 hours. **Snooze 10 min** brings
+a reminder back later. **Dismiss** leaves the task or event unchanged.
+These choices are local to this device and project.
+
+In the packaged app, turn on **System alerts for events** in the inbox to
+receive calendar alerts outside Castle. Allow notifications on the device.
+Castle schedules the next four weeks when the project opens and refreshes
+the schedule as it changes. The device shares space for 60 alerts across
+projects. In development, the inbox works without a signed app bundle.
+
 ## iPad controls
 
 - Swipe left with three fingers anywhere in the workspace to open the next

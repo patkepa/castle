@@ -7,6 +7,7 @@ use std::{fs, path::Path, time::Duration};
 
 mod agents;
 mod header;
+mod inbox;
 mod projects;
 mod review;
 mod start;

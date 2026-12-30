@@ -287,6 +287,22 @@ fn visit_event<'a>(
     }
 }
 
+/// Use the same recurrence and midnight rules for reminders and the grid.
+pub(in crate::ui) fn event_starts(
+    event: &CalendarEvent,
+    first: NaiveDate,
+    last: NaiveDate,
+    mut visit: impl FnMut(NaiveDateTime),
+) {
+    visit_event(event, ItemKind::Event, first, last, |day, item| {
+        if item.starts_here
+            && let Some(time) = day.and_hms_opt(item.start / 60, item.start % 60, 0)
+        {
+            visit(time);
+        }
+    });
+}
+
 fn visit_items<'a>(
     events: impl IntoIterator<Item = &'a CalendarEvent>,
     tasks: &'a [Task],

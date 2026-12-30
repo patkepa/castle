@@ -23,6 +23,7 @@ pub(in crate::ui) struct TopBar {
     back: Option<(SharedString, ClickHandler)>,
     actions: Vec<AnyElement>,
     compact: Option<Div>,
+    inbox: Div,
 }
 
 impl CastleApp {
@@ -42,6 +43,7 @@ impl CastleApp {
             back: None,
             actions: Vec::new(),
             compact,
+            inbox: self.inbox_button(cx),
         };
         let destination = self
             .phone_search_origin()
@@ -167,5 +169,6 @@ impl RenderOnce for TopBar {
             .when(insets.ime.bottom <= insets.safe_area.bottom, |bar| {
                 bar.children(self.compact)
             })
+            .child(self.inbox)
     }
 }

@@ -53,6 +53,10 @@ The next snapshot carries the last accepted ticket and thread. An uncertain
 command is never queued for automatic delivery.
 
 One foreground watch per view waits for a change or a five-second heartbeat.
+After connecting, the [Inbox](../crates/castle_app/README.md#inbox)
+keeps watching thread summaries across tabs. Choose **Review request** to
+load the selected thread and act on its current request. The inbox uses the
+same grant, one-use ticket and request checks as Agents.
 On return from [iOS suspension](https://developer.apple.com/forums/thread/799259)
 the client requests a fresh view. Drafts remain in memory on the device.
 Agents data stays out of project files, sync revisions, presence and exports.
