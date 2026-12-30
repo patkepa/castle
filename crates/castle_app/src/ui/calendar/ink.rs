@@ -113,6 +113,38 @@ impl CalendarInk {
         })
     }
 
+    fn event_range(&self, view: View, trace: &ink::Trace) -> Option<Selection> {
+        let ((x, y), (r, b)) = trace.extents();
+        let start = point(px(x as f32), px(y as f32));
+        let end = point(px(r as f32), px(b as f32));
+        let (pin, frame) = self.nearest(view, start)?;
+        if pin.strip == Strip::Hours {
+            let slot = |at: Pixels| {
+                let minutes = f64::from(f32::from(at - frame.origin.y)) / frame.scale.1;
+                let step = model::SLOT_MINUTES;
+                Spot::Slot(
+                    pin.date,
+                    ((minutes as u32 / step) * step).min(DAY_END - step),
+                )
+            };
+            return Some(Selection::between(slot(start.y), slot(end.y - px(0.5))));
+        }
+        let days = self.regions.borrow();
+        let touched = days
+            .iter()
+            .filter(|(p, region)| {
+                p.view == view
+                    && p.strip == pin.strip
+                    && (region.area.contains(&start)
+                        || region.area.contains(&end)
+                        || Bounds::from_corners(start, end).contains(&region.area.center()))
+            })
+            .map(|(p, _)| p.date);
+        let first = touched.clone().min().unwrap_or(pin.date);
+        let last = touched.max().unwrap_or(pin.date);
+        Some(Selection::between(Spot::Day(first), Spot::Day(last)))
+    }
+
     fn frame_of(&self) -> impl Fn(&Pin) -> Option<Frame> + use<> {
         let regions = self.regions.clone();
         move |pin| regions.borrow().get(pin).map(|region| region.frame)
@@ -174,7 +206,7 @@ impl CalendarInk {
     /// A stroke can run across strips. The hours keep their own clip so
     /// scrolling them never moves ink onto a fixed heading.
     pub(super) fn overlay(&self, view: View) -> impl IntoElement + use<> {
-        let picture = self.layer.picture(|pin| pin.view == view);
+        let picture = self.layer.picture(&self.tools, |pin| pin.view == view);
         let regions = self.regions.clone();
         let frame_of = self.frame_of();
         canvas(
@@ -186,7 +218,7 @@ impl CalendarInk {
                     }
                 }
             },
-            move |_, (), window, _| picture.paint(frame_of, window),
+            move |_, (), window, cx| picture.paint(frame_of, window, cx),
         )
         .absolute()
         .inset_0()
@@ -204,6 +236,8 @@ impl CastleApp {
         let period = matches!(self.route, Route::Calendar { .. }).then(|| self.calendar.period());
         if self.calendar_ink.shown != period {
             self.calendar_ink.shown = period;
+            self.calendar_ink.tools.deselect();
+            self.calendar_ink.layer.cancel();
             // Undo would change ink that is no longer in view.
             self.calendar_ink.layer.forget_steps();
         }
@@ -260,11 +294,13 @@ impl CastleApp {
 
     /// Other devices may have changed the files.
     pub(in crate::ui) fn read_calendar_ink_again(&mut self) {
+        self.calendar_ink.tools.deselect();
         self.ink_saves.invalidate();
         self.calendar_ink.months.clear();
     }
 
     pub(in crate::ui) fn reload_calendar_ink(&mut self, month: &str, message: String) {
+        self.calendar_ink.tools.deselect();
         self.calendar_ink.months.remove(month);
         self.calendar_ink.layer.forget_steps();
         self.calendar.error = Some(message);
@@ -282,6 +318,7 @@ impl CastleApp {
             self.calendar.clear_selection();
             self.calendar.hovered_slot = None;
             self.calendar.error = None;
+            self.calendar_ink.tools.styles = self.ink_styles();
             self.calendar_ink.tools.tool = Some(Tool::Draw(ink::Kind::Pen));
             self.calendar_ink.focus.focus(window, cx);
         }
@@ -331,7 +368,15 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) {
         self.calendar_ink.layer.cancel();
-        self.calendar_ink.tools.apply(action);
+        if let Action::Edit(edit) = action {
+            let ink = &mut self.calendar_ink;
+            let frame = ink.frame_of();
+            let change = ink.layer.edit(&mut ink.tools, edit, frame);
+            self.save_calendar_ink(change, cx);
+        } else {
+            self.calendar_ink.tools.apply(action);
+            self.save_ink_styles(cx);
+        }
         self.calendar_ink.focus.focus(window, cx);
         cx.notify();
     }
@@ -408,8 +453,19 @@ impl CastleApp {
             Pointer::Move(nib) => ink.layer.extend(at, false, nib, frame_of),
             #[cfg(any(target_os = "ios", test))]
             Pointer::Correct(nib) => ink.layer.correct(nib),
+            Pointer::Up if ink.tools.tool == Some(Tool::Event) => {
+                if let Some(trace) = ink.layer.take_trace(at)
+                    && let Some(selection) = ink.event_range(view, &trace)
+                {
+                    self.new_calendar_event(selection, window, cx);
+                }
+            }
+            Pointer::Up if ink.tools.tool == Some(Tool::Laser) => {
+                ink.layer.release_laser(at, &ink.tools, cx);
+            }
             Pointer::Up => {
-                let change = ink.layer.finish(at, frame_of, |_| None);
+                let change = ink.layer.finish(at, frame_of, |_| None, &mut ink.tools);
+                self.save_ink_styles(cx);
                 self.save_calendar_ink(change, cx);
             }
             Pointer::Cancel => {
@@ -422,6 +478,7 @@ impl CastleApp {
 
     fn step_calendar_ink(&mut self, forward: bool, cx: &mut Context<Self>) {
         self.calendar_ink.layer.cancel();
+        self.calendar_ink.tools.deselect();
         let change = self.calendar_ink.layer.step(forward);
         self.save_calendar_ink(change, cx);
         cx.notify();

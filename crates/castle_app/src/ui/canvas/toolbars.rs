@@ -344,11 +344,7 @@ impl CastleApp {
                 Palette::Elements => (bar.children(self.placement_tools(active, side, cx)), None),
                 Palette::Drawing => (
                     bar.children(ink.buttons(side)),
-                    ink.settings(
-                        rail.settings_room(room, &layout.insets),
-                        &self.library_state.preferences().saved_drawing_colors,
-                        cx,
-                    ),
+                    ink.settings(rail.settings_room(room, &layout.insets), self, cx),
                 ),
             };
             let bar = Dock::rail(&dock, bar.child(close), saved[i], other, self, cx)

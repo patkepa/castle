@@ -1,5 +1,6 @@
 //! A gesture with both ends on one card belongs to its content. All other
 //! strokes sit above the board. Only a completed gesture edits the document.
+mod picker;
 mod storage;
 mod widget;
 use storage::{Erasures, Stored};
@@ -12,7 +13,9 @@ use widget::{Clip, Widget};
 
 pub(super) use super::super::ink::Tool;
 use super::{
-    super::ink::{self, Action, Eraser, Erasure, Kind, Mark, Nib, Pointer, Tools},
+    super::ink::{
+        self, Action, Eraser, Erasure, Kind, Mark, Nib, Pointer, Selection, Tools, Trace,
+    },
     CastleApp, JsonCanvas, OpenCanvas,
     geometry::Rect,
     gestures::SurfaceGesture,
@@ -32,6 +35,7 @@ use std::{
 /// The board's ink, and the tools it is drawn with.
 pub(super) struct Drawing {
     tools: Tools,
+    images: picker::Images,
     // Preserve the original index, even for files with unsupported items.
     marks: Vec<Rc<Stored>>,
     pub(super) ids: std::collections::HashSet<String>,
@@ -57,6 +61,7 @@ impl Drawing {
     pub(super) fn new(data: &JsonCanvas) -> Self {
         let mut drawing = Self {
             tools: Tools::default(),
+            images: Default::default(),
             marks: Vec::new(),
             ids: Default::default(),
             widgets: HashMap::new(),
@@ -85,7 +90,7 @@ impl Drawing {
 pub(super) enum Draft {
     Draw {
         id: String,
-        mark: Mark,
+        mark: Box<Trace>,
         start: Option<String>,
     },
     Erase {
@@ -103,9 +108,8 @@ impl Draft {
         last: bool,
         nib: Option<Nib>,
     ) {
-        let zoom = board.viewport.zoom;
         match self {
-            Self::Draw { mark, .. } => mark.extend_scaled(to, (zoom, zoom), last, nib),
+            Self::Draw { mark, .. } => mark.extend(to, last, nib),
             Self::Erase {
                 previous,
                 eraser,
@@ -205,12 +209,16 @@ impl OpenCanvas {
         self.drawing.dismiss_panel();
         let start = self.canvas_world_point(Some(position));
         let mut draft = match tool {
-            Tool::Draw(kind) => Draft::Draw {
-                id: self.unique_id("drawing"),
+            _ if tool != Tool::Erase => Draft::Draw {
+                id: if tool == Tool::Laser {
+                    format!("laser-{}", uuid::Uuid::new_v4())
+                } else {
+                    self.unique_id("drawing")
+                },
                 start: self.widget_at(start).map(|node| node.id.clone()),
-                mark: self.drawing.mark(kind, self.viewport.zoom, start, nib),
+                mark: Box::new(self.drawing.trace(start, self.viewport.zoom, nib)),
             },
-            Tool::Erase => Draft::Erase {
+            _ => Draft::Erase {
                 previous: start,
                 eraser: self.drawing.eraser(self.viewport.zoom),
                 edits: Erasures::default(),
@@ -279,17 +287,29 @@ impl OpenCanvas {
             .cloned()
             .collect::<Vec<_>>();
         let preview = match draft {
-            Some(Draft::Draw { mark, .. }) => Some(mark.clone()),
+            Some(Draft::Draw { mark, .. }) => {
+                Some((mark.tool, mark.preview_mark(&self.drawing.selection)))
+            }
             _ => None,
         };
+        let selected = self.drawing.selection.bounds.get();
+        let lasers = self.drawing.lasers.clone();
         canvas(
             |_, _, _| (),
-            move |bounds, (), window, _| {
+            move |bounds, (), window, cx| {
                 for stored in visible {
                     stored.mark.paint(view, bounds.origin, window);
                 }
-                if let Some(mark) = preview {
-                    mark.paint(view, bounds.origin, window);
+                lasers.paint(view, bounds.origin, window, cx);
+                if let Some(rect) = selected {
+                    Selection::paint(rect, view, bounds.origin, window);
+                }
+                if let Some((tool, mark)) = preview {
+                    if tool == Tool::Laser {
+                        mark.paint_laser(view, bounds.origin, window);
+                    } else {
+                        mark.paint(view, bounds.origin, window);
+                    }
                 }
             },
         )
@@ -309,12 +329,23 @@ impl CastleApp {
         if let Action::Tool(tool) = action {
             return self.choose_drawing_tool(tool, window, cx);
         }
-        let current = |this: &Self| this.canvas.active.as_ref().and_then(|a| a.drawing.tool);
-        let select = match (action, current(self)) {
-            (Action::Eraser, _) => Some(Tool::Erase),
-            (Action::Palette, None | Some(Tool::Erase)) | (Action::Size, None) => {
-                Some(Tool::Draw(Kind::Pen))
+        if let Action::Edit(edit) = action {
+            if let Some(board) = &mut self.canvas.active {
+                board.focus.focus(window, cx);
+                match board.edit_drawing(edit) {
+                    Ok(true) => self.change_canvas(cx),
+                    Ok(false) => {}
+                    Err(e) => self.canvas.error = Some(e.to_string()),
+                }
+                cx.notify();
             }
+            return;
+        }
+        let current = |this: &Self| this.canvas.active.as_ref().and_then(|a| a.drawing.tool);
+        let select = match (&action, current(self)) {
+            (Action::Eraser, _) => Some(Tool::Erase),
+            (Action::Palette, None | Some(Tool::Erase))
+            | (Action::Size | Action::Stamp(_), None) => Some(Tool::Draw(Kind::Pen)),
             _ => None,
         };
         if let Some(tool) = select
@@ -328,6 +359,7 @@ impl CastleApp {
         if let Some(active) = &mut self.canvas.active {
             active.drawing.apply(action);
             active.focus.focus(window, cx);
+            self.save_ink_styles(cx);
             cx.notify();
         }
     }
@@ -344,10 +376,19 @@ impl CastleApp {
         let Some(board) = &mut self.canvas.active else {
             return;
         };
+        // Picking a menu entry confirms the tool, even if it is already active.
+        if board.drawing.tool == Some(tool) && board.drawing.choosing_tool() {
+            board.drawing.dismiss_panel();
+            board.focus.focus(window, cx);
+            cx.notify();
+            return;
+        }
         let toggle_off = board.drawing.tool == Some(tool);
         board.cancel_gesture();
         board.clear_selection();
-        board.drawing.tool = (!toggle_off).then_some(tool);
+        if !toggle_off {
+            board.drawing.apply(Action::Tool(tool));
+        }
         board.focus.focus(window, cx);
         cx.notify();
     }
@@ -363,10 +404,36 @@ impl CastleApp {
         };
         board.synced.pointer = Some(position);
         draft.update(board, board.canvas_world_point(Some(position)), true, None);
+        let draft = match draft {
+            Draft::Draw { id, mark, .. } if mark.tool == Tool::Laser => {
+                let now = cx.background_executor().now();
+                if self.project_cloud.linked() {
+                    // A distinct release ID starts the same fade on each peer,
+                    // even if the pointer never moves again.
+                    board
+                        .synced
+                        .completed(mark.preview(&id.replacen("laser-", "laser-up-", 1)), now);
+                    let wait = cx.background_executor().timer(ink::LASER_TIME);
+                    cx.spawn(async move |view, cx| {
+                        wait.await;
+                        let _ = view.update(cx, |app, cx| app.schedule_presence(cx));
+                    })
+                    .detach();
+                }
+                board.drawing.lasers.release(Rc::new(mark.mark), now);
+                self.schedule_presence(cx);
+                cx.notify();
+                return;
+            }
+            other => other,
+        };
         let preview = match &draft {
-            Draft::Draw { id, mark, .. } if self.project_cloud.linked() => Some(mark.preview(id)),
+            Draft::Draw { id, mark, .. } if self.project_cloud.linked() && mark.share() => {
+                Some(mark.preview(id))
+            }
             _ => None,
         };
+        let picker = matches!(&draft, Draft::Draw { mark, .. } if mark.tool == Tool::Pick);
         match draft.commit(board) {
             Ok(true) => {
                 if let Some(preview) = preview {
@@ -376,8 +443,15 @@ impl CastleApp {
                 }
                 self.change_canvas(cx)
             }
+            Ok(false) if picker && board.drawing.tool == Some(Tool::Pick) => {
+                let color = board.pick_background(position);
+                board.drawing.picked(color);
+            }
             Ok(false) => {}
             Err(error) => self.canvas.error = Some(error.to_string()),
+        }
+        if picker {
+            self.save_ink_styles(cx);
         }
         self.schedule_presence(cx);
         cx.notify();
@@ -499,7 +573,7 @@ impl CastleApp {
             Pointer::Correct(nib) => {
                 if let Some(SurfaceGesture::Drawing(Draft::Draw { mark, .. })) = &mut board.gesture
                 {
-                    mark.correct(nib);
+                    mark.mark.correct(nib);
                 }
             }
             Pointer::Up => {

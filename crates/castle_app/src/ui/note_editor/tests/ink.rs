@@ -256,6 +256,43 @@ fn hiding_the_note_pencil_stops_drawing_and_keeps_strokes(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn notes_and_calendar_share_each_tools_last_style(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app(&walk(), cx);
+    for action in ["note-draw", "note-ink-ink", "Blue", "note-ink-size", "Thin"] {
+        library.press(action, cx);
+    }
+    library.app.update(cx, |app, cx| {
+        app.navigate(
+            Route::Calendar {
+                date: None,
+                event: None,
+            },
+            cx,
+        );
+    });
+    for action in [
+        "calendar-draw",
+        "calendar-ink-arrow",
+        "calendar-ink-ink",
+        "Red",
+        "calendar-ink-size",
+        "Thick",
+    ] {
+        library.press(action, cx);
+    }
+    library.go("notes/walk", cx);
+    library.press("note-draw", cx);
+    library.underline("garden", cx);
+    library.press("note-ink-arrow", cx);
+    library.underline("harbor", cx);
+    let strokes = library.strokes(cx);
+    assert_eq!(strokes[0]["color"], "#65b3ff");
+    assert_eq!(strokes[0]["width"].as_f64(), Some(2.));
+    assert_eq!(strokes[1]["color"], "#ff746b");
+    assert_eq!(strokes[1]["width"].as_f64(), Some(8.));
+}
+
+#[gpui::test]
 fn partial_eraser_preserves_the_word_pin_and_can_undo_the_cut(cx: &mut TestAppContext) {
     let (library, cx) = open_in_app(&walk(), cx);
     library.press("note-draw", cx);
@@ -304,6 +341,32 @@ fn an_underline_follows_its_word_when_the_page_gets_narrower(cx: &mut TestAppCon
         assert!(!library.erases_beneath(word, cx), "{word}");
     }
     assert!(library.erases_beneath("garden", cx));
+}
+
+#[gpui::test]
+fn lasso_tracks_the_selected_word_through_reflow(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app(&walk(), cx);
+    library.press("note-draw", cx);
+    library.underline("garden", cx);
+    let before = library.strokes(cx);
+    library.press("note-ink-lasso", cx);
+    let [a, b] = library.beneath("garden", cx);
+    cx.simulate_click(a + (b - a) * 0.5, Modifiers::default());
+    library.settle(cx);
+    assert!(cx.debug_bounds("ink-turn").is_some());
+    library.press("note-ink-lasso", cx);
+    cx.simulate_resize(size(px(620.), px(1000.)));
+    library.settle(cx);
+    let [c, d] = library.beneath("garden", cx);
+    assert_ne!(a.y, c.y);
+    let center = c + (d - c) * 0.5;
+    drag([center, center + point(px(0.), px(10.))], cx);
+    let moved = library.strokes(cx);
+    assert_eq!(moved.len(), 1);
+    assert_eq!(moved[0]["id"], before[0]["id"]);
+    assert_ne!(moved[0]["points"], before[0]["points"]);
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(library.strokes(cx), before);
 }
 
 #[gpui::test]
@@ -498,6 +561,9 @@ fn the_phone_note_has_the_drawing_tools_on_the_screen(cx: &mut TestAppContext) {
     for id in [
         "note-draw",
         "note-ink-pen",
+        "note-ink-shapes",
+        "note-ink-lasso",
+        "note-ink-more-ink",
         "note-ink-eraser",
         "note-ink-ink",
         "note-ink-size",
@@ -506,6 +572,16 @@ fn the_phone_note_has_the_drawing_tools_on_the_screen(cx: &mut TestAppContext) {
         assert!(
             button.left() >= px(0.) && button.right() <= px(390.),
             "{id} {button:?}"
+        );
+    }
+    library.press("note-ink-more-ink", cx);
+    for id in ["ink-pens", "ink-laser", "ink-picker", "ink-smart"] {
+        let b = cx
+            .debug_bounds(id)
+            .unwrap_or_else(|| panic!("missing {id}"));
+        assert!(
+            b.size.height >= px(44.) && b.left() >= px(0.) && b.right() <= px(390.),
+            "{id} {b:?}"
         );
     }
     library.press("note-ink-ink", cx);
@@ -808,4 +884,25 @@ fn pencil_corrections_update_the_right_sample_before_one_undoable_save(cx: &mut 
     assert!(library.strokes(cx).is_empty());
     cx.simulate_keystrokes("cmd-shift-z");
     assert_eq!(library.strokes(cx), strokes);
+}
+
+#[gpui::test]
+fn text_highlight_pins_each_word_and_undoes_in_one_step(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app(&walk(), cx);
+    library.press("note-draw", cx);
+    library.press("note-ink-more-ink", cx);
+    library.press("ink-smart", cx);
+    let first = library.word("Alex", cx);
+    let last = library.word("Sofia", cx);
+    drag([first.center(), last.center()], cx);
+    let marks = library.strokes(cx);
+    assert_eq!(marks.len(), 3);
+    for (stroke, word) in marks.iter().zip(["Alex", "and", "Sofia"]) {
+        assert_eq!(stroke["kind"], "highlighter");
+        assert_eq!(stroke["pin"]["offset"], LONG.find(word).unwrap());
+    }
+    cx.simulate_keystrokes("cmd-z");
+    assert!(library.strokes(cx).is_empty());
+    cx.simulate_keystrokes("cmd-shift-z");
+    assert_eq!(library.strokes(cx), marks);
 }

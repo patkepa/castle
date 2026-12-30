@@ -450,6 +450,16 @@ impl CastleApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.task_from_text(text, "Review code", window, cx);
+    }
+
+    pub(in crate::ui) fn task_from_text(
+        &mut self,
+        text: &str,
+        fallback: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.navigate(Route::Tasks, cx);
         if !self.route.is_tasks() || self.tasks.form.is_some() {
             return;
@@ -459,7 +469,7 @@ impl CastleApp {
             let title = text
                 .lines()
                 .find(|line| !line.trim().is_empty())
-                .unwrap_or("Review code")
+                .unwrap_or(fallback)
                 .trim_start_matches(['#', ' ', '*', '-'])
                 .chars()
                 .take(100)

@@ -295,7 +295,9 @@ fn wheel_colors_can_be_saved_reused_after_reopening_and_removed(cx: &mut TestApp
         let disk = page.cx.debug_bounds("ink-wheel-disk").unwrap();
         let cyan = disk.center() - point(disk.size.width, px(0.));
         page.drag(&[disk.center(), cyan]);
+        page.receive_preferences();
         page.click("ink-brightness");
+        page.receive_preferences();
         page.click("ink-save-color");
         page.receive_preferences();
         assert!(page.shows("ink-saved-008080"));
@@ -306,8 +308,10 @@ fn wheel_colors_can_be_saved_reused_after_reopening_and_removed(cx: &mut TestApp
         page.click("calendar-ink-highlighter");
         page.click("calendar-ink-size");
         page.click("Extra thick");
+        page.receive_preferences();
         page.click("calendar-ink-ink");
         page.click("ink-saved-008080");
+        page.receive_preferences();
         page.click("ink-wheel");
         page.click("ink-save-color");
         page.receive_preferences();
@@ -320,6 +324,20 @@ fn wheel_colors_can_be_saved_reused_after_reopening_and_removed(cx: &mut TestApp
         assert_eq!(strokes.len(), 1);
         assert_eq!(strokes[0]["color"], "#008080");
         assert_eq!(strokes[0]["width"].as_f64(), Some(40.));
+    });
+    // Removing a saved swatch leaves both tools' current colors intact.
+    project.desktop(cx, 1240., |page| {
+        page.click("calendar-draw");
+        let line = [page.slot(23, 660, 0.3), page.slot(23, 660, 0.7)];
+        page.draw(&line);
+        page.click("calendar-ink-highlighter");
+        let line = [page.slot(23, 720, 0.3), page.slot(23, 720, 0.7)];
+        page.draw(&line);
+        let strokes = page.strokes();
+        assert_eq!(strokes[1]["color"], "#008080");
+        assert_eq!(strokes[1]["width"].as_f64(), Some(4.));
+        assert_eq!(strokes[2]["color"], "#008080");
+        assert_eq!(strokes[2]["width"].as_f64(), Some(40.));
     });
 }
 
@@ -780,5 +798,31 @@ fn pencil_pressure_stays_with_its_day(cx: &mut TestAppContext) {
         assert_eq!(strokes.len(), 1);
         assert_eq!(strokes[0]["nibs"], "a0002d00");
         assert_eq!(strokes[0]["pin"]["date"], "2026-12-23");
+    });
+}
+
+#[gpui::test]
+fn only_event_draft_mode_turns_a_time_block_into_an_unsaved_event(cx: &mut TestAppContext) {
+    Project::new().desktop(cx, 1200., |page| {
+        page.click("calendar-draw");
+        page.click("calendar-ink-more-ink");
+        page.click("ink-event");
+        let from = page.slot(22, 540, 0.2);
+        let to = page.slot(22, 585, 0.8);
+        page.draw(&[from, to]);
+        assert!(page.strokes().is_empty());
+        page.app.read_with(page.cx, |app, cx| {
+            let fields = app
+                .calendar
+                .form
+                .as_ref()
+                .unwrap()
+                .new_event_values(cx)
+                .unwrap();
+            assert_eq!(fields.date, "2026-12-22");
+            assert_eq!(fields.start_time, "09:00");
+            assert_eq!(fields.end_time, "10:00");
+            assert!(!app.calendar_ink.on());
+        });
     });
 }

@@ -309,9 +309,10 @@ Use **×** to hide either palette. To bring it back, open **Canvas actions**
 (**…**) and choose **Show element tools** or **Show drawing tools**.
 Each project remembers which palettes are visible and where they sit.
 
-To draw over the board, choose **Pen (P)**,
-**Highlighter (H)** or **Arrow**, then drag across empty space, cards or
-connections. While drawing, press **A** to switch to arrows.
+To draw over the board, choose **Pen (P)**, **Highlighter (H)** or
+**Arrow**, then drag across empty space, cards or connections. While
+drawing, press **A** to switch to arrows. The [drawing tools](#drawing-tools)
+also work in notes and Calendar.
 Press **V** or **Esc** to return to selection.
 
 Click **Eraser** to choose a mode. **Object** (the default) removes a whole
@@ -324,8 +325,9 @@ pieces, **Object** still removes those pieces together. Older Castle versions
 preserve partially erased strokes in the project but cannot display them.
 
 The line beside the color dot shows the current stroke size. Click it to
-choose one of five widths. Pen and Arrow share their size and color.
-Highlighter has its own settings.
+choose one of five widths. Each tool, including each shape, remembers its
+own color and size. These choices follow you between Canvas, notes and
+Calendar and come back when you reopen the project.
 
 Click the color dot to choose a swatch or open **Color wheel**. Drag around
 the wheel to change hue, toward the center to soften the color, and along
@@ -446,13 +448,54 @@ dates or use the left and right handles to adjust the start and end dates.
 Release inside the grid to save or outside it to cancel. Moving or resizing
 a repeating event changes the series.
 
+## Drawing tools
+
+The [drawing palette](../../DESIGN.md#motion-and-layout) works on Canvas,
+in notes and on the calendar. Shortcuts work while the drawing surface has
+focus.
+
+- Tap the active **Pen** again or choose **… → Pens** for a textured
+  **Pencil**, a **Fountain** pen or a broad **Marker**.
+- Open **Shapes** and choose **Outline** or **Filled**. Pick a rectangle,
+  ellipse, triangle or diamond, then drag to draw it. The icons preview the
+  style, which stays selected for the next shape. Lines have their own
+  width. Drag a nearly square ellipse for a circle. **S** selects a rectangle.
+- With the regular pen, draw a line, box or oval, pause at the end for about
+  half a second and lift to straighten it.
+- Choose **Lasso (Q)** and tap a stroke or loop around several. Drag inside
+  the dashed outline to move them. Tap **Lasso** again to bring back the
+  actions. You can duplicate, rotate by 90°, resize or delete the selection.
+  Choose **Fill shape** or **Outline** to change an existing shape.
+  To change its color, pick a swatch, then choose **Lasso → Recolor**.
+- Choose **Link to…** on selected ink to attach a note, task, person or
+  canvas. Select the ink again for **Open link** or **Unlink**.
+- Choose **New task** on selected handwriting. On Mac, iPhone and iPad,
+  Castle uses Apple Vision on the device to read just the selected ink.
+  Review or enter the title in the task draft before saving.
+- Choose **Save stamp** to reuse selected ink as a single-color stamp.
+  **Shapes → Stamps** also includes a check, star, cross and question mark.
+  Tap to place one or drag to size it.
+
+Open **…** on the drawing palette for more tools.
+
+| Tool | How to use it |
+| --- | --- |
+| Laser (Z) | Choose a color and width, then point or draw a trail. Each trail fades away over 1.5 seconds after you lift. Collaborators see the fade on shared canvases. |
+| Eyedropper | Tap ink to sample its color. On Canvas you can also sample an image card, a card color or the board background. |
+| Fill | Choose a color for Fill, then tap inside a closed stroke. |
+
 ## Drawing on the calendar and notes
 
 Click **Draw**, the pencil on the right edge of a note or any calendar view.
-The pen, highlighter, arrow and eraser work as they do on Canvas. While
-drawing, dragging selects no text and creates no events, and scrolling still
-moves the page. **⌘Z** and **⇧⌘Z** step through strokes. Press **Esc** or
-click **×** to stop.
+While drawing, you can still scroll the page. **⌘Z** and **⇧⌘Z** step
+through ink edits. Press **Esc** or click **×** to stop.
+
+- In notes, choose **… → Text highlight** and drag over words in one
+  paragraph. The highlight follows the words when text wraps. Undo removes
+  the whole highlight in one step.
+- In Calendar, choose **… → Event draft** and drag over a time range or
+  dates. Review the event before saving. Ordinary drawing leaves events
+  alone.
 
 On iPad, touch and hold the pencil or the open toolbar, then drag it to
 any edge. On desktop, hold **Alt** (**Option** on Mac) while dragging.
@@ -461,18 +504,17 @@ menu also lets you move the tools, hide them or show them again. Hiding them
 stops drawing and leaves existing ink visible. Each project remembers these
 choices separately for Notes and Calendar.
 
-Ink stays where you put it until you erase it:
+Castle keeps each stroke attached to its original place as the page changes.
 
 - **Calendar** keeps separate drawings for Day, Week, Month and Year. Ink
   stays with the date and time or cell where the stroke starts, even when
   you move or delete an event. It scales with the width of the day. In
   [Year](../../DESIGN.md#motion-and-layout), your marks follow their dates
   when months wrap onto different rows.
-- **Notes:** ink belongs to the character nearest its center, and an underline
-  to the line above it. It moves with that place when lines wrap differently or
-  you add a paragraph above. If you rewrite the words, erase the ink and draw it
-  again. If you delete the paragraph, its ink stays with the one that takes its
-  place.
+- In **Notes**, ink belongs to the character nearest its center, and an
+  underline to the line above it. It moves with that place when lines wrap
+  differently or you add a paragraph above. Use the lasso to reposition ink.
+  If you delete the paragraph, its ink stays with the one that takes its place.
 
 Moving a note to Trash takes its ink along, and restoring it brings the ink
 back. Markdown files stay unchanged. Castle saves ink as JSON in the project's
@@ -481,7 +523,8 @@ back. Markdown files stay unchanged. Castle saves ink as JSON in the project's
 ## Apple Pencil Pro on iPad
 
 Choose a drawing tool on Canvas or tap **Draw** in a note or Calendar.
-Press harder with **Pen** for a wider line. With **Highlighter**, roll the
+Press harder with **Pen** for a wider line. Tilt **Pencil** to shade and
+vary pressure for a lighter or heavier stroke. With **Highlighter**, roll the
 barrel to turn the chisel tip and tilt the Pencil for a wider mark. Hover
 to preview the tip or eraser before touching the page.
 

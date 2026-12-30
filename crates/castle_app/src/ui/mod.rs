@@ -191,6 +191,7 @@ pub struct CastleApp {
     tasks: tasks::TasksState,
     calendar: calendar::CalendarState,
     calendar_ink: calendar::ink::CalendarInk,
+    ink_styles: Option<ink::Styles>,
     ink_saves: ink::Saves,
     canvas: canvas::CanvasState,
     sheets: sheets::SheetsState,
@@ -360,6 +361,7 @@ impl CastleApp {
             tasks: tasks::TasksState::new(policy),
             calendar,
             calendar_ink: calendar::ink::CalendarInk::new(cx),
+            ink_styles: None,
             ink_saves: ink::Saves::default(),
             canvas: canvas::CanvasState::new(),
             sheets: sheets::SheetsState::default(),
@@ -631,6 +633,7 @@ impl CastleApp {
         self.route = self.history().current().route.clone();
         self.calendar = calendar::CalendarState::for_layout(self.policy());
         self.calendar_ink = calendar::ink::CalendarInk::new(cx);
+        self.ink_styles = None;
         self.ink_saves.invalidate();
         self.canvas = canvas::CanvasState::new();
         self.sheets = sheets::SheetsState::default();

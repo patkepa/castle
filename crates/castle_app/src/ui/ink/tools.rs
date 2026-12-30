@@ -1,4 +1,11 @@
 mod colors;
+mod menu;
+mod styles;
+use super::{Edit, Lasers, Selection};
+use serde::{Deserialize, Serialize};
+pub(in crate::ui) use styles::Styles;
+#[cfg(test)]
+use styles::{ERASER_WIDTHS, HIGHLIGHTER_WIDTHS, PEN_WIDTHS};
 
 use super::{Kind, Mark, Nib, Position};
 use crate::{
@@ -23,6 +30,37 @@ use std::rc::Rc;
 pub(in crate::ui) enum Tool {
     Draw(Kind),
     Erase,
+    Shape(Shape),
+    Stamp,
+    Brush(Brush),
+    Lasso,
+    Move,
+    Laser,
+    Pick,
+    Fill,
+    Smart,
+    Event,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(in crate::ui) enum Brush {
+    Pencil,
+    Fountain,
+    Marker,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum Shape {
+    Line,
+    Rectangle,
+    Ellipse,
+    Triangle,
+    Diamond,
+    Check,
+    Star,
+    Cross,
+    Question,
 }
 
 const TOOLS: &[ToolSpec] = &[
@@ -35,21 +73,88 @@ const TOOLS: &[ToolSpec] = &[
         "h",
     ),
     (
+        Tool::Shape(Shape::Rectangle),
+        "shapes",
+        "Shapes (S)",
+        "shapes",
+        "s",
+    ),
+    (
         Tool::Draw(Kind::Arrow),
         "arrow",
         "Draw arrow (A)",
         "arrow",
         "a",
     ),
+    (Tool::Lasso, "lasso", "Lasso (Q)", "lasso", "q"),
     (Tool::Erase, "eraser", "Eraser options (E)", "eraser", "e"),
+    (
+        Tool::Laser,
+        "more-ink",
+        "More drawing tools",
+        "ink-more",
+        "z",
+    ),
 ];
 
-const PEN_WIDTHS: [u8; 5] = [1, 2, 4, 8, 16];
-const HIGHLIGHTER_WIDTHS: [u8; 5] = [6, 10, 18, 32, 40];
-const ERASER_WIDTHS: [u8; 5] = [4, 8, 16, 32, 64];
 const SIZES: [&str; 5] = ["Extra thin", "Thin", "Medium", "Thick", "Extra thick"];
 
 impl Tool {
+    fn icon(self, filled: bool) -> &'static str {
+        match self {
+            Self::Draw(Kind::Pen) => "pen",
+            Self::Draw(Kind::Highlighter) => "highlighter",
+            Self::Draw(Kind::Arrow) => "arrow",
+            Self::Erase => "eraser",
+            Self::Brush(Brush::Pencil) => "ink-pencil",
+            Self::Brush(Brush::Fountain) => "ink-fountain",
+            Self::Brush(Brush::Marker) => "ink-marker",
+            Self::Shape(shape) => match shape {
+                Shape::Line => "ink-line",
+                Shape::Rectangle => {
+                    if filled {
+                        "ink-rectangle-solid"
+                    } else {
+                        "ink-rectangle"
+                    }
+                }
+                Shape::Ellipse => {
+                    if filled {
+                        "ink-ellipse-solid"
+                    } else {
+                        "ink-ellipse"
+                    }
+                }
+                Shape::Triangle => {
+                    if filled {
+                        "ink-triangle-solid"
+                    } else {
+                        "ink-triangle"
+                    }
+                }
+                Shape::Diamond => {
+                    if filled {
+                        "ink-diamond-solid"
+                    } else {
+                        "ink-diamond"
+                    }
+                }
+                Shape::Check => "tick",
+                Shape::Star => "ink-star",
+                Shape::Cross => "cross",
+                Shape::Question => "ink-question",
+            },
+            Self::Stamp => "ink-stamp",
+            Self::Lasso => "lasso",
+            Self::Move => "move",
+            Self::Laser => "ink-laser",
+            Self::Fill => "ink-fill",
+            Self::Pick => "ink-picker",
+            Self::Smart => "ink-smart",
+            Self::Event => "calendar",
+        }
+    }
+
     pub(in crate::ui) fn shortcut(key: &str) -> Option<Self> {
         TOOLS
             .iter()
@@ -58,25 +163,18 @@ impl Tool {
     }
 }
 
-#[derive(Clone)]
-struct Style {
-    color: Color,
-    weight: usize,
-    widths: [u8; 5],
-}
-
-impl Style {
-    fn width(&self) -> u8 {
-        self.widths[self.weight]
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Panel {
+pub(in crate::ui) enum Panel {
     Colors,
     Wheel,
     Size,
     Eraser,
+    Pens,
+    Shapes,
+    More,
+    Stamps,
+    Selection,
+    Links(usize),
 }
 
 /// One sweep uses the same mode and radius until the pointer lifts.
@@ -86,17 +184,21 @@ pub(in crate::ui) struct Eraser {
     pub(super) partial: bool,
 }
 
-/// The chosen tool, and how the pen and the highlighter are set.
+/// Per-page tool and gesture state, with style choices shared across the project.
 #[derive(Clone)]
 pub(in crate::ui) struct Tools {
     pub(in crate::ui) tool: Option<Tool>,
     pub(super) panel: Option<Panel>,
     saved_page: usize,
+    pub(in crate::ui) selection: Selection,
+    pub(super) filled: bool,
+    pub(super) stamp: Option<Rc<Mark>>,
+    pub(in crate::ui) lasers: Lasers,
+    pub(in crate::ui) styles: Styles,
+    preview_color: Option<Color>,
+    menu_page: usize,
     previous: Tool,
-    pen: Style,
-    highlighter: Style,
     partial_eraser: bool,
-    eraser_size: usize,
 }
 
 impl Default for Tools {
@@ -105,32 +207,34 @@ impl Default for Tools {
             tool: None,
             panel: None,
             saved_page: 0,
+            selection: Selection::default(),
+            filled: false,
+            stamp: None,
+            lasers: Lasers::default(),
+            menu_page: 0,
+            styles: Styles::default(),
+            preview_color: None,
             previous: Tool::Draw(Kind::Pen),
             partial_eraser: false,
-            eraser_size: 2,
-            pen: Style {
-                color: TEXT.into(),
-                weight: 2,
-                widths: PEN_WIDTHS,
-            },
-            highlighter: Style {
-                color: 0xffda58.into(),
-                weight: 2,
-                widths: HIGHLIGHTER_WIDTHS,
-            },
         }
     }
 }
 
 /// What was chosen in the toolbar.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(in crate::ui) enum Action {
+    Panel(Panel),
+    Edit(Edit),
+    MenuPage(usize),
+    ShapeFill(bool),
+    Stamp(Rc<Mark>),
     Tool(Tool),
     Eraser,
     Partial(bool),
     Palette,
     Size,
     Wheel,
+    PreviewColor(Color),
     Color(Color),
     SavedPage(usize),
     Weight(usize),
@@ -139,7 +243,7 @@ pub(in crate::ui) enum Action {
 impl Tools {
     pub(in crate::ui) fn eraser(&self, zoom: f64) -> Eraser {
         let diameter = if self.partial_eraser {
-            ERASER_WIDTHS[self.eraser_size]
+            self.styles.get(Tool::Erase).width()
         } else {
             16
         };
@@ -153,12 +257,22 @@ impl Tools {
         if let Some(current) = self.tool.take() {
             self.previous = current;
         }
+        self.deselect();
         self.dismiss_panel();
     }
 
     pub(in crate::ui) fn dismiss_panel(&mut self) {
+        self.preview_color = None;
+        self.menu_page = 0;
         self.panel = None;
         self.saved_page = 0;
+    }
+
+    pub(in crate::ui) fn choosing_tool(&self) -> bool {
+        matches!(
+            self.panel,
+            Some(Panel::Pens | Panel::Shapes | Panel::More | Panel::Stamps)
+        )
     }
 
     #[cfg(any(target_os = "ios", test))]
@@ -188,25 +302,40 @@ impl Tools {
         Mark::new(kind, style.color.rgb(), width, start).with_nib(nib)
     }
 
-    fn style(&self) -> &Style {
-        if self.tool == Some(Tool::Draw(Kind::Highlighter)) {
-            &self.highlighter
-        } else {
-            &self.pen
-        }
+    pub(in crate::ui) fn rgb(&self) -> u32 {
+        self.style().color.rgb()
     }
 
-    fn style_mut(&mut self) -> &mut Style {
-        if self.tool == Some(Tool::Draw(Kind::Highlighter)) {
-            &mut self.highlighter
-        } else {
-            &mut self.pen
-        }
+    pub(in crate::ui) fn picked(&mut self, color: u32) {
+        let tool = match self.previous {
+            Tool::Erase | Tool::Move | Tool::Pick | Tool::Event => Tool::Draw(Kind::Pen),
+            tool => tool,
+        };
+        self.apply(Action::Tool(tool));
+        self.apply(Action::Color(color.into()));
     }
 
     pub(in crate::ui) fn apply(&mut self, action: Action) {
+        self.preview_color = None;
         match action {
+            Action::Edit(_) => {}
+            Action::MenuPage(n) => self.menu_page = n,
+            Action::Panel(panel) => {
+                let show = self.panel != Some(panel);
+                self.dismiss_panel();
+                if show {
+                    self.panel = Some(panel);
+                }
+            }
+            Action::ShapeFill(filled) => self.filled = filled,
+            Action::Stamp(stamp) => {
+                self.stamp = Some(stamp);
+                self.apply(Action::Tool(Tool::Stamp));
+            }
             Action::Tool(tool) => {
+                if tool != Tool::Lasso {
+                    self.deselect();
+                }
                 if let Some(old) = self.tool.replace(tool)
                     && old != tool
                 {
@@ -225,7 +354,10 @@ impl Tools {
                 self.panel = (!close).then_some(Panel::Eraser);
             }
             Action::Palette | Action::Size => {
-                if !matches!(self.tool, Some(Tool::Draw(_))) {
+                if matches!(
+                    self.tool,
+                    None | Some(Tool::Erase | Tool::Pick | Tool::Event)
+                ) {
                     self.apply(Action::Tool(Tool::Draw(Kind::Pen)));
                 }
                 self.saved_page = 0;
@@ -242,10 +374,10 @@ impl Tools {
                     Panel::Wheel
                 });
             }
-            Action::Color(color) => self.style_mut().color = color,
+            Action::PreviewColor(color) => self.preview_color = Some(color),
+            Action::Color(color) => self.change_style(|style| style.color = color),
             Action::SavedPage(page) => self.saved_page = page,
-            Action::Weight(weight) if self.tool == Some(Tool::Erase) => self.eraser_size = weight,
-            Action::Weight(weight) => self.style_mut().weight = weight,
+            Action::Weight(weight) => self.change_style(|style| style.weight = weight),
         }
     }
 
@@ -337,15 +469,69 @@ fn tool_button(
     &(item, id, label, shape, _): &ToolSpec,
     size: Pixels,
 ) -> Button {
-    let selected = tools.tool == Some(item);
+    let active = match item {
+        Tool::Draw(Kind::Pen) => matches!(tools.tool, Some(Tool::Brush(_) | Tool::Draw(Kind::Pen))),
+        Tool::Draw(Kind::Highlighter) => matches!(
+            tools.tool,
+            Some(Tool::Smart | Tool::Draw(Kind::Highlighter))
+        ),
+        Tool::Shape(_) => {
+            matches!(tools.tool, Some(Tool::Shape(_) | Tool::Stamp))
+        }
+        Tool::Laser => {
+            matches!(
+                tools.tool,
+                Some(Tool::Laser | Tool::Pick | Tool::Fill | Tool::Event)
+            )
+        }
+        _ => tools.tool == Some(item),
+    };
+    let shape = tools
+        .tool
+        .filter(|_| active)
+        .map_or(shape, |tool| tool.icon(tools.filled));
     let label = if item == Tool::Draw(Kind::Arrow) && tools.tool.is_none() {
         "Draw arrow"
     } else {
         label
     };
+    let expanded = match item {
+        Tool::Draw(Kind::Pen) => Some(Panel::Pens),
+        Tool::Shape(_) => Some(Panel::Shapes),
+        Tool::Laser => Some(Panel::More),
+        Tool::Lasso if !tools.selection.keys.is_empty() => Some(Panel::Selection),
+        Tool::Erase => Some(Panel::Eraser),
+        _ => None,
+    };
+    let selected = active || expanded.is_some_and(|p| tools.panel == Some(p));
+    let label = match (item, tools.tool) {
+        (Tool::Draw(Kind::Highlighter), Some(Tool::Smart)) => "Text highlight",
+        (Tool::Shape(_), Some(Tool::Shape(shape))) => match shape {
+            Shape::Rectangle => "Rectangle · Shapes",
+            Shape::Ellipse => "Ellipse · Shapes",
+            Shape::Triangle => "Triangle · Shapes",
+            Shape::Diamond => "Diamond · Shapes",
+            Shape::Line => "Line · Shapes",
+            Shape::Star => "Star · Stamps",
+            Shape::Question => "Question · Stamps",
+            Shape::Check => "Check · Stamps",
+            Shape::Cross => "Cross · Stamps",
+        },
+        (Tool::Shape(_), Some(Tool::Stamp)) => "Custom stamp · Shapes",
+        (Tool::Draw(Kind::Pen), Some(Tool::Brush(brush))) => match brush {
+            Brush::Pencil => "Pencil · Pen options",
+            Brush::Marker => "Marker · Pen options",
+            Brush::Fountain => "Fountain pen · Pen options",
+        },
+        (Tool::Laser, Some(Tool::Laser)) => "Laser pointer (Z) · More tools",
+        (Tool::Laser, Some(Tool::Pick)) => "Eyedropper · More tools",
+        (Tool::Laser, Some(Tool::Fill)) => "Fill · More tools",
+        (Tool::Laser, Some(Tool::Event)) => "Event draft · More tools",
+        _ => label,
+    };
     button(format!("{name}-{id}"), label, size, selected)
-        .when(item == Tool::Erase, |button| {
-            button.aria_expanded(tools.panel == Some(Panel::Eraser))
+        .when_some(expanded, |button, panel| {
+            button.aria_expanded(tools.panel == Some(panel))
         })
         .child(glyph(shape, 15., if selected { TEXT } else { QUIET }))
 }
@@ -424,16 +610,28 @@ impl<'a> Toolbar<'a> {
 
     fn bind(&self, button: Button, action: Action) -> Button {
         let act = self.act.clone();
-        activate(button, move |window, cx| act(action, window, cx))
+        activate(button, move |window, cx| act(action.clone(), window, cx))
     }
 
     fn tool(&self, spec: &ToolSpec, size: Pixels) -> Button {
         self.bind(
             tool_button(self.tools, self.name, spec, size),
-            if spec.0 == Tool::Erase && self.tools.panel != Some(Panel::Eraser) {
-                Action::Eraser
-            } else {
-                Action::Tool(spec.0)
+            match spec.0 {
+                Tool::Laser => Action::Panel(Panel::More),
+                Tool::Shape(_) => Action::Panel(Panel::Shapes),
+                Tool::Draw(Kind::Pen)
+                    if matches!(
+                        self.tools.tool,
+                        Some(Tool::Draw(Kind::Pen) | Tool::Brush(_))
+                    ) =>
+                {
+                    Action::Panel(Panel::Pens)
+                }
+                Tool::Lasso if !self.tools.selection.keys.is_empty() => {
+                    Action::Panel(Panel::Selection)
+                }
+                Tool::Erase if self.tools.panel != Some(Panel::Eraser) => Action::Eraser,
+                t => Action::Tool(t),
             },
         )
     }
@@ -442,15 +640,12 @@ impl<'a> Toolbar<'a> {
         let tools = self.tools;
         let style = tools.style();
         let eraser = tools.tool == Some(Tool::Erase);
-        let (weight, width, label) = if eraser {
-            (
-                tools.eraser_size,
-                ERASER_WIDTHS[tools.eraser_size],
-                "Partial eraser size",
-            )
+        let label = if eraser {
+            "Partial eraser size"
         } else {
-            (style.weight, style.width(), "Stroke size")
+            "Stroke size"
         };
+        let width = style.width();
         let colors = tools.colors_open();
         let sizes = tools.panel == Some(Panel::Size)
             || (tools.panel == Some(Panel::Eraser) && tools.partial_eraser);
@@ -469,14 +664,15 @@ impl<'a> Toolbar<'a> {
                     sizes,
                 )
                 .aria_expanded(sizes)
-                .child(size_preview(weight, width, sizes, eraser)),
+                .child(size_preview(style.weight, width, sizes, eraser)),
                 Action::Size,
             ),
         ]
     }
 
     /// The tools followed by ink color and stroke size.
-    pub(in crate::ui) const BUTTON_COUNT: usize = TOOLS.len() + 2;
+    pub(in crate::ui) const TOOL_COUNT: usize = TOOLS.len();
+    pub(in crate::ui) const BUTTON_COUNT: usize = Self::TOOL_COUNT + 2;
 
     pub(in crate::ui) fn buttons(&self, size: Pixels) -> impl Iterator<Item = Button> + '_ {
         TOOLS
@@ -535,11 +731,15 @@ impl<'a> Toolbar<'a> {
     pub(in crate::ui) fn settings(
         &self,
         room: Size<Pixels>,
-        saved: &[u32],
+        app: &CastleApp,
         cx: &Context<CastleApp>,
     ) -> Option<Div> {
         match self.tools.panel? {
-            Panel::Colors | Panel::Wheel => Some(self.colors(room, saved, cx)),
+            Panel::Colors | Panel::Wheel => Some(self.colors(
+                room,
+                &app.library_state.preferences().saved_drawing_colors,
+                cx,
+            )),
             Panel::Size | Panel::Eraser => {
                 let eraser = self.tools.panel == Some(Panel::Eraser);
                 let style = self.tools.style();
@@ -567,7 +767,20 @@ impl<'a> Toolbar<'a> {
                                 button(id, label, self.action, selected)
                                     .w(side * 2.5)
                                     .child(
-                                        div().text_size(px(12.)).text_color(rgb(color)).child(name),
+                                        div()
+                                            .flex()
+                                            .gap(px(5.))
+                                            .items_center()
+                                            .text_size(px(12.))
+                                            .text_color(rgb(color))
+                                            .when(side >= px(30.), |row| {
+                                                row.child(glyph(
+                                                    if partial { "ink-partial" } else { "eraser" },
+                                                    14.,
+                                                    color,
+                                                ))
+                                            })
+                                            .child(name),
                                     ),
                                 Action::Partial(partial),
                             )
@@ -578,16 +791,11 @@ impl<'a> Toolbar<'a> {
                     }
                     picker = picker.child(colors::divider());
                 }
-                let (widths, weight) = if eraser {
-                    (ERASER_WIDTHS, self.tools.eraser_size)
-                } else {
-                    (style.widths, style.weight)
-                };
                 Some(
                     picker.child(div().flex().children(SIZES.into_iter().enumerate().map(
                         |(i, label)| {
-                            let width = widths[i];
-                            let selected = weight == i;
+                            let width = style.widths[i];
+                            let selected = style.weight == i;
                             let name = if eraser { "Eraser diameter" } else { label };
                             self.bind(
                                 button(label, format!("{name} · {width} px"), side, selected)
@@ -599,6 +807,7 @@ impl<'a> Toolbar<'a> {
                     ))),
                 )
             }
+            panel => Some(self.menu(panel, room, app, cx)),
         }
     }
 }
@@ -611,7 +820,33 @@ fn draw_button_and_tools_have_artwork() {
 
     let renderer = SvgRenderer::new(Arc::new(IconAssets));
     let tools = TOOLS.iter().map(|(.., shape, _)| *shape);
-    for shape in std::iter::once("draw").chain(tools) {
+    let menus = [
+        "draw",
+        "ink-box",
+        "ink-box-solid",
+        "ink-partial",
+        "ink-unlink",
+        "ink-pencil",
+        "ink-fountain",
+        "ink-marker",
+        "ink-fill",
+        "ink-picker",
+        "ink-stamp",
+        "ink-star",
+        "ink-question",
+        "ink-smart",
+        "ink-line",
+        "ink-laser",
+    ];
+    let shapes = [
+        Shape::Rectangle,
+        Shape::Ellipse,
+        Shape::Triangle,
+        Shape::Diamond,
+    ]
+    .into_iter()
+    .flat_map(|shape| [false, true].map(|filled| Tool::Shape(shape).icon(filled)));
+    for shape in menus.into_iter().chain(tools).chain(shapes) {
         let path = format!("shape/{shape}");
         let svg = IconAssets.load(&path).unwrap().unwrap();
         let image = renderer.render_single_frame(&svg, 1.).unwrap();
@@ -621,17 +856,19 @@ fn draw_button_and_tools_have_artwork() {
 }
 
 #[test]
-fn the_five_widths_scale_with_zoom_and_arrows_use_the_pen_style() {
+fn the_five_widths_scale_with_zoom_and_keep_arrows_independent_of_the_pen() {
     let mut tools = Tools::default();
     for (weight, (&pen, &highlighter)) in PEN_WIDTHS.iter().zip(&HIGHLIGHTER_WIDTHS).enumerate() {
         tools.apply(Action::Tool(Tool::Draw(Kind::Pen)));
         tools.apply(Action::Weight(weight));
         tools.apply(Action::Tool(Tool::Draw(Kind::Highlighter)));
         tools.apply(Action::Weight(4 - weight));
-        for kind in [Kind::Arrow, Kind::Pen] {
+        tools.apply(Action::Tool(Tool::Draw(Kind::Arrow)));
+        tools.apply(Action::Weight(4 - weight));
+        for (kind, width) in [(Kind::Pen, pen), (Kind::Arrow, PEN_WIDTHS[4 - weight])] {
             tools.apply(Action::Tool(Tool::Draw(kind)));
             let mark = tools.mark(kind, 0.5, (0., 0.), None);
-            assert_eq!(mark.preview("test").width, f64::from(pen) * 2.);
+            assert_eq!(mark.preview("test").width, f64::from(width) * 2.);
         }
         tools.apply(Action::Tool(Tool::Draw(Kind::Highlighter)));
         assert_eq!(tools.style().weight, 4 - weight);

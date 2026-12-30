@@ -297,6 +297,7 @@ impl CastleApp {
                                     cx.listener(Self::pan_canvas_image),
                                 )
                             })
+                            .children(active.drawing.image_for_picker(&node.id, &path))
                             .child(
                                 img(path)
                                     .absolute()

@@ -95,6 +95,25 @@ dark, outline it and change the grip to a move icon. Use a thinner outline on
 the other palette when the two would swap places. Clear both outlines on
 release or cancellation.
 
+Use the same [drawing controls](crates/castle_app/src/ui/ink/tools.rs) on
+Canvas, Calendar and notes. Wrap the rail before shrinking tap targets.
+Keep pen tips, shape choices and secondary tools in [menus](crates/castle_app/src/ui/ink/tools/menu.rs)
+beside the rail. Pair each label with an icon and use the same icon on the
+rail when that tool is active. Give the button an accessible name. Put
+**Outline** and **Filled** above the shapes and preview the chosen style
+in the shape icons. Page long lists within the available space. Show the
+active tool's [color and size](crates/castle_app/src/ui/ink/tools/styles.rs)
+on the rail. Remember them per tool across all three surfaces in the project.
+Preview wheel adjustments during the drag and save the choice on release.
+
+Outline selected ink with a dashed line. Open actions on selection and let
+the lasso button bring them back. Keep the laser and selection out of saved
+drawings and undo history. Fade each [laser trail](crates/castle_app/src/ui/ink/mark/laser.rs)
+in place on release, including on shared canvases. Stop requesting frames
+when the last trail disappears. Require an explicit choice to start an event
+draft. Let the user review recognized handwriting in the regular task form
+before saving.
+
 In Calendar's [Year view](crates/castle_app/src/ui/calendar/year.rs), keep
 the grid and its drawing surface clear of the [pencil](crates/castle_app/src/ui/ink/dock.rs).
 Reserve the same space along the chosen edge when the tools open or close

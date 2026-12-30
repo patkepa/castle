@@ -46,6 +46,10 @@ pub(super) struct Selection {
 }
 
 impl Selection {
+    pub(super) fn between(anchor: Spot, pointer: Spot) -> Self {
+        Self { anchor, pointer }
+    }
+
     pub(super) fn at(spot: Spot) -> Self {
         Self {
             anchor: spot,

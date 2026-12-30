@@ -42,7 +42,111 @@ pub(super) fn row_icon(name: &str, color: u32) -> AnyElement {
 }
 
 /// Shapes cut from the same stone as everything else, on a grid of 14 units.
-const SHAPES: [(&str, &str); 20] = [
+const SHAPES: &[(&str, &str)] = &[
+    (
+        "shape/ink-pencil",
+        r##"<path d="m1 13 .8-3.8 7.3-7.3 3 3-7.3 7.3L1 13zm1.5-2.9L2.2 11.8l1.7-.4zm1-1L5 10.6l5.5-5.5L9 3.6zM10 1l.5-.5a1 1 0 0 1 1.4 0l1.6 1.6a1 1 0 0 1 0 1.4L13 4z" fill-rule="evenodd"/>"##,
+    ),
+    (
+        "shape/ink-fountain",
+        r##"<path d="M1 12.1 3.2 5l4.7-1.6 2.7 2.7L9 10.8 1.9 13l4-4a1.6 1.6 0 1 0-.9-.9zM8.6 2.3 10.9 0 14 3.1l-2.3 2.3z"/>"##,
+    ),
+    (
+        "shape/ink-marker",
+        r##"<path fill-rule="evenodd" d="M.6 12.7V11l2.7-3.1L6 10.6l-2.1 2.1zM3.3 6.3 9.2.4l4.5 4.5-5.9 5.9zM5.5 6.3l2.3 2.3 3.7-3.7-2.3-2.3z"/>"##,
+    ),
+    (
+        "shape/ink-laser",
+        r##"<circle cx="9.5" cy="4.5" r="1.7"/><path fill="none" stroke="#fff" stroke-width="1.45" stroke-linecap="round" d="m1.6 12.4 5-5M9.5.7v.5m3.3 3.3h.5M9.5 7.8v.8M5.4 4.5h.8M6.6 1.6l.45.45m4.9 4.9.45.45m-.45-5.35.45-.45"/>"##,
+    ),
+    (
+        "shape/ink-picker",
+        r##"<path d="M12.8 1.2a2 2 0 0 0-2.8 0L7.5 3.7 6.2 2.5 5 3.7l1.2 1.2-5 5V12l-.7.7.8.8.7-.7h2.1l5-5 1.2 1.2 1.2-1.2-1.2-1.3 2.5-2.5a2 2 0 0 0 0-2.8zM7.3 6 8 6.7l-4.6 4.6h-.7v-.7z" fill-rule="evenodd"/>"##,
+    ),
+    (
+        "shape/ink-fill",
+        r##"<path d="M4.6 2.7 3 .9 4 .1l1.7 1.7.8-.8 5.4 5.5-5.5 5.6a1 1 0 0 1-1.5 0L.8 8a1 1 0 0 1 0-1.4zm1.1 1.1L2.5 7h6.9l.5-.5L6.5 3l-.2.2 1.6 1.6-1 1zM12 8.6c-.5.9-1.7 2.3-1.7 3.4a1.7 1.7 0 1 0 3.4 0c0-1.1-1.1-2.5-1.7-3.4z" fill-rule="evenodd"/>"##,
+    ),
+    (
+        "shape/ink-stamp",
+        r##"<path d="M4.2 3a2.8 2.8 0 1 1 5.6 0C9.8 4.5 8.4 5.2 8.4 7H11a2 2 0 0 1 2 2v1.5H1V9a2 2 0 0 1 2-2h2.6C5.6 5.2 4.2 4.5 4.2 3zM2 12h10v1.5H2z"/>"##,
+    ),
+    (
+        "shape/ink-smart",
+        r##"<path d="M1 1h12v3.5h-1.6V2.6H8v6H6v-6H2.6v1.9H1zM.5 10h13v3.2H.5z"/>"##,
+    ),
+    (
+        "shape/ink-star",
+        r##"<path d="M7 .3 9.1 4.6l4.7.7-3.4 3.3.8 4.8L7 11.1l-4.2 2.3.8-4.8L.2 5.3l4.7-.7z"/>"##,
+    ),
+    (
+        "shape/ink-question",
+        r##"<path fill="none" stroke="#fff" stroke-width="2" d="M3.6 4.4a3.4 3 0 1 1 5.3 2.45C7.2 7.8 7 8.2 7 9.8"/><circle cx="7" cy="12.2" r="1.2"/>"##,
+    ),
+    (
+        "shape/ink-line",
+        r##"<path d="M1.5 12.5 12.5 1.5" fill="none" stroke="#fff" stroke-linecap="round" stroke-width="1.8"/>"##,
+    ),
+    (
+        "shape/ink-unlink",
+        r##"<path d="M4.3 5.7 1.8 8.2a2.8 2.8 0 0 0 4 4l2.5-2.5m-2.6-5.4 2.5-2.5a2.8 2.8 0 0 1 4 4L9.7 8.3M1 1l12 12" fill="none" stroke="#fff" stroke-width="1.6"/>"##,
+    ),
+    (
+        "shape/ink-partial",
+        r##"<path d="M.8 8 5 3.8 10.2 9l-3.3 3.3H4.4zm8.3-7 4 4M12 1l-2.9 3" fill="none" stroke="#fff" stroke-width="1.3" stroke-linejoin="round"/>"##,
+    ),
+    (
+        "shape/ink-rectangle",
+        r##"<rect x="1.2" y="2.3" width="11.6" height="9.4" rx=".8" fill="none" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/>"##,
+    ),
+    (
+        "shape/ink-rectangle-solid",
+        r##"<rect x="1.2" y="2.3" width="11.6" height="9.4" rx=".8" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/>"##,
+    ),
+    (
+        "shape/ink-ellipse",
+        r##"<ellipse cx="7" cy="7" rx="6" ry="4.9" fill="none" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/>"##,
+    ),
+    (
+        "shape/ink-ellipse-solid",
+        r##"<ellipse cx="7" cy="7" rx="6" ry="4.9" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/>"##,
+    ),
+    (
+        "shape/ink-triangle",
+        r##"<path d="M7 1 13 12H1z" fill="none" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/>"##,
+    ),
+    (
+        "shape/ink-triangle-solid",
+        r##"<path d="M7 1 13 12H1z" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/>"##,
+    ),
+    (
+        "shape/ink-diamond",
+        r##"<path d="M7 .9 13.1 7 7 13.1 .9 7z" fill="none" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/>"##,
+    ),
+    (
+        "shape/ink-diamond-solid",
+        r##"<path d="M7 .9 13.1 7 7 13.1 .9 7z" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/>"##,
+    ),
+    (
+        "shape/ink-box",
+        r##"<rect x="1.7" y="1.7" width="10.6" height="10.6" rx="1.7" fill="none" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/>"##,
+    ),
+    (
+        "shape/ink-box-solid",
+        r##"<rect x="1.7" y="1.7" width="10.6" height="10.6" rx="1.7" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/>"##,
+    ),
+    (
+        "shape/shapes",
+        r##"<path fill="none" stroke="#fff" stroke-width="1.5" d="M1 1h8v8H1z"/><circle cx="9.5" cy="9.5" r="3.8"/>"##,
+    ),
+    (
+        "shape/lasso",
+        r##"<path fill="none" stroke="#fff" stroke-width="1.5" d="M3 9C-2 5 4 0 9 1.5S15 8 9 10Q6 11 4 9Q1 7 3 6C5 5 6 8 5 10L3 13"/>"##,
+    ),
+    (
+        "shape/ink-more",
+        r##"<path d="M.8 5.7h2.6v2.6H.8zM5.7 5.7h2.6v2.6H5.7zM10.6 5.7h2.6v2.6h-2.6z"/>"##,
+    ),
     (
         "shape/grip",
         r##"<path d="M4 1.5h2v2H4zM8 1.5h2v2H8zM4 6h2v2H4zM8 6h2v2H8zM4 10.5h2v2H4zM8 10.5h2v2H8z"/>"##,

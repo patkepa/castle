@@ -90,7 +90,9 @@ fn canvas_fixture(
             app.client = Some(session.client());
             app.session = Some(session);
             app.route = Route::Canvas;
-            app.canvas.active = Some(OpenCanvas::new(document, cx.focus_handle()));
+            let mut board = OpenCanvas::new(document, cx.focus_handle());
+            board.drawing.styles = app.ink_styles();
+            app.canvas.active = Some(board);
             app
         });
         content = Some(view.clone());
@@ -808,7 +810,9 @@ fn task_canvas_window(
             app.library_state.apply(ready);
             app.client = Some(session.client());
             app.route = Route::Canvas;
-            app.canvas.active = Some(OpenCanvas::new(document, cx.focus_handle()));
+            let mut board = OpenCanvas::new(document, cx.focus_handle());
+            board.drawing.styles = app.ink_styles();
+            app.canvas.active = Some(board);
             app
         });
         content = Some(view.clone());

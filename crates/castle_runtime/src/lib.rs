@@ -77,7 +77,7 @@ pub use relationship_views::{
 };
 pub use task_order::{TaskDropEdge, TaskMoveTarget, compare_task_order};
 pub use view_preferences::{
-    DrawingEdge, LibraryViewMode, SIDEBAR_APPS, SidebarNoteView, TaskViewMode,
+    DrawingEdge, DrawingStyle, LibraryViewMode, SIDEBAR_APPS, SidebarNoteView, TaskViewMode,
     UpdateViewPreference, ViewPreferences,
 };
 

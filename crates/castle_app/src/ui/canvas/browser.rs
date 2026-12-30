@@ -695,7 +695,8 @@ mod tests {
         let board = Bounds::new(point(px(0.), px(0.)), size(px(400.), px(520.)));
         assert_eq!(default_page_area(board, false, false).size.height, px(402.));
         let short = Bounds::new(point(px(0.), px(0.)), size(px(600.), px(240.)));
-        assert_eq!(default_page_area(short, false, false).size.width, px(498.));
+        // The eleven drawing controls wrap into three columns of 39 pt.
+        assert_eq!(default_page_area(short, false, false).size.width, px(459.));
         let tiny = Bounds::new(point(px(0.), px(0.)), size(px(200.), px(80.)));
         assert!(default_page_area(tiny, true, true).is_empty());
     }

@@ -29,6 +29,8 @@ calendar_drawing_edge = "right"
 canvas_tool_edges = ["bottom", "right"]
 canvas_tools_visible = [true, true]
 saved_drawing_colors = []
+drawing_styles = {}
+drawing_stamps = []
 
 [task_groups]
 "#;
@@ -75,6 +77,19 @@ fn default_canvas_tools_visible() -> [bool; 2] {
     [true; 2]
 }
 
+/// RGB and a position in the tool's five widths, independent of page zoom.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct DrawingStyle {
+    pub color: u32,
+    pub weight: usize,
+}
+
+impl DrawingStyle {
+    fn valid(self) -> bool {
+        self.color <= 0xffffff && self.weight < 5
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct ViewPreferences {
     /// Optional display name. The file path and sync identity stay unchanged.
@@ -116,6 +131,12 @@ pub struct ViewPreferences {
     /// Custom RGB swatches shared by all drawing surfaces in this project.
     #[serde(default)]
     pub saved_drawing_colors: Vec<u32>,
+    /// Last style for each drawing tool in this project.
+    #[serde(default)]
+    pub drawing_styles: BTreeMap<String, DrawingStyle>,
+    /// Normalized, single-color silhouettes. No source IDs, pins or links.
+    #[serde(default)]
+    pub drawing_stamps: Vec<String>,
 }
 
 fn enabled_by_default() -> bool {
@@ -143,6 +164,8 @@ impl Default for ViewPreferences {
             canvas_tool_edges: default_canvas_tool_edges(),
             canvas_tools_visible: default_canvas_tools_visible(),
             saved_drawing_colors: Vec::new(),
+            drawing_styles: BTreeMap::new(),
+            drawing_stamps: Vec::new(),
         }
     }
 }
@@ -159,7 +182,9 @@ pub enum UpdateViewPreference {
     CalendarDrawingEdge(DrawingEdge),
     CanvasToolEdges([DrawingEdge; 2]),
     CanvasToolsVisible([bool; 2]),
+    DrawingStamp { stamp: String, saved: bool },
     DrawingColor { color: u32, saved: bool },
+    DrawingStyle { tool: String, style: DrawingStyle },
     LibraryMode(LibraryViewMode),
     TaskMode(TaskViewMode),
     ToggleEmptyTaskColumns,
@@ -248,6 +273,14 @@ fn top_level_update(
         UpdateViewPreference::CanvasToolsVisible(visible) => {
             ("canvas_tools_visible", serde_json::to_string(&visible)?)
         }
+        UpdateViewPreference::DrawingStamp { stamp, saved } => {
+            let mut stamps = current.drawing_stamps;
+            stamps.retain(|entry| entry != &stamp);
+            if saved {
+                stamps.insert(0, stamp);
+            }
+            ("drawing_stamps", serde_json::to_string(&stamps)?)
+        }
         UpdateViewPreference::DrawingColor { color, saved } => {
             ensure!(color <= 0xffffff, "Invalid drawing color");
             let mut colors = current.saved_drawing_colors;
@@ -256,6 +289,12 @@ fn top_level_update(
                 colors.insert(0, color);
             }
             ("saved_drawing_colors", serde_json::to_string(&colors)?)
+        }
+        UpdateViewPreference::DrawingStyle { tool, style } => {
+            ensure!(!tool.is_empty() && style.valid(), "Invalid drawing style");
+            let mut styles = current.drawing_styles;
+            styles.insert(tool, style);
+            ("drawing_styles", serde_json::to_string(&styles)?)
         }
         UpdateViewPreference::LibraryMode(mode) => {
             ("library_view_mode", serde_json::to_string(&mode)?)
@@ -447,6 +486,8 @@ fn parse(source: &str) -> Result<ViewPreferences> {
                 | "canvas_tool_edges"
                 | "canvas_tools_visible"
                 | "saved_drawing_colors"
+                | "drawing_styles"
+                | "drawing_stamps"
         ) {
             let value =
                 serde_json::from_str(value).with_context(|| format!("invalid {key} setting"))?;
@@ -479,6 +520,7 @@ fn parse(source: &str) -> Result<ViewPreferences> {
     preferences
         .saved_drawing_colors
         .retain(|&color| color <= 0xffffff && colors.insert(color));
+    preferences.drawing_styles.retain(|_, style| style.valid());
     for entries in [
         &mut preferences.sidebar_hidden_apps,
         &mut preferences.pinned_note_ids,
@@ -542,6 +584,65 @@ mod tests {
             let prefs = read(path).unwrap();
             assert_eq!(prefs.canvas_tools_visible, visible);
             assert_eq!(prefs.canvas_tool_edges, [Left, Top]);
+        }
+    }
+
+    #[test]
+    fn drawing_styles_survive_reopening_and_update_one_tool_at_a_time() {
+        let project = tempfile::tempdir().unwrap();
+        let path = project.path();
+        let older = DEFAULT_SETTINGS.replace("drawing_styles = {}\n", "");
+        assert!(parse(&older).unwrap().drawing_styles.is_empty());
+        let save = |tool: &str, color, weight| {
+            update(
+                path,
+                UpdateViewPreference::DrawingStyle {
+                    tool: tool.into(),
+                    style: DrawingStyle { color, weight },
+                },
+            )
+        };
+        save("pen", 0x123456, 0).unwrap();
+        save("arrow", 0x654321, 4).unwrap();
+        save("pen", 0xabcdef, 1).unwrap();
+        assert!(save("arrow", 0x1000000, 0).is_err());
+        assert!(save("pen", 0, 5).is_err());
+        let styles = read(path).unwrap().drawing_styles;
+        assert_eq!(
+            styles["pen"],
+            DrawingStyle {
+                color: 0xabcdef,
+                weight: 1
+            }
+        );
+        assert_eq!(
+            styles["arrow"],
+            DrawingStyle {
+                color: 0x654321,
+                weight: 4
+            }
+        );
+    }
+
+    #[test]
+    fn drawing_stamps_round_trip_without_duplicate_entries() {
+        let project = tempfile::tempdir().unwrap();
+        let path = project.path();
+        let stamp = "0,0 1,0 1,1";
+        for saved in [true, true, false] {
+            update(
+                path,
+                UpdateViewPreference::DrawingStamp {
+                    stamp: stamp.into(),
+                    saved,
+                },
+            )
+            .unwrap();
+            let prefs = read(path).unwrap();
+            assert_eq!(prefs.drawing_stamps.len(), usize::from(saved));
+            if saved {
+                assert_eq!(prefs.drawing_stamps[0], stamp);
+            }
         }
     }
 

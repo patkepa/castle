@@ -4,6 +4,12 @@ fn main() {
         Ok("ios" | "macos")
     ) {
         build_dictation();
+        println!("cargo:rerun-if-changed=platform/ink_text.m");
+        println!("cargo:rustc-link-lib=framework=Vision");
+        cc::Build::new()
+            .file("platform/ink_text.m")
+            .flag("-fobjc-arc")
+            .compile("castle_ink_text");
         println!("cargo:rerun-if-changed=platform/task_notifications.m");
         println!("cargo:rustc-link-lib=framework=UserNotifications");
         cc::Build::new()

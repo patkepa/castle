@@ -94,25 +94,20 @@ impl CastleApp {
         let horizontal = matches!(edge, Edge::Top | Edge::Bottom);
         let action = self.metrics().canvas_action;
         let size = self.ink_button_size();
-        // Wrap the four tools to leave room for color, size and the close
-        // button. The margins, padding and dividers take another 50 px.
+        let count = tools::Toolbar::TOOL_COUNT;
         let length = if horizontal {
             state.room.width
         } else {
             state.room.height
         };
-        let along_edge = if length == px(0.) || length >= size * 7. + px(50.) {
-            4
-        } else if length >= size * 4. + px(50.) {
-            2
+        let capacity = ((length - px(50.)) / size).floor().max(3.) as usize;
+        let along = if length == px(0.) || capacity >= count + 3 {
+            count
         } else {
-            1
+            (capacity - 2).min(count)
         };
-        let columns = if horizontal {
-            along_edge
-        } else {
-            4 / along_edge
-        };
+        let rows = count.div_ceil(along);
+        let columns = if horizontal { along } else { rows };
         let button = tools::activate(
             tools::draw_button(
                 id,
@@ -125,17 +120,13 @@ impl CastleApp {
         let bar = tools::Toolbar::new(tools, name, action, act);
         let rail = bar.rail(columns, horizontal, Some(button));
         let mut room = state.room - gpui::size(MARGIN * 2., MARGIN * 2.);
-        let inset = size * (4 / along_edge) as f32 + px(16.);
+        let inset = size * rows as f32 + px(16.);
         if horizontal {
             room.height -= inset;
         } else {
             room.width -= inset;
         }
-        let palette = bar.settings(
-            room,
-            &self.library_state.preferences().saved_drawing_colors,
-            cx,
-        );
+        let palette = bar.settings(room, self, cx);
         let rail = Dock::rail(
             &dock,
             rail.debug_selector(move || name.into()),
