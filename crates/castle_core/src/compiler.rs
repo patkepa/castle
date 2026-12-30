@@ -1017,9 +1017,8 @@ fn read_note(
         None => fs::metadata(source_path)?.modified()?,
     };
     // The body is a suffix. Its text may also occur inside the YAML.
-    let content_line_offset = source[..source.len() - parsed.content.len()]
-        .matches('\n')
-        .count();
+    let header = &source[..source.len() - parsed.content.len()];
+    let content_line_offset = header.matches('\n').count();
     let relative_path = slash_path(source_path.strip_prefix(section_root)?);
     let source_file = slash_path(source_path.strip_prefix(library_root)?);
     let (title, _) = note_title(&parsed.frontmatter, &parsed.content, &source_file);
@@ -1039,6 +1038,13 @@ fn read_note(
     let content = parsed.content;
 
     Ok(SourceNote {
+        calendar_color: if section.id == "events" {
+            header
+                .lines()
+                .find_map(crate::calendar_mutations::color_comment)
+        } else {
+            None
+        },
         task_source_revision: (section.id == "tasks")
             .then(|| crate::source_storage::source_revision(&source)),
         id,

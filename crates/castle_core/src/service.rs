@@ -1955,6 +1955,13 @@ mod tests {
         let id = "event_2026_12_31_night_review";
         let (event, source) = service.read_calendar_event(id).unwrap();
         assert_eq!(CalendarEventFields::from(&event), fields);
+        assert!(
+            parse_markdown(&source.markdown)
+                .unwrap()
+                .frontmatter
+                .get("color")
+                .is_none()
+        );
         let old_path = service.library_root.join(&source.source_file);
         let original = source.markdown.replace(
             "kind: social\n",

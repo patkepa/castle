@@ -316,14 +316,14 @@ impl CastleApp {
             let result = background
                 .spawn(async move { request.load(place, folder) })
                 .await;
-            let _ = this.update_in(cx, |app, window, cx| {
+            let _ = this.update_in(cx, |app, _window, cx| {
                 if !app.chat_preview_current() {
                     return;
                 }
                 let content = match result {
                     Ok(Loaded::Image(image)) => Content::Image(image),
                     #[cfg(any(target_os = "macos", target_os = "linux"))]
-                    Ok(Loaded::Html(document)) => match html::Page::open(document, window, cx) {
+                    Ok(Loaded::Html(document)) => match html::Page::open(document, _window, cx) {
                         Ok(page) => Content::Html(page),
                         Err(error) => Content::Error(error.to_string()),
                     },

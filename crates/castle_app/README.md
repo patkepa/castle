@@ -457,6 +457,9 @@ your position and zoom for the rest of the session.
 Open an event or choose **New event**. Pick a [color](../../DESIGN.md#calendar-colors)
 and choose **Save event** or **Create event**. The first swatch, **Default**,
 clears the color. A weekly event uses the same color for every occurrence.
+Castle saves the color in a YAML comment so earlier format 5 clients can open
+the project and show the event in its default color. Removing comments in
+another Markdown editor also clears the color.
 
 ### Moving calendar events by touch
 
