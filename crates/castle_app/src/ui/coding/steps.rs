@@ -1,6 +1,6 @@
 //! How a turn reads. While it runs, steps fold as they finish. Once it ends,
 //! its answer stays in view and the work behind it folds into one line.
-use std::{collections::HashSet, ops::Range};
+use std::{collections::HashSet, ops::Range, path::Path};
 
 use castle_runtime::coding::{Content, Item, Step, StepKind, StepStatus};
 
@@ -29,6 +29,41 @@ fn blank(item: &Item) -> bool {
 pub(super) fn running(item: &Item) -> bool {
     let step = item.content.step();
     step.is_some_and(|step| step.status == StepStatus::Running)
+}
+
+fn sidebar_file<'a>(name: &'a str, checkout: Option<&Path>) -> Option<&'a str> {
+    let path = Path::new(name);
+    let relative = checkout
+        .and_then(|root| path.strip_prefix(root).ok())
+        .unwrap_or(path);
+    // Leave room for the verb and elapsed time on the same line.
+    if relative.is_absolute() || relative.starts_with("..") || relative.as_os_str().len() > 18 {
+        path.file_name()?.to_str()
+    } else {
+        relative.to_str().filter(|name| !name.is_empty())
+    }
+}
+
+/// Keep command arguments, queries and absolute paths out of the sidebar.
+pub(super) fn current(items: &[Item], checkout: Option<&Path>) -> Option<String> {
+    let step = items
+        .iter()
+        .rev()
+        .filter_map(|item| item.content.step())
+        .find(|step| step.status == StepStatus::Running)?;
+    Some(match step.kind {
+        StepKind::Edit if step.name.contains(", ") => "Editing files".into(),
+        StepKind::Edit => format!("Editing {}", sidebar_file(step.name, checkout)?),
+        StepKind::Explore => match step.name.strip_prefix("Read ") {
+            Some(path) => format!("Reading {}", sidebar_file(path, checkout)?),
+            None => "Exploring the project".into(),
+        },
+        StepKind::Command => "Running a command".into(),
+        StepKind::Web if step.name.starts_with("http") => "Reading a web page".into(),
+        StepKind::Web => "Searching the web".into(),
+        StepKind::Tool => "Using a tool".into(),
+        StepKind::Agent => "Working with another agent".into(),
+    })
 }
 
 fn fold(items: &[Item], range: Range<usize>, blocks: &mut Vec<Block>) {
@@ -241,6 +276,31 @@ mod tests {
 
     fn say(text: &str) -> Item {
         item(Content::Message(text.into()))
+    }
+
+    #[test]
+    fn sidebar_shows_the_latest_live_step_without_command_arguments() {
+        let current_in_repo = |items: &[Item]| current(items, Some(Path::new("/repo")));
+        let items = [
+            step(StepKind::Explore, "Running · Read /repo/README.md"),
+            step(StepKind::Edit, "Done · old.rs"),
+            step(StepKind::Edit, "Running · /repo/src/export.rs"),
+            step(StepKind::Command, "Running · echo private"),
+        ];
+        assert_eq!(current_in_repo(&items[1..2]), None);
+        assert_eq!(
+            current_in_repo(&items[..2]).as_deref(),
+            Some("Reading README.md")
+        );
+        assert_eq!(
+            current_in_repo(&items[..3]).as_deref(),
+            Some("Editing src/export.rs")
+        );
+        assert_eq!(
+            current_in_repo(&items).as_deref(),
+            Some("Running a command")
+        );
+        assert_eq!(sidebar_file("/outside/file.rs", None), Some("file.rs"));
     }
 
     #[test]

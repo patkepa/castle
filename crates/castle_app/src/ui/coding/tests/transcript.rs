@@ -437,6 +437,65 @@ fn draft(app: &Entity<CastleApp>, cx: &mut VisualTestContext) -> String {
 }
 
 #[gpui::test]
+fn a_paused_queue_can_be_edited_and_resumed_in_order(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let (app, cx, session) = open_example(&mut cx, temp.path(), |_| {});
+    begin(&app, cx);
+    let attachment = Attachment::Path(temp.path().join("Example/notes/plan.md"));
+    for text in ["First", "Remove me", "Edit me", "Second", "Last"] {
+        if text == "Edit me" {
+            app.update(cx, |app, _| {
+                app.coding
+                    .current_mut()
+                    .options
+                    .attachments
+                    .push(attachment.clone());
+            });
+        }
+        cx.simulate_input(text);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+    }
+    assert!(cx.debug_bounds("code-clear-queued-1").is_none());
+    cx.simulate_resize(size(px(640.), px(480.)));
+    cx.run_until_parked();
+    let model = cx.debug_bounds("code-model").unwrap();
+    let queue = cx.debug_bounds("code-queue").unwrap();
+    assert!(model.top() <= queue.center().y && queue.center().y <= model.bottom());
+    click(cx, "code-stop");
+    update(&app, cx, vec![Update::Finished(Some("Stopped".into()))]);
+    let list = cx.debug_bounds("code-queued").unwrap();
+    assert!(list.size.height <= px(56.));
+    assert!(list.contains(&cx.debug_bounds("code-restore-queued-1").unwrap().center()));
+    click(cx, "code-clear-queued-1");
+    click(cx, "code-restore-queued-1");
+    assert_eq!(draft(&app, cx), "Edit me");
+    click(cx, "code-restore-queued");
+    assert_eq!(draft(&app, cx), "Edit me");
+    app.update(cx, |app, _| {
+        let t = app.coding.current();
+        assert!(t.queue_paused);
+        assert_eq!(t.options.attachments, [attachment]);
+        assert_eq!(t.queue.len(), 3);
+        assert_eq!(t.queue[0].prompt, "First");
+        assert_eq!(t.queue[1].prompt, "Second");
+        assert_eq!(t.queue[2].prompt, "Last");
+        app.coding.commands.clear();
+    });
+    click(cx, "code-restart-queue");
+    for prompt in ["First", "Second", "Last"] {
+        app.update(cx, |app, _| {
+            assert!(matches!(app.coding.commands.pop(), Some(Action::Send { prompt: sent, .. }) if sent == prompt));
+        });
+        update(&app, cx, vec![Update::Finished(None)]);
+    }
+    assert_eq!(draft(&app, cx), "Edit me");
+    assert!(cx.debug_bounds("code-restart-queue").is_none());
+    session.shutdown();
+}
+
+#[gpui::test]
 fn plain_enter_allows_the_visible_request_once(cx: &mut gpui::TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let mut cx = native_text(cx);
@@ -453,6 +512,51 @@ fn plain_enter_allows_the_visible_request_once(cx: &mut gpui::TestAppContext) {
         assert!(matches!(app.coding.commands.as_slice(),
             [Action::Decide { key, request: 42, allow: true }] if *key == app.coding.current().key()));
     });
+    session.shutdown();
+}
+
+#[gpui::test]
+fn return_in_an_interrupted_draft_waits_for_an_explicit_choice(cx: &mut gpui::TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let (app, cx, session) = open_example(&mut cx, temp.path(), |_| {});
+    begin(&app, cx);
+    cx.simulate_input("Wait for me");
+    update(&app, cx, vec![request(42)]);
+    assert!(cx.debug_bounds("code-approval-draft").is_some());
+    app.update(cx, |app, _| app.coding.commands.clear());
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    app.update(cx, |app, _| assert!(app.coding.commands.is_empty()));
+    assert_eq!(draft(&app, cx), "Wait for me");
+
+    let focused = (0..30).any(|_| {
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, _| window.find("code-decline").focused() == Some(true))
+    });
+    assert!(focused, "Decline was unreachable from the keyboard");
+    let keystroke = gpui::Keystroke::parse("enter").unwrap();
+    cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    cx.run_until_parked();
+    app.update(cx, |app, _| {
+        assert!(matches!(
+            app.coding.commands[..],
+            [Action::Decide {
+                request: 42,
+                allow: false,
+                ..
+            }]
+        ));
+    });
+    cx.simulate_input(" to finish");
+    assert_eq!(draft(&app, cx), "Wait for me to finish");
     session.shutdown();
 }
 

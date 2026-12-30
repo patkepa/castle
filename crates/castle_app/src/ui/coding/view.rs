@@ -130,9 +130,16 @@ impl Thread {
             let minutes = self
                 .started
                 .map_or(0, |start| start.elapsed().as_secs() / 60);
-            match minutes {
-                0 => "Working".into(),
-                _ => format!("Working for {}", count(minutes as i64, "minute", "minutes")),
+            let activity = self
+                .turns
+                .last()
+                .filter(|_| self.activity == Activity::Working)
+                .and_then(|turn| super::steps::current(&turn.items, self.checkout()));
+            match (activity, minutes) {
+                (Some(action), 0) => action,
+                (Some(action), _) => format!("{action} · {minutes} min"),
+                (None, 0) => "Working".into(),
+                (None, _) => format!("Working for {}", count(minutes as i64, "minute", "minutes")),
             }
         } else if self.unread {
             match self.last_result {
@@ -239,6 +246,12 @@ impl CastleApp {
                     } else {
                         "What should we build?"
                     }))
+                    .when(thread.unsent() && coding.occupied(thread), |words| {
+                        words.child(
+                            caption("Another chat is using the same files.")
+                                .debug_selector(|| "code-shared-checkout".into()),
+                        )
+                    })
                     .when(thread.folder.is_none(), |words| {
                         words.child(self.code_first_folder(cx))
                     });

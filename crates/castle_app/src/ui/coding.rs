@@ -17,6 +17,7 @@ pub(super) mod patch;
 mod permissions;
 mod project_menu;
 mod projects;
+mod queue;
 mod recovery;
 #[cfg(not(target_os = "ios"))]
 mod remote;
@@ -496,13 +497,19 @@ impl Thread {
         self.waiting() || matches!(self.activity, Activity::Resuming | Activity::Archiving)
     }
 
-    fn has_draft(&self, cx: &gpui::App) -> bool {
+    fn has_composer_draft(&self, cx: &gpui::App) -> bool {
         self.loading_context != 0
             || !self.draft.read(cx).value().is_empty()
             || !self.options.attachments.is_empty()
             || !self.review.is_empty(cx)
-            || !self.queue.is_empty()
-            || self.steering.is_some()
+    }
+
+    fn has_draft(&self, cx: &gpui::App) -> bool {
+        self.has_composer_draft(cx) || !self.queue.is_empty() || self.steering.is_some()
+    }
+
+    fn interrupted_draft(&self, cx: &gpui::App) -> bool {
+        self.typing && self.has_composer_draft(cx)
     }
 
     fn can_change(&self) -> bool {

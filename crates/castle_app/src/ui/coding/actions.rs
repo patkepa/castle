@@ -749,7 +749,10 @@ impl CastleApp {
                 let Some((key, request)) = visible_approval else {
                     return;
                 };
-                self.decide_code(key, request, true);
+                // Return may have been intended for the draft the request replaced.
+                if !t.interrupted_draft(cx) {
+                    self.decide_code(key, request, true);
+                }
             }
             "enter" if command && focused && self.coding.current().busy() => {
                 self.code_followup(true, window, cx)

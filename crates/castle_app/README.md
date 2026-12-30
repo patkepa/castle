@@ -223,7 +223,9 @@ change **This thread** here or from the composer. The effort menu appears
 for models that offer reasoning choices. **Refresh** reloads available
 models and usage.
 Turn off **Send with Return** to write multiple lines with Return. In that
-case, ⌘Return sends an idle draft and **Queue** schedules a follow-up.
+case, ⌘Return sends an idle draft and **Queue for later** schedules a
+follow-up. While a turn runs, **Steer now** sends a correction immediately.
+If an approval interrupts your draft, click a choice or use Tab and Return.
 
 | Shortcut | Action |
 | --- | --- |
@@ -258,7 +260,8 @@ conversation. In a narrow window, the panel takes the conversation’s
 place. Comment on lines or whole files. Comments wait in the composer
 until you send them together, with or without a note. Select one there to
 edit or delete it.
-**Stop** leaves applied edits in place and pauses the queue.
+**Stop** leaves applied edits in place and pauses the queue. Review, edit
+or remove individual messages before resuming.
 Select the title to rename the thread. Use the pin and archive icons on the
 right to organize it. Right-click the header to fork or compact a thread
 or start a worktree from a local branch or HEAD. In a new thread, this

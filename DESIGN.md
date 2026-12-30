@@ -135,6 +135,13 @@ message under the pointer. Reserve room beside the text for **Copy** so it
 stays in view as a long message scrolls. Reveal it on hover or keyboard focus
 and keep it visible on touch screens.
 
+When an [approval](crates/castle_app/src/ui/coding/asks.rs) interrupts a
+draft, leave all choices dark. Explain how to choose with the keyboard
+and return focus to the draft after the decision. In the
+[composer](crates/castle_app/src/ui/coding/composer.rs), show shortcuts
+only when they apply. Preview the next queued message while running and
+let the whole list scroll in place when paused.
+
 Open a [chat media preview](crates/castle_app/src/ui/coding/media_preview/view.rs)
 over the conversation. Keep the sidebar available. Show the filename and
 a visible close button above the media. Fit images and video without

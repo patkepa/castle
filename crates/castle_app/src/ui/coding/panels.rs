@@ -1,6 +1,6 @@
 use super::*;
 use super::{
-    composer::{FIELD_INSET, tool},
+    composer::FIELD_INSET,
     settings::section,
     view::{caption, column, row},
 };
@@ -443,71 +443,17 @@ impl CastleApp {
     }
 
     /// What goes with the message, above its text.
-    pub(super) fn code_extras(&self, t: &Thread, cx: &mut Context<Self>) -> Vec<Div> {
+    pub(super) fn code_extras(
+        &self,
+        t: &Thread,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Div> {
         let mut views = self.code_attachments(t, cx);
         if t.steering.is_some() {
             views.push(caption("Sending correction…"));
         }
-        if let Some(msg) = t.queue.front() {
-            if t.queue_paused && !t.busy() {
-                views.push(
-                    row().child(
-                        tool("code-restart-queue")
-                            .debug_selector(|| "code-restart-queue".into())
-                            .ml(px(-8.))
-                            .label("Queue paused. Send next")
-                            .on_click(cx.listener(|app, _, _, cx| {
-                                let t = app.coding.current_mut();
-                                t.queue_paused = false;
-                                t.dispatch = true;
-                                cx.notify();
-                            })),
-                    ),
-                );
-            }
-            let next = match t.queue.len() {
-                1 => format!("Next: {}", msg.prompt),
-                more => format!("Next of {more}: {}", msg.prompt),
-            };
-            views.push(
-                row()
-                    .child(caption(next).truncate().min_w_0().flex_1())
-                    .child(
-                        tool("code-restore-queued")
-                            .debug_selector(|| "code-restore-queued".into())
-                            .label("Edit")
-                            .disabled(
-                                t.loading_context != 0
-                                    || !t.draft.read(cx).value().is_empty()
-                                    || !t.options.attachments.is_empty(),
-                            )
-                            .on_click(cx.listener(|app, _, window, cx| {
-                                let t = app.coding.current_mut();
-                                if let Some(msg) = t.queue.pop_front() {
-                                    t.set_draft(msg.prompt, window, cx);
-                                    if t.busy() {
-                                        t.options.attachments = msg.options.attachments;
-                                    } else {
-                                        t.options = msg.options;
-                                    }
-                                    app.coding.dirty = true;
-                                    cx.notify();
-                                }
-                            })),
-                    )
-                    .child(
-                        tool("code-clear-queued")
-                            .debug_selector(|| "code-clear-queued".into())
-                            .mr(px(-8.))
-                            .label("Remove")
-                            .on_click(cx.listener(|app, _, _, cx| {
-                                app.coding.current_mut().queue.pop_front();
-                                app.coding.dirty = true;
-                                cx.notify();
-                            })),
-                    ),
-            );
-        }
+        views.extend(self.code_queue(t, window, cx));
         views.extend(self.code_suggestions(t, cx));
         views
     }
