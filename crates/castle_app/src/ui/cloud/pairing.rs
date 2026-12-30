@@ -437,7 +437,7 @@ impl CastleApp {
         match (peer, &pair.status) {
             (None, _) => {
                 view = view
-                    .child("Check that this Iroh ID matches the other screen. Pairing gives this device access to all projects on the account.")
+                    .child("Check that this Iroh ID matches the other screen. Pairing gives this device access to all projects on the account. On a hosting Mac, it also lets you control Agents and approve requests.")
                     .child(host_id());
                 buttons = buttons.child(
                     compact_button("cloud-request-pairing", "Continue", true)
@@ -477,7 +477,7 @@ impl CastleApp {
                         .child(code.clone()),
                 );
                 if host {
-                    view = view.child(format!("Does the code on your {device} match? Approving gives it access to your entire Castle account."));
+                    view = view.child(format!("Does the code on your {device} match? Pairing gives it access to your entire Castle account. On a hosting Mac, it can also start agent work and approve requests."));
                     buttons = buttons.child(
                         compact_button("cloud-approve", "Codes match, approve", true)
                             .disabled(panel.busy)

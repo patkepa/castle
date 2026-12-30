@@ -224,6 +224,27 @@ pub async fn device_id(db: &Connection, secret: &str) -> Result<Option<String>> 
         .transpose()?)
 }
 
+/// Only devices paired to the embedded host's own account can open Agents.
+/// The original device kind distinguishes paired devices from local enrollment.
+/// Renaming a device never changes this field.
+pub(super) async fn paired_owner(db: &Connection, secret: &str) -> Result<Option<String>> {
+    let row = db
+        .query(
+            "SELECT id,account,label FROM device WHERE credential=?",
+            [digest(secret.as_bytes())],
+        )
+        .await?
+        .next()
+        .await?
+        .context("Sign in required")?;
+    if row.get::<String>(1)? != super::desktop::OWNER
+        || !pairing::device_kind(&row.get::<String>(2)?)
+    {
+        return Ok(None);
+    }
+    Ok(Some(row.get(0)?))
+}
+
 async fn run(db: &Connection, credential: &str, request: Request) -> Result<Value> {
     if let Request::PairDevice { id, device } = &request {
         return pairing::claim(db, credential, id, device).await;

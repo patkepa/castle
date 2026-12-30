@@ -130,9 +130,10 @@ shortcut or the keyboard microphone where available.
 ## Agents
 
 On iPad and iPhone, [Remote Agents](../../docs/remote-agents.md) connects to
-a Mac running Castle’s Iroh host. Grant access to each paired device on the
-Mac under **Sync & devices**. Open **Agents** on iPad or **More → Agents**
-on iPhone.
+a Mac running Castle’s Iroh host. Paired devices can control Agents and
+respond to approval requests by default. Open **Agents** on iPad or
+**More → Agents** on iPhone. To limit a device, select it under
+**Sync & devices** on the Mac.
 
 The Agents tab works with Codex, Claude or both. Install the
 [Codex CLI](https://developers.openai.com/codex/cli/) or

@@ -20,6 +20,96 @@ fn action(g: &Grant, action: Command) -> Request {
     }
 }
 
+fn first_watch(host: &DesktopHost, device: &str, access: Access) -> AgentSession {
+    let (calls, lease) = host.share_agents_with_lease(device.to_owned());
+    AgentSession {
+        device: device.into(),
+        calls,
+        lease,
+        access,
+    }
+}
+
+#[gpui::test]
+fn remote_agents_open_in_the_saved_folder_without_leaving_the_current_tab(
+    cx: &mut gpui::TestAppContext,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let (app, cx, session) = open_example(cx, temp.path(), |_| {});
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            let host = app.launcher.host.clone();
+            let folder = app.coding.current().folder.clone().unwrap();
+            app.set_default_folder(Some(folder.path().to_owned()), cx);
+            app.navigate(Route::Tasks, cx);
+            app.focus_shell(window, cx);
+            app.coding = Coding::default();
+            app.ensure_code(window, cx);
+            assert!(app.coding.agent_listener.is_some());
+            assert!(app.coding.threads.is_empty());
+            let revoked = first_watch(&host, "removed", Access::Approve);
+            host.unshare_agents("removed");
+            app.open_paired_agents(revoked, window, cx);
+            assert!(app.coding.threads.is_empty());
+            let phone = first_watch(&host, "phone", Access::Approve);
+            app.open_paired_agents(phone, window, cx);
+            assert_eq!(app.route, Route::Tasks);
+            assert!(app.shell_focus.is_focused(window));
+            assert_eq!(app.coding.shares["phone"].folder.path(), folder.path());
+            assert_eq!(app.coding.shares["phone"].access, Access::Approve);
+            assert!(app.coding.shares["phone"].owners.is_empty());
+            let ready = Event::Ready {
+                owner: "test".into(),
+                plan: "plus".into(),
+            };
+            app.coding.event(ready, cx);
+            let tablet = first_watch(&host, "tablet", Access::View);
+            app.open_paired_agents(tablet, window, cx);
+            assert_eq!(app.coding.threads.len(), 1);
+            let share = &app.coding.shares["tablet"];
+            assert_eq!(share.access, Access::View);
+            assert_eq!(share.owners[&Agent::Codex], "test");
+            assert_ne!(share.grant, app.coding.shares["phone"].grant);
+            app.coding.event(Event::SignedOut(None), cx);
+            assert!(app.coding.shares.is_empty());
+        })
+    });
+    session.shutdown();
+}
+
+#[gpui::test]
+fn remote_agents_bind_the_current_folder_and_ignore_a_replaced_session(
+    cx: &mut gpui::TestAppContext,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let (app, cx, session) = open_example(cx, temp.path(), |_| {});
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            let host = app.launcher.host.clone();
+            app.open_paired_agents(first_watch(&host, "phone", Access::Approve), window, cx);
+            let original = app.coding.shares["phone"].grant.clone();
+            let folder = app.coding.shared_folder().unwrap().path().to_owned();
+            app.coding
+                .current_mut()
+                .move_to(Workspace::open(temp.path()).unwrap());
+            assert_eq!(app.coding.shares["phone"].folder.path(), folder);
+            app.open_paired_agents(first_watch(&host, "phone", Access::Control), window, cx);
+            let share = &app.coding.shares["phone"];
+            assert_ne!(share.grant, original);
+            assert!(share.lease.active());
+            assert_eq!(share.access, Access::Control);
+            assert_eq!(
+                share.folder.path(),
+                app.coding.shared_folder().unwrap().path()
+            );
+            host.unshare_agents("phone");
+        })
+    });
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| assert!(app.coding.shares.is_empty()));
+    session.shutdown();
+}
+
 #[gpui::test]
 fn remote_agents_share_live_turns_without_replaying_or_using_the_mac_draft(
     cx: &mut gpui::TestAppContext,

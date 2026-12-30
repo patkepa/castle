@@ -88,6 +88,8 @@ struct Backend {
 pub(super) struct Coding {
     #[cfg(not(target_os = "ios"))]
     shares: HashMap<String, remote::Share>,
+    #[cfg(not(target_os = "ios"))]
+    agent_listener: Option<gpui::Task<()>>,
     codex: Backend,
     claude: Backend,
     /// For a new thread when no other thread is open.
@@ -1264,6 +1266,8 @@ impl Backend {
 
 impl CastleApp {
     pub(super) fn ensure_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(not(target_os = "ios"))]
+        self.listen_for_agents(window, cx);
         let visible = self.route == Route::Code && window.is_window_active();
         let shown = visible && !self.coding.visible;
         self.coding.visible = visible;
@@ -1281,22 +1285,7 @@ impl CastleApp {
         if self.coding.threads.get(self.coding.selected).is_none()
             && (!first || (self.route == Route::Code && self.library_state.snapshot().is_some()))
         {
-            if first && !self.coding.agent_chosen {
-                self.restore_code_agent();
-            }
-            let agent = self.coding.agent;
-            let thread = self.coding.new_chat(agent, None, window, cx);
-            if first {
-                window.focus(&thread.draft.focus_handle(cx), cx);
-            }
-            self.coding.threads.push(thread);
-            self.coding.selected = self.coding.threads.len() - 1;
-            for agent in Agent::ALL {
-                // Headless shell navigation tests must never launch a real CLI.
-                if self.coding.backend(agent).generation == 0 && !cfg!(test) {
-                    self.connect_code(agent, cx);
-                }
-            }
+            self.open_initial_chat(window, cx);
         }
         if !self.coding.threads.is_empty() {
             #[cfg(not(target_os = "ios"))]
@@ -1307,6 +1296,27 @@ impl CastleApp {
             self.scan_code_projects(cx);
         }
         self.document_tabs.retain_chats(&self.coding);
+    }
+
+    /// A paired device can open the first chat while the Mac is on another tab.
+    fn open_initial_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let first = self.coding.threads.is_empty();
+        if first && !self.coding.agent_chosen {
+            self.restore_code_agent();
+        }
+        let agent = self.coding.agent;
+        let thread = self.coding.new_chat(agent, None, window, cx);
+        if first && self.route == Route::Code {
+            window.focus(&thread.draft.focus_handle(cx), cx);
+        }
+        self.coding.threads.push(thread);
+        self.coding.selected = self.coding.threads.len() - 1;
+        for agent in Agent::ALL {
+            // Headless shell navigation tests must never launch a real CLI.
+            if self.coding.backend(agent).generation == 0 && !cfg!(test) {
+                self.connect_code(agent, cx);
+            }
+        }
     }
 
     fn connect_code(&mut self, agent: Agent, cx: &mut Context<Self>) {
@@ -1516,7 +1526,7 @@ impl CastleApp {
         self.coding.dirty = true;
         if settings {
             self.coding.current_mut().panel = Panel::Settings;
-        } else {
+        } else if self.route == Route::Code {
             window.focus(&self.coding.current().draft.focus_handle(cx), cx);
         }
         cx.notify();

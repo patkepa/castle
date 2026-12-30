@@ -3,36 +3,46 @@
 ## Use the Mac’s agents
 
 1. [Pair your device](cloud-sync.md#pair-an-iphone-or-ipad-with-iroh) with the
-   Mac that runs Castle’s built-in Iroh host. Update Castle on both ends.
-2. On the Mac, open **Agents** and sign in to Codex, Claude or both. Select
-   a thread or a new chat in the exact folder you want to share.
-3. On the Mac, open **Sync & devices**, select the paired device and check
-   the path and agents under **Remote Agents**. Choose a permission below.
-   Repeat for each device.
-4. Open **Agents** in the iPad app switcher or **More → Agents** on iPhone.
+   Mac running Castle’s built-in Iroh host. Existing pairings work after
+   updating the Mac. There’s no second permission step.
+2. If you haven’t used Agents on the Mac before, open **Agents**, choose
+   a default folder and sign in to Codex, Claude or both.
+3. Open **Agents** in the iPad app switcher or **More → Agents** on iPhone.
    On iPhone you can move Agents into the tab bar. Select a thread, or use
    **New thread** to start work in the shared folder.
 
-| Permission | What the device can do |
+**Pair only devices you trust.** Paired devices on the host’s account get
+**Control + approve** automatically. They can see conversations, send work
+that runs commands or edits files, and respond to approval requests. You
+still decide each approval. New turns use default permissions even if the
+thread has **Full access** on the Mac. Inviting someone to a library project
+doesn’t give their account access to Agents.
+
+Castle connects to the Mac’s current Agents folder on the first request.
+If the Mac hasn’t opened Agents since launch, Castle uses the saved default
+folder without switching tabs. Changing threads on the Mac leaves a connected
+device in its original folder. To move it, choose a folder in Agents, then
+open **Sync & devices → [device] → Remote Agents → Use current Agents folder**.
+Reopen older threads on the Mac before viewing them remotely.
+
+## Optional device limits
+
+On the hosting Mac, open **Sync & devices**, select the device and look
+under **Remote Agents**. The Mac remembers these settings across restarts.
+
+| Access | What the device can do |
 | --- | --- |
+| Control + approve (default) | Control Agents and allow once or decline a pending approval with a complete preview. Oversized previews require the Mac. |
+| Control | Read and review changes, attach Castle items, start threads, choose a model and effort, send, queue, steer, answer questions, stop, pin, rename, compact and archive. |
 | View | Read and search shared threads, expand plans and tool output, see outstanding requests and inspect changes from the latest turn. |
-| Control | Also review changes with comments, attach Castle items, start threads, choose a model and effort, send, queue, steer, answer questions, stop, pin, rename, compact and archive. |
-| Control + approve | Also allow once or decline a pending approval with a complete preview. Oversized previews require the Mac. |
+| Off | Keep library sync without Agents. |
 
-**Grant control only to a device you trust.** A prompt can run commands,
-modify files and use the Mac’s signed-in agent accounts. Folder selection
-controls which threads Castle shares. The CLI’s own permissions determine
-which files and tools it can use. Messages sent from a paired device use
-default permissions even when the thread has **Full access** on the Mac.
-Messages, command output and patches can contain sensitive information.
-
-The Mac must be awake with the hosting window open. You can switch tabs.
-The Mac keeps working if a mobile device sleeps or loses its connection.
-Choose **Turn off access** on the device’s detail screen to withdraw the
-grant without interrupting library sync. Each new grant replaces the previous
-folder and permissions for that device. Closing the window, stopping hosting,
-changing agent accounts or removing the device ends access. Reopen older
-threads on the Mac before viewing them remotely.
+Keep the Mac awake with the hosting window open. The Mac keeps working if
+a mobile device sleeps or loses its connection. Closing the window, stopping
+hosting or switching agent accounts ends the current session. A paired
+device can reconnect automatically when the Mac is ready. **Remove device**
+revokes both library and Agents access. Pairing again creates a new device
+with default access.
 
 ## Work in a conversation
 
@@ -96,7 +106,10 @@ The [mobile view](../crates/castle_app/src/ui/remote_agents.rs) sends
 [versioned requests](../crates/castle_sync/src/agents.rs) over Castle’s
 authenticated Iroh connection. The [embedded server](../crates/castle_server/src/agents.rs)
 looks up the device from its credential and hands the request to its
-bounded, revocable channel. A standalone server has no agent runner.
+bounded, revocable channel. Only a watch from a paired device on the
+host’s account can open a session. The host stores optional device limits
+in `agent-access.json` in its private server directory. A standalone server
+has no agent runner.
 An [Iroh relay](https://docs.iroh.computer/about/faq) forwards encrypted
 traffic. There is no extra port, shell endpoint or model proxy.
 
@@ -141,7 +154,7 @@ Host-side CLI history and normal desktop recovery still apply.
 
 The app tests exercise the phone and tablet layouts with a simulated host,
 and the Mac with recorded adapter commands. The server tests cover local
-pairing, grant removal, revocation during a request, normal library sync
+automatic pairing access, saved limits, revocation during a request, library sync
 and a switch from direct Iroh to a loopback relay. No real provider or
 physical mobile device is required for those tests.
 

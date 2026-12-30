@@ -36,12 +36,12 @@ impl CastleApp {
                 Connection::Connecting if remote.command.is_some() => ("Sending…", ""),
                 Connection::Connecting => ("Connecting to your Mac…", ""),
                 Connection::NoAccess => (
-                    "Allow access on your Mac",
-                    "Choose a project in Agents. Open Sync & devices on the Mac, select this device and grant access under Remote Agents.",
+                    "Waiting for Agents on your Mac",
+                    "Paired devices connect automatically. Choose a folder in Agents on your Mac. If access is off, check this device in Sync & devices.",
                 ),
                 Connection::Unavailable => (
                     "Agents unavailable",
-                    "Open the latest Castle desktop app on the hosting Mac and enable Agents for this device.",
+                    "Open the latest version of Castle on the hosting Mac. The standalone sync server doesn’t run Agents.",
                 ),
                 Connection::Offline => (
                     "Mac offline",

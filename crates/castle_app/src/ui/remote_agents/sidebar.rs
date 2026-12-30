@@ -143,7 +143,9 @@ impl CastleApp {
             }
         }
         if !any {
-            list = list.child(sidebar_message(if view.threads.is_empty() {
+            list = list.child(sidebar_message(if view.agents.is_empty() {
+                "Waiting for a signed-in agent on your Mac."
+            } else if view.threads.is_empty() {
                 "No open threads in this folder."
             } else {
                 "No matching threads."

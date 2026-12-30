@@ -14,7 +14,7 @@ Pairing connects your devices to the account. Each project has its own files. To
 
 When a new device pairs without a specific project, Castle opens the only available project or lets you choose if there are several. An already paired device only switches when the code identifies a project.
 
-Each QR code expires after five minutes. Cancel if the digits differ or you don’t recognize the request. Canceling a code leaves hosting enabled. **Pair only your own devices.** Pairing grants access to the whole account, including the ability to add more devices. To share one project with another account on the same host, use **More options → Members** and send an editor or viewer invitation privately.
+Each QR code expires after five minutes. Cancel if the digits differ or you don’t recognize the request. Canceling a code leaves hosting enabled. **Pair only your own devices.** Pairing grants access to the whole account, including the ability to add more devices and control Agents on the hosting Mac. To share one project with another account on the same host, use **More options → Members** and send an editor or viewer invitation privately.
 
 ## See who’s connected
 
@@ -31,10 +31,12 @@ Project members, including viewers, can see the display name, device type and ac
 
 ## Share Agents with iPad or iPhone
 
-Pairing leaves Agents access off. On the hosting Mac, select the folder in
-**Agents**, then open **Sync & devices**, choose the device and set its
-[Remote Agents permission](remote-agents.md). Keep the Mac awake and the
-window open. The standalone host only supports sync.
+Paired devices automatically get [Remote Agents](remote-agents.md) on the
+hosting Mac, including the ability to approve requests. Existing pairings
+work too. Open **Agents** on iPad or **More → Agents** on iPhone. Keep the
+Mac awake and the window open. To restrict access without unpairing, choose
+the device in **Sync & devices** on the Mac and select **View**, **Control**
+or **Off** under **Remote Agents**. The standalone host only supports sync.
 
 ## Keeping your work
 

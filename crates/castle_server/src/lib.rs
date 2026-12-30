@@ -1,5 +1,5 @@
 mod agents;
-pub use agents::{AgentCall, AgentLease};
+pub use agents::{AgentCall, AgentLease, AgentSession};
 mod desktop;
 pub use desktop::{DesktopHost, HostStatus};
 mod admin;

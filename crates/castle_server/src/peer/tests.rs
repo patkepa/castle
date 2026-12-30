@@ -111,27 +111,21 @@ async fn pair_from_loopback_sync_over_iroh_reconnect_and_revoke() -> Result<()> 
             let storage = Builder::new_local(":memory:").build().await?;
             let db = Rc::new(Mutex::new(storage.connect()?));
             let bridge = DesktopHost::new(dir.path().to_owned());
+            bridge.agents.load_limits(dir.path());
             let changes = Changes {
                 agents: Some(bridge.agents.clone()),
                 ..Changes::default()
             };
             let host = desktop(db.clone(), id).await?;
             tokio::task::spawn_local(serve(server.clone(), db.clone(), changes.clone()));
-            let (host, phone, mut inbox, revision) =
+            let (host, phone, (bridge, session), revision) =
                 tokio::task::spawn_blocking(move || -> Result<_> {
                     let host = Arc::new(host);
                     let phone = Arc::new(enroll(&host, id)?);
                     assert_eq!(phone.projects()?.len(), 2);
                     stream_pair(host.clone(), phone.clone())?;
-                    let device = phone
-                        .call::<Vec<DeviceInfo>>(&Rpc::Devices)?
-                        .into_iter()
-                        .find(|d| d.current)
-                        .unwrap()
-                        .id;
-                    let mut inbox = bridge.share_agents(device.clone());
-                    let revision = watch_agents(&phone, &bridge, &mut inbox, None)?;
-                    Ok((host, phone, (bridge, inbox), revision))
+                    let (revision, session) = watch_agents(&phone, &bridge, None, None)?;
+                    Ok((host, phone, (bridge, session), revision))
                 })
                 .await??;
             server.close().await;
@@ -153,9 +147,10 @@ async fn pair_from_loopback_sync_over_iroh_reconnect_and_revoke() -> Result<()> 
             tokio::task::spawn_blocking(move || -> Result<()> {
                 assert_eq!(phone.projects()?[0].name, "Library");
                 // Resume the same view after the direct connection goes away.
-                let current = watch_agents(&phone, &inbox.0, &mut inbox.1, Some(revision))?;
+                let (current, mut session) =
+                    watch_agents(&phone, &bridge, Some(session), Some(revision))?;
                 assert_ne!(current, revision);
-                queue_followup(&phone, &mut inbox.1)?;
+                queue_followup(&phone, &mut session.calls)?;
                 let change = castle_sync::Change {
                     operation: "b".repeat(32),
                     identity: "c".repeat(32),
@@ -193,6 +188,7 @@ async fn pair_from_loopback_sync_over_iroh_reconnect_and_revoke() -> Result<()> 
                 listening.recv_timeout(Duration::from_secs(3))?;
                 drop(listening);
                 host.call::<bool>(&Rpc::Revoke { device })?;
+                assert!(!session.lease.active());
                 // Revocation closes an already-authorized reader before it
                 // can receive another snapshot, even an empty one.
                 assert!(subscription.join().unwrap().is_err());
@@ -222,11 +218,12 @@ async fn pair_from_loopback_sync_over_iroh_reconnect_and_revoke() -> Result<()> 
 fn watch_agents(
     phone: &Client,
     bridge: &DesktopHost,
-    inbox: &mut tokio::sync::mpsc::Receiver<AgentCall>,
+    session: Option<AgentSession>,
     after: Option<u64>,
-) -> Result<u64> {
+) -> Result<(u64, AgentSession)> {
     use castle_sync::agents::{Access, Reply, Request, Snapshot};
     std::thread::scope(|scope| {
+        let mut incoming = bridge.listen_for_agents();
         let view = scope.spawn(|| {
             phone.call::<Reply>(&Rpc::AgentsV1 {
                 request: Request::Watch {
@@ -239,15 +236,27 @@ fn watch_agents(
         if after.is_some() {
             bridge.agents_changed();
         }
-        let call = tokio::runtime::Handle::current()
-            .block_on(async { tokio::time::timeout(Duration::from_secs(5), inbox.recv()).await })?
+        let runtime = tokio::runtime::Handle::current();
+        let mut session = match session {
+            Some(session) => session,
+            None => runtime
+                .block_on(async {
+                    tokio::time::timeout(Duration::from_secs(5), incoming.recv()).await
+                })?
+                .context("missing automatic Agents session")?,
+        };
+        assert_eq!(session.access, Access::Approve);
+        let call = runtime
+            .block_on(async {
+                tokio::time::timeout(Duration::from_secs(5), session.calls.recv()).await
+            })?
             .context("missing Agents request")?;
         call.respond(|_, revision| {
             Reply::Snapshot(Box::new(Snapshot {
                 accepts_context: true,
                 catalog: Some(vec![]),
                 revision,
-                access: Access::Control,
+                access: session.access,
                 grant: "one".into(),
                 folder: "Example".into(),
                 ticket: "ticket".into(),
@@ -261,7 +270,7 @@ fn watch_agents(
             anyhow::bail!("missing view")
         };
         assert!(view.catalog.is_some() && view.accepts_context);
-        Ok(view.revision)
+        Ok((view.revision, session))
     })
 }
 
