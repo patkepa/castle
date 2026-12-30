@@ -2,6 +2,8 @@
 
 Castle saves edits on the device you’re using. Once you pair devices, changes move automatically over Iroh. Keep Castle open on the host computer and keep it awake while you work together. You can keep editing offline. Castle catches up when the host is reachable again.
 
+The host and all devices must support `castle/sync/2` over Iroh. Castle opens only format 5 projects and recovery archives.
+
 ## Pair an iPhone or iPad with Iroh
 
 1. Open the project you want on your computer. Choose **Sync & devices → Pair device**. The first time, Castle starts hosting that project. If you already host other projects, enable **Sync local project** for this one first.
@@ -21,7 +23,7 @@ Each QR code expires after five minutes. Cancel if the digits differ or you don�
 Open **Sync & devices** from settings or the sync indicator in the top bar. The list refreshes while it’s open.
 
 - **This device** identifies the screen you’re using. Select it to change the name others see next to your cursor. The device type stays visible.
-- **Online** means the device contacted the host within the last 15 seconds. **Offline** means it’s still paired and has gone quiet. If Castle can’t reach the host, other devices’ status is **Unknown**. Older Iroh hosts may only report **Paired**.
+- **Online** means the device contacted the host within the last 15 seconds. **Offline** means it’s still paired and has gone quiet. If Castle can’t reach the host, other devices’ status is **Unknown**.
 - A device working in the same project can show its current note, canvas or section. Other active project members appear separately. You can see their display names without managing their devices.
 - Select a lost or unused device and confirm **Remove device** to revoke access. **Unpair this device** removes the one you’re using. Downloaded files remain on it.
 
@@ -39,14 +41,6 @@ window open. The standalone host only supports sync.
 ## Keeping your work
 
 Use **More options** for history, project sharing, offline attachments, pending edits and host controls. Text downloads immediately. To cache a large attachment before disconnecting, choose **Offline attachments** and **Keep offline**. **Stop hosting** retains the database and pairings and disables automatic startup. **Resume sync** brings the host back online.
-
-### Previous connections
-
-Existing Iroh pairings keep working. Update both devices and the host for live status and device names. Castle never sends edits to an older web address. A project with such an address keeps its local files and pending edits.
-
-On the computer with the complete project, choose **Save a copy**, open the independent copy and pair your devices. It has a new project ID. Check the contents before retiring the originals. If some attachments were never downloaded, recover those from a complete backup or export from the host database. Preserve pending edits on each other device before switching copies.
-
-If you still have an older browser client, save its **Export local changes** JSON file for each project and browser profile before clearing browser data. **Import recovery archive** also accepts those exports. Browser archives restore pending text and omit cached server contents and attachments.
 
 ### Recover pending edits
 

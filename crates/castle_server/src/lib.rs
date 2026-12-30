@@ -89,27 +89,11 @@ async fn sync_request(
     request: castle_sync::Request,
 ) -> Result<serde_json::Value> {
     use castle_sync::Request as Rpc;
-    match request {
-        Rpc::AgentsV1 { request } => {
-            return match &changes.agents {
-                Some(agents) => agents.handle(db, credential, request).await,
-                None => Ok(json!(castle_sync::agents::Reply::Unavailable)),
-            };
-        }
-        Rpc::Present {
-            project,
-            session,
-            view,
-        } => {
-            return changes
-                .live
-                .present(db, credential, project, session, view)
-                .await;
-        }
-        Rpc::WatchPresence { project, after } => {
-            return changes.live.watch(db, credential, project, after).await;
-        }
-        _ => {}
+    if let Rpc::AgentsV1 { request } = request {
+        return match &changes.agents {
+            Some(agents) => agents.handle(db, credential, request).await,
+            None => Ok(json!(castle_sync::agents::Reply::Unavailable)),
+        };
     }
     if let Rpc::Watch { project, after } = &request {
         // Subscribe before checking the durable cursor so a concurrent commit cannot be missed.
@@ -180,7 +164,18 @@ async fn route(
         .and_then(|s| s.strip_prefix("Bearer "))
         .unwrap_or("")
         .to_owned();
-    if request.method() != Method::POST || path != "/v1/sync" {
+    let chunk = path
+        .strip_prefix(castle_sync::CHUNK_PREFIX)
+        .and_then(|path| path.split_once('/'))
+        .filter(|_| matches!(*request.method(), Method::GET | Method::PUT))
+        .map(|(project, hash)| {
+            (
+                project.to_owned(),
+                hash.to_owned(),
+                request.method() == Method::PUT,
+            )
+        });
+    if chunk.is_none() && (request.method() != Method::POST || path != castle_sync::SYNC_PATH) {
         return Ok(response(
             StatusCode::NOT_FOUND,
             json!({"error":"Unknown endpoint"}),
@@ -191,7 +186,11 @@ async fn route(
         .get("content-type")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.split(';').next())
-        != Some("application/json")
+        != Some(if chunk.is_some() {
+            "application/octet-stream"
+        } else {
+            "application/json"
+        })
         || request
             .headers()
             .get("sec-fetch-site")
@@ -199,7 +198,7 @@ async fn route(
     {
         return Ok(response(
             StatusCode::FORBIDDEN,
-            json!({"error":"Use a same-origin JSON request"}),
+            json!({"error":"Invalid request origin or content type"}),
         ));
     }
     // Bound a new peer to a tiny pairing message until it has a valid
@@ -211,9 +210,52 @@ async fn route(
     } else {
         None
     };
+    if let Some((project, hash, upload)) = chunk {
+        let Some(id) = device else {
+            return Ok(response(
+                StatusCode::UNAUTHORIZED,
+                json!({"error":"Pair this device first"}),
+            ));
+        };
+        let limit = if upload {
+            castle_sync::MAX_CHUNK_BYTES
+        } else {
+            0
+        };
+        let Ok(body) = Limited::new(request.into_body(), limit).collect().await else {
+            return Ok(response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                json!({"error":"Invalid chunk size"}),
+            ));
+        };
+        changes.live.seen(id);
+        let upload = upload.then(|| body.to_bytes().to_vec());
+        return Ok(
+            match store::binary_chunk(&mut *db.lock().await, &credential, &project, &hash, upload)
+                .await
+            {
+                Ok(bytes) => Response::builder()
+                    .status(StatusCode::OK)
+                    .header("content-type", "application/octet-stream")
+                    .header("cache-control", "no-store")
+                    .body(full(bytes.into()))
+                    .unwrap(),
+                Err(error) => error_response(error),
+            },
+        );
+    }
     let unpaired = device.is_none();
-    let upgrade = castle_sync::presence_stream::Protocol::negotiate(request.headers())
-        .map(|protocol| (protocol, hyper::upgrade::on(&mut request)));
+    let upgrade = if request.headers().contains_key("upgrade") {
+        if !castle_sync::presence_stream::is_upgrade(request.headers()) {
+            return Ok(response(
+                StatusCode::BAD_REQUEST,
+                json!({"error":"Unsupported presence protocol"}),
+            ));
+        }
+        Some(hyper::upgrade::on(&mut request))
+    } else {
+        None
+    };
     let limit = if unpaired || upgrade.is_some() {
         4096
     } else {
@@ -228,6 +270,26 @@ async fn route(
             ));
         }
     };
+    if let Some(upgrade) = upgrade {
+        let Some(device) = device else {
+            return Ok(response(
+                StatusCode::UNAUTHORIZED,
+                json!({"error":"Pair this device first"}),
+            ));
+        };
+        let Ok(hello) = serde_json::from_slice(&body) else {
+            return Ok(response(
+                StatusCode::BAD_REQUEST,
+                json!({"error":"Invalid presence handshake"}),
+            ));
+        };
+        changes.live.seen(device);
+        return Ok(
+            presence::upgrade(db, changes.live, credential, hello, upgrade)
+                .await
+                .unwrap_or_else(error_response),
+        );
+    }
     let request = match serde_json::from_slice(&body) {
         Ok(v) => v,
         Err(_) => {
@@ -256,13 +318,6 @@ async fn route(
     }
     if let Some(device) = device {
         changes.live.seen(device);
-    }
-    if let Some(upgrade) = upgrade {
-        return Ok(
-            presence::upgrade(db, changes.live, credential, request, upgrade)
-                .await
-                .unwrap_or_else(error_response),
-        );
     }
     let starting = matches!(
         request,

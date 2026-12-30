@@ -665,7 +665,7 @@ mod tests {
         let shown = Mark::from_preview(&next);
         assert_eq!(shown.endpoints(), mark.endpoints());
         assert_eq!(shown.nibs.last(), Some(&tip));
-        assert_eq!(shown.write("p"), serde_json::to_value(&next).unwrap());
+        assert_eq!(Mark::read(&shown.write("p")).unwrap().preview("p"), next);
         assert_eq!(Mark::read(&mark.write("p")).unwrap().points.len(), 602);
     }
 

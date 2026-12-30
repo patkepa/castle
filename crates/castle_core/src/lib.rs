@@ -43,7 +43,8 @@ pub use configuration::{CastleConfiguration, load_castle_configuration};
 pub use drawings::{DrawingChange, DrawingFile, DrawingPage};
 pub use index_projection::{
     INDEX_PROJECTION_SCHEMA_VERSION, IndexDomainData, IndexEntity, IndexEntityKind, IndexLink,
-    IndexLinkKind, IndexNote, IndexProjection, build_index_projection, normalize_search_text,
+    IndexLinkKind, IndexNote, IndexProjection, ProjectionCache, build_index_projection,
+    normalize_search_text,
 };
 pub use library_creation::folder_label;
 pub use markdown_math::parse_markdown_ast;

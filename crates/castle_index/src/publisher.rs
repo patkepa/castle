@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs::{self, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
@@ -8,14 +8,15 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use castle_core::{IndexProjection, normalize_search_text};
+use castle_core::{IndexLink, IndexNote, IndexProjection};
 use chrono::{SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use turso::{Builder, Connection, params};
 
 use crate::{
-    chunking::{CHUNKING_VERSION, chunk_note},
+    blocks::{self, Document},
+    chunking::CHUNKING_VERSION,
     schema::{INDEX_SCHEMA, INDEX_SCHEMA_VERSION},
 };
 
@@ -33,6 +34,7 @@ pub struct IndexPublisher {
     options: IndexPublisherOptions,
     publication_lock: Arc<Mutex<()>>,
     resolution_cache: Arc<Mutex<Option<ResolvedIndex>>>,
+    note_cache: Arc<Mutex<HashMap<String, CachedDigest>>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -99,6 +101,7 @@ impl IndexPublisher {
             options,
             publication_lock: Arc::new(Mutex::new(())),
             resolution_cache: Arc::new(Mutex::new(None)),
+            note_cache: Arc::default(),
         })
     }
 
@@ -280,7 +283,13 @@ impl IndexPublisher {
         let started = std::time::Instant::now();
         let directory = self.library_directory();
         create_private_directory(&directory)?;
-        let digests = note_digests(projection)?;
+        let digests = note_digests(
+            projection,
+            &mut *self
+                .note_cache
+                .lock()
+                .map_err(|_| anyhow!("The note digest cache is unavailable"))?,
+        )?;
         // Only copy an already verified immutable generation. Retry staging
         // from scratch for bulk changes, missing files or an unusable base.
         let staged = if let Some(base) = self.cached_current()? {
@@ -392,7 +401,18 @@ async fn stage_generation(
 
 // A source revision alone misses changes in resolved wiki links, metadata
 // and generated text. Include the complete projection and outgoing edges.
-fn note_digests(projection: &IndexProjection) -> Result<HashMap<&str, String>> {
+#[derive(Debug)]
+struct CachedDigest {
+    note: std::sync::Weak<IndexNote>,
+    links: Vec<IndexLink>,
+    digest: String,
+}
+
+fn note_digests<'a>(
+    projection: &'a IndexProjection,
+    cache: &mut HashMap<String, CachedDigest>,
+) -> Result<HashMap<&'a str, String>> {
+    let mut previous = std::mem::take(cache);
     let mut links = HashMap::<_, Vec<_>>::new();
     for link in &projection.links {
         links
@@ -403,12 +423,23 @@ fn note_digests(projection: &IndexProjection) -> Result<HashMap<&str, String>> {
     let mut bytes = Vec::new();
     let mut digests = HashMap::with_capacity(projection.notes.len());
     for note in &projection.notes {
-        bytes.clear();
-        serde_json::to_writer(&mut bytes, &(note, links.get(note.note_id.as_str())))?;
-        digests.insert(
-            note.note_id.as_str(),
-            format!("{:x}", Sha256::digest(&bytes)),
-        );
+        let outgoing = links.get(note.note_id.as_str());
+        let cached = if let Some(old) = previous.remove(&note.note_id)
+            && old.note.as_ptr() == Arc::as_ptr(note)
+            && old.links.iter().eq(outgoing.into_iter().flatten().copied())
+        {
+            old
+        } else {
+            bytes.clear();
+            serde_json::to_writer(&mut bytes, &(note, outgoing))?;
+            CachedDigest {
+                note: Arc::downgrade(note),
+                links: outgoing.into_iter().flatten().copied().cloned().collect(),
+                digest: format!("{:x}", Sha256::digest(&bytes)),
+            }
+        };
+        digests.insert(note.note_id.as_str(), cached.digest.clone());
+        cache.insert(note.note_id.clone(), cached);
     }
     ensure!(
         digests.len() == projection.notes.len(),
@@ -421,30 +452,46 @@ fn note_digests(projection: &IndexProjection) -> Result<HashMap<&str, String>> {
     Ok(digests)
 }
 
+#[derive(Default)]
+struct Changes {
+    notes: HashSet<String>,
+    blocks: HashSet<i64>,
+    membership: HashMap<String, i64>,
+}
+
 async fn changed_notes(
     connection: &Connection,
     digests: &HashMap<&str, String>,
-) -> Result<HashSet<String>> {
+) -> Result<Changes> {
     let mut unseen = digests.keys().copied().collect::<HashSet<_>>();
-    let mut changed = HashSet::new();
+    let mut changes = Changes::default();
+    let mut previous = Vec::with_capacity(digests.len());
     let mut rows = connection
-        .query("SELECT note_id, projection_digest FROM notes", ())
+        .query("SELECT note_id, projection_digest, block_id FROM notes", ())
         .await?;
     while let Some(row) = rows.next().await? {
         let id = row.get::<String>(0)?;
+        let block = row.get::<i64>(2)?;
         unseen.remove(id.as_str());
         if digests.get(id.as_str()) != Some(&row.get::<String>(1)?) {
-            changed.insert(id);
+            changes.blocks.insert(block);
+            changes.notes.insert(id.clone());
         }
+        previous.push((id, block));
     }
-    changed.extend(unseen.into_iter().map(str::to_owned));
-    // For a large import, building new B-trees is cheaper than cascading
-    // deletes through most of the previous generation.
+    // Repack the affected blocks, but preserve the catalog rows and
+    // incident links of unchanged neighbors.
+    changes.membership = previous
+        .into_iter()
+        .filter(|(id, block)| changes.blocks.contains(block) && digests.contains_key(id.as_str()))
+        .collect();
+    changes.notes.extend(unseen.into_iter().map(str::to_owned));
     ensure!(
-        changed.len() <= digests.len().div_ceil(2),
+        changes.membership.len() <= digests.len().div_ceil(2).max(blocks::MAX_NOTES)
+            && changes.notes.len() <= digests.len().div_ceil(2),
         "bulk index change"
     );
-    Ok(changed)
+    Ok(changes)
 }
 
 async fn import_projection(
@@ -452,7 +499,7 @@ async fn import_projection(
     projection: &IndexProjection,
     generation: &str,
     digests: &HashMap<&str, String>,
-    changed: Option<&HashSet<String>>,
+    changes: Option<&Changes>,
 ) -> Result<()> {
     let mut domain_digest = Sha256::new();
     serde_json::to_writer(
@@ -463,13 +510,14 @@ async fn import_projection(
         ),
     )?;
     let domain_digest = format!("{:x}", domain_digest.finalize());
+    let changed = changes.map(|changes| &changes.notes);
     let refresh_domain =
         changed.is_none() || metadata_string(connection, "domain_digest").await? != domain_digest;
     let transaction = connection
         .transaction()
         .await
         .context("Castle could not start the index import transaction")?;
-    if let Some(changed) = changed {
+    if let Some(changes) = changes {
         transaction
             .execute("DELETE FROM index_metadata", ())
             .await?;
@@ -484,12 +532,11 @@ async fn import_projection(
                 .execute("DELETE FROM note_entity_references", ())
                 .await?;
         }
-        // Cascades clear headings, aliases, tags, chunks, search documents
-        // and both incoming and outgoing links before any paths are reused.
+        // Remove all changed paths first to allow renames and swaps.
         let mut delete = transaction
             .prepare("DELETE FROM notes WHERE note_id = ?1")
             .await?;
-        for id in changed {
+        for id in &changes.notes {
             delete.execute([id.as_str()]).await?;
         }
     }
@@ -510,7 +557,7 @@ async fn import_projection(
         ("note_count", projection.notes.len().to_string()),
         ("link_count", projection.links.len().to_string()),
         ("chunking_version", CHUNKING_VERSION.to_string()),
-        ("lexical_index_version", "castle_scan_v1".to_owned()),
+        ("lexical_index_version", "castle_scan_v2".to_owned()),
     ];
     let mut insert_metadata = transaction
         .prepare("INSERT INTO index_metadata (key, value) VALUES (?1, ?2)")
@@ -520,147 +567,7 @@ async fn import_projection(
     }
     drop(insert_metadata);
 
-    let mut insert_note = transaction
-        .prepare(
-            "INSERT INTO notes (
-              note_id, record_id, record_type, section, section_label,
-              relative_path, source_file, route, title, excerpt,
-              compiled_markdown, search_text, normalized_search_text,
-              source_revision, source_line_offset, modified_at,
-              word_count, reading_minutes, pinned, status, frontmatter_json, projection_digest
-            ) VALUES (
-              ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
-              ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22
-            )",
-        )
-        .await?;
-    let mut insert_heading = transaction
-        .prepare(
-            "INSERT INTO note_headings
-             (note_id, ordinal, depth, label, slug, source_line)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        )
-        .await?;
-    let mut insert_tag = transaction
-        .prepare("INSERT INTO note_tags (note_id, tag, normalized_tag) VALUES (?1, ?2, ?3)")
-        .await?;
-    let mut insert_alias = transaction
-        .prepare("INSERT INTO note_aliases (note_id, alias, normalized_alias) VALUES (?1, ?2, ?3)")
-        .await?;
-    let mut insert_search = transaction
-        .prepare(
-            "INSERT INTO search_documents
-             (note_id, title, aliases, tags, headings, body, normalized_text)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        )
-        .await?;
-    let mut insert_chunk = transaction
-        .prepare(
-            "INSERT INTO note_chunks (
-               chunk_key, note_id, ordinal, heading_path, start_line, end_line,
-               plain_text, search_text
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        )
-        .await?;
-
-    for note in &projection.notes {
-        if changed.is_some_and(|ids| !ids.contains(&note.note_id)) {
-            continue;
-        }
-        let frontmatter_json = serde_json::to_string(&note.frontmatter)?;
-        let normalized_text = normalize_search_text(&note.search_text);
-        insert_note
-            .execute(params![
-                note.note_id.clone(),
-                note.record_id.clone(),
-                note.record_type.clone(),
-                note.section.clone(),
-                note.section_label.clone(),
-                note.relative_path.clone(),
-                note.source_file.clone(),
-                note.route.clone(),
-                note.title.clone(),
-                note.excerpt.clone(),
-                note.compiled_markdown.clone(),
-                note.search_text.clone(),
-                normalized_text.clone(),
-                note.source_revision.clone(),
-                note.source_line_offset as i64,
-                note.modified_at.clone(),
-                note.word_count as i64,
-                note.reading_minutes as i64,
-                i64::from(note.pinned),
-                note.status.clone(),
-                frontmatter_json,
-                digests[note.note_id.as_str()].clone(),
-            ])
-            .await?;
-        for (ordinal, heading) in note.headings.iter().enumerate() {
-            insert_heading
-                .execute(params![
-                    note.note_id.clone(),
-                    ordinal as i64,
-                    heading.depth as i64,
-                    heading.label.clone(),
-                    heading.id.clone(),
-                    (note.source_line_offset + heading.line) as i64,
-                ])
-                .await?;
-        }
-        for tag in &note.tags {
-            insert_tag
-                .execute((
-                    note.note_id.clone(),
-                    tag.clone(),
-                    normalize_search_text(tag),
-                ))
-                .await?;
-        }
-        for alias in &note.aliases {
-            insert_alias
-                .execute((
-                    note.note_id.clone(),
-                    alias.clone(),
-                    normalize_search_text(alias),
-                ))
-                .await?;
-        }
-        insert_search
-            .execute(params![
-                note.note_id.clone(),
-                note.title.clone(),
-                note.aliases.join(" "),
-                note.tags.join(" "),
-                note.headings
-                    .iter()
-                    .map(|heading| heading.label.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" "),
-                note.compiled_markdown.clone(),
-                normalized_text,
-            ])
-            .await?;
-        for chunk in chunk_note(note) {
-            insert_chunk
-                .execute(params![
-                    chunk.chunk_key,
-                    chunk.note_id,
-                    chunk.ordinal as i64,
-                    chunk.heading_path,
-                    chunk.start_line as i64,
-                    chunk.end_line as i64,
-                    chunk.plain_text,
-                    chunk.search_text,
-                ])
-                .await?;
-        }
-    }
-    drop(insert_note);
-    drop(insert_heading);
-    drop(insert_tag);
-    drop(insert_alias);
-    drop(insert_search);
-    drop(insert_chunk);
+    import_notes(&transaction, projection, digests, changes).await?;
 
     let mut insert_link = transaction
         .prepare(
@@ -716,6 +623,116 @@ async fn import_projection(
         .commit()
         .await
         .context("Castle could not commit the index import transaction")?;
+    Ok(())
+}
+
+async fn import_notes(
+    transaction: &Connection,
+    projection: &IndexProjection,
+    digests: &HashMap<&str, String>,
+    changes: Option<&Changes>,
+) -> Result<()> {
+    let changed = changes.map(|changes| &changes.notes);
+    let mut last_id = scalar_i64(
+        transaction,
+        "SELECT coalesce(max(block_id), 0) FROM search_blocks",
+        (),
+    )
+    .await?;
+    let mut insert_block = transaction
+        .prepare("INSERT INTO search_blocks (block_id, documents, markdown, checksum)
+                  VALUES (?1, ?2, ?3, ?4) ON CONFLICT(block_id) DO UPDATE SET
+                  documents=excluded.documents, markdown=excluded.markdown, checksum=excluded.checksum")
+        .await?;
+    let mut insert_note = transaction
+        .prepare(
+            "INSERT INTO notes (
+              note_id, block_id, record_id, source_file, route, title, excerpt,
+              source_revision, projection_digest, source_line_offset, word_count,
+              reading_minutes, chunk_count
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+        )
+        .await?;
+    let mut compressor = zstd::bulk::Compressor::new(1)?;
+    compressor.include_checksum(true)?;
+    // Group surviving notes by their previous block. New notes and any
+    // overflow from growing notes get fresh blocks. Empty blocks disappear.
+    let mut groups = BTreeMap::<i64, Vec<&IndexNote>>::new();
+    if let Some(changes) = changes {
+        for &id in &changes.blocks {
+            groups.insert(id, Vec::new());
+        }
+    }
+    for note in &projection.notes {
+        let id = note.note_id.as_str();
+        let block = match changes {
+            Some(changes) if changes.membership.contains_key(id) => changes.membership[id],
+            Some(changes) if !changes.notes.contains(id) => continue,
+            _ => 0,
+        };
+        groups.entry(block).or_default().push(note);
+    }
+    for (old_id, group) in groups {
+        if group.is_empty() {
+            transaction
+                .execute("DELETE FROM search_blocks WHERE block_id=?1", [old_id])
+                .await?;
+            continue;
+        }
+        for (i, batch) in blocks::batches(group.into_iter()).enumerate() {
+            let block_id = if i == 0 && old_id != 0 {
+                old_id
+            } else {
+                last_id += 1;
+                last_id
+            };
+            let mut documents = Vec::with_capacity(batch.len());
+            let mut markdown = Vec::with_capacity(batch.len());
+            let mut counts = Vec::with_capacity(batch.len());
+            for note in &batch {
+                let (document, chunk_count) = Document::build(note);
+                counts.push(chunk_count);
+                documents.push(document);
+                markdown.push((&note.note_id, &note.compiled_markdown));
+            }
+            let documents = blocks::encode(&mut compressor, &documents)?;
+            let markdown = blocks::encode(&mut compressor, &markdown)?;
+            let checksum = blocks::checksum(block_id, &documents, &markdown);
+            insert_block
+                .execute(params![block_id, documents, markdown, checksum])
+                .await?;
+            for (note, count) in batch.into_iter().zip(counts) {
+                if changed.is_some_and(|ids| !ids.contains(&note.note_id)) {
+                    if old_id != block_id {
+                        transaction
+                            .execute(
+                                "UPDATE notes SET block_id=?1 WHERE note_id=?2",
+                                (block_id, note.note_id.as_str()),
+                            )
+                            .await?;
+                    }
+                    continue;
+                }
+                insert_note
+                    .execute(params![
+                        note.note_id.clone(),
+                        block_id,
+                        note.record_id.clone(),
+                        note.source_file.clone(),
+                        note.route.clone(),
+                        note.title.clone(),
+                        note.excerpt.clone(),
+                        note.source_revision.clone(),
+                        digests[note.note_id.as_str()].clone(),
+                        note.source_line_offset as i64,
+                        note.word_count as i64,
+                        note.reading_minutes as i64,
+                        count as i64,
+                    ])
+                    .await?;
+            }
+        }
+    }
     Ok(())
 }
 
@@ -805,6 +822,11 @@ async fn verify_generation_async(
         .connect()
         .context("Castle could not connect to an index generation")?;
     connection.execute("PRAGMA query_only = 1", ()).await?;
+    let schema_version = metadata_u32(&connection, "schema_version").await?;
+    ensure!(
+        schema_version == INDEX_SCHEMA_VERSION,
+        "Castle index schema is incompatible"
+    );
     let integrity = scalar_string(&connection, "PRAGMA integrity_check", ()).await?;
     ensure!(
         integrity.eq_ignore_ascii_case("ok"),
@@ -819,11 +841,23 @@ async fn verify_generation_async(
         foreign_key_failures == 0,
         "Castle index foreign keys are invalid"
     );
-    let schema_version = metadata_u32(&connection, "schema_version").await?;
-    ensure!(
-        schema_version == INDEX_SCHEMA_VERSION,
-        "Castle index schema is incompatible"
-    );
+    let mut blocks = connection
+        .query(
+            "SELECT block_id, documents, markdown, checksum FROM search_blocks",
+            (),
+        )
+        .await?;
+    while let Some(row) = blocks.next().await? {
+        let expected = blocks::checksum(
+            row.get::<i64>(0)?,
+            &row.get::<Vec<u8>>(1)?,
+            &row.get::<Vec<u8>>(2)?,
+        );
+        ensure!(
+            row.get::<Vec<u8>>(3)? == expected,
+            "Castle index block checksum mismatch"
+        );
+    }
     let generation = metadata_string(&connection, "generation").await?;
     let source_fingerprint = metadata_string(&connection, "source_fingerprint").await?;
     if let Some(expected) = expected_fingerprint {
@@ -1083,6 +1117,113 @@ mod tests {
     }
 
     #[test]
+    fn rejects_damaged_block_payloads_before_reusing_a_generation() -> Result<()> {
+        let (_root, projection, publisher) = fixture();
+        let published = publisher.publish(&projection)?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        runtime.block_on(async {
+            let database = Builder::new_local(utf8_path(&published.database_path)?)
+                .build()
+                .await?;
+            let connection = database.connect()?;
+            // This is a structurally valid database, but the Markdown frame
+            // can no longer be decoded. Search-only reads would miss it.
+            connection
+                .execute("UPDATE search_blocks SET markdown=?1", [vec![0_u8; 10]])
+                .await?;
+            checkpoint(&connection).await
+        })?;
+        assert!(publisher.needs_publication(&projection.source_fingerprint)?);
+        let rebuilt = publisher.publish(&projection)?;
+        assert_ne!(rebuilt.manifest.generation, published.manifest.generation);
+        assert_eq!(publisher.verify_current()?, rebuilt.manifest);
+        Ok(())
+    }
+
+    #[test]
+    fn repacks_growing_notes_and_removes_empty_blocks_without_losing_neighbors() -> Result<()> {
+        let (_root, mut projection, publisher) = fixture();
+        let mut template = (*projection.notes[0]).clone();
+        template.headings.clear();
+        projection.links.clear();
+        projection.notes = (0..=2 * blocks::MAX_NOTES)
+            .map(|i| {
+                let mut note = template.clone();
+                note.note_id = format!("notes/n{i}");
+                note.source_file = format!("notes/n{i}.md");
+                note.compiled_markdown = format!("Body {i}");
+                note.search_text = note.compiled_markdown.clone();
+                Arc::new(note)
+            })
+            .collect();
+        publisher.publish(&projection)?;
+        let base = publisher.resolve_current()?;
+        projection.notes.pop();
+        let note = Arc::make_mut(&mut projection.notes[0]);
+        note.compiled_markdown = "growing ".repeat(70_000);
+        note.search_text = note.compiled_markdown.clone();
+        let digests = note_digests(&projection, &mut HashMap::new())?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        runtime.block_on(async {
+            let (staged, _) = stage_generation(
+                &publisher.library_directory(),
+                &projection,
+                &digests,
+                Some(&base),
+            )
+            .await?;
+            let database = Builder::new_local(utf8_path(&staged.database_path)?)
+                .build()
+                .await?;
+            let connection = database.connect()?;
+            assert_eq!(
+                scalar_i64(&connection, "SELECT count(*) FROM search_blocks", ()).await?,
+                3
+            );
+            // The final single-note block disappeared. The first block split
+            // in two, while the middle block stayed in place.
+            assert_eq!(
+                scalar_i64(
+                    &connection,
+                    "SELECT count(*) FROM search_blocks WHERE block_id=3",
+                    ()
+                )
+                .await?,
+                0
+            );
+            let mut rows = connection
+                .query(
+                    "SELECT note_id, markdown FROM notes JOIN search_blocks USING(block_id)",
+                    (),
+                )
+                .await?;
+            let mut received = HashSet::new();
+            while let Some(row) = rows.next().await? {
+                let id = row.get::<String>(0)?;
+                let bodies: Vec<(String, String)> = blocks::decode(&row.get::<Vec<u8>>(1)?)?;
+                let (_, body) = bodies.into_iter().find(|(key, _)| key == &id).unwrap();
+                assert_eq!(
+                    body,
+                    projection
+                        .notes
+                        .iter()
+                        .find(|n| n.note_id == id)
+                        .unwrap()
+                        .compiled_markdown
+                );
+                received.insert(id);
+            }
+            assert_eq!(received.len(), projection.notes.len());
+            assert!(changed_notes(&connection, &digests).await?.notes.is_empty());
+            Ok::<_, anyhow::Error>(())
+        })
+    }
+
+    #[test]
     fn publishes_and_verifies_an_immutable_generation() {
         let (_root, projection, publisher) = fixture();
         let result = publisher.publish(&projection).unwrap();
@@ -1143,11 +1284,12 @@ mod tests {
             .iter_mut()
             .find(|note| note.note_id == "notes/second")
             .unwrap();
+        let note = Arc::make_mut(note);
         note.compiled_markdown = "Newly resolved link".into();
         note.search_text = note.compiled_markdown.clone();
         note.tags = vec!["fresh".into()];
         projection.source_fingerprint = "d".repeat(64);
-        let digests = note_digests(&projection)?;
+        let digests = note_digests(&projection, &mut HashMap::new())?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
@@ -1178,25 +1320,14 @@ mod tests {
                     1
                 );
             }
-            assert_eq!(
-                scalar_string(
-                    &connection,
-                    "SELECT tag FROM note_tags WHERE note_id='notes/second'",
-                    ()
-                )
-                .await?,
-                "fresh"
-            );
-            assert_eq!(
-                scalar_string(
-                    &connection,
-                    "SELECT plain_text FROM note_chunks WHERE note_id='notes/second'",
-                    ()
-                )
-                .await?,
-                "Newly resolved link"
-            );
-            assert!(changed_notes(&connection, &digests).await?.is_empty());
+            let row = connection.query(
+                "SELECT documents FROM search_blocks JOIN notes USING(block_id) WHERE note_id='notes/second'", (),
+            ).await?.next().await?.unwrap();
+            let documents = blocks::decode::<Vec<Document>>(&row.get::<Vec<u8>>(0)?)?;
+            let document = documents.iter().find(|doc| doc.note_id == "notes/second").unwrap();
+            assert_eq!(document.tags, "fresh");
+            assert_eq!(document.passages[0].excerpt, "Newly resolved link");
+            assert!(changed_notes(&connection, &digests).await?.notes.is_empty());
             Ok::<_, anyhow::Error>(())
         })?;
         assert_eq!(publisher.verify_current()?, base.manifest);
@@ -1271,6 +1402,7 @@ mod tests {
             .iter_mut()
             .find(|note| note.note_id == "notes/second")
             .unwrap();
+        let second_note = Arc::make_mut(second_note);
         second_note.title = "Changed title".to_owned();
         second_note.compiled_markdown = "Completely different material.".to_owned();
         second_note.search_text = "Changed title completely different material".to_owned();

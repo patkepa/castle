@@ -3,57 +3,57 @@ use crate::{InkKind, LivePeer, LiveStroke, NoteCaret};
 use std::{cell::Cell, sync::Arc};
 
 #[test]
-fn negotiate_both_stream_versions_and_fall_back_without_consuming_a_sample() -> Result<()> {
+fn requires_a_current_stream_before_consuming_samples() -> Result<()> {
     let id = iroh::SecretKey::generate().public();
     let (sender, mut connections) = tokio::sync::mpsc::channel(2);
     Client::register_host(id, sender)?;
     let client = Client::new(&format!("iroh://{id}"), "1".repeat(64))?;
     let host = peer::runtime()?.spawn(async move {
-        for body in ["true", r#"{"version":0,"peers":[]}"#] {
-            let mut stream = connections.recv().await.unwrap();
-            const REQUEST: &[u8] = b"POST /v1/sync HTTP/1.1";
-            let mut start = [0; REQUEST.len()];
-            stream.read_exact(&mut start).await.unwrap();
-            assert_eq!(&start, REQUEST);
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
-                body.len()
-            );
-            stream.write_all(response.as_bytes()).await.unwrap();
-        }
-        for protocol in [Protocol::Json, Protocol::Protobuf] {
+        for protocol in [None, Some("castle-presence/1"), Some(PROTOCOL)] {
             let mut stream = connections.recv().await.unwrap();
             let mut request = Vec::new();
             while !request.ends_with(b"\r\n\r\n") {
                 request.push(stream.read_u8().await.unwrap());
             }
             let headers = String::from_utf8(request).unwrap().to_ascii_lowercase();
+            assert!(headers.starts_with("post /v2/sync http/1.1\r\n"));
             let upgrades: Vec<_> = headers
                 .lines()
                 .filter_map(|s| s.strip_prefix("upgrade: "))
                 .collect();
-            // The original host only looks at the first header.
-            assert_eq!(upgrades, ["castle-presence/1", "castle-presence/2"]);
-            let response = format!(
-                "HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: {}\r\n\r\n",
-                protocol.name()
-            );
-            let mut data = response.into_bytes();
-            data.extend(Codec::new(protocol).pack(page(1, drawing(8))).unwrap());
+            assert_eq!(upgrades, ["castle-presence/2"]);
+            let Some(name) = protocol else {
+                stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ntrue")
+                    .await
+                    .unwrap();
+                continue;
+            };
+            let mut data = format!(
+                "HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: {name}\r\n\r\n"
+            )
+            .into_bytes();
+            data.extend(Codec::new().pack(page(1, drawing(8))).unwrap());
             stream.write_all(&data).await.unwrap();
         }
     });
     let project = "a".repeat(32);
-    assert!(!client.publish_presence(&project, async || panic!("consumed sample"))?);
-    assert!(!client.subscribe_presence(&project, |_| panic!("unexpected frame"))?);
-    for _ in 0..2 {
-        let mut received = None;
-        assert!(client.subscribe_presence(&project, |p| {
-            received = Some(p);
-            false
-        })?);
-        assert_eq!(received, Some(page(1, drawing(8))));
-    }
+    assert!(
+        client
+            .publish_presence(&project, async || panic!("consumed sample"))
+            .is_err()
+    );
+    assert!(
+        client
+            .subscribe_presence(&project, |_| panic!("unexpected frame"))
+            .is_err()
+    );
+    let mut received = None;
+    client.subscribe_presence(&project, |p| {
+        received = Some(p);
+        false
+    })?;
+    assert_eq!(received, Some(page(1, drawing(8))));
     peer::runtime()?.block_on(host)?;
     Ok(())
 }
@@ -63,7 +63,7 @@ async fn a_delayed_ack_limits_sampling_and_resumes_with_the_latest_value() -> Re
     let (sender, mut reader) = tokio::io::duplex(4096);
     let latest = Cell::new(0);
     let samples = Cell::new(0);
-    let write = send(Protocol::Protobuf, sender, async || {
+    let write = send(sender, async || {
         samples.set(samples.get() + 1);
         Ok(Some(PresencePage {
             version: latest.get(),
@@ -71,7 +71,7 @@ async fn a_delayed_ack_limits_sampling_and_resumes_with_the_latest_value() -> Re
         }))
     });
     let read = async {
-        let mut codec = Codec::<PresencePage>::new(Protocol::Protobuf);
+        let mut codec = Codec::<PresencePage>::new();
         for _ in 0..WINDOW {
             assert_eq!(codec.read(&mut reader).await?.version, 0);
         }
@@ -90,8 +90,8 @@ async fn a_delayed_ack_limits_sampling_and_resumes_with_the_latest_value() -> Re
 
 #[tokio::test]
 async fn growing_ink_reuses_only_the_previous_transmitted_frame() -> Result<()> {
-    let first = serde_json::to_vec(&drawing(500))?;
-    let last = serde_json::to_vec(&drawing(512))?;
+    let first = Some(drawing(500)).protobuf(None);
+    let last = Some(drawing(512)).protobuf(None);
     let frame = encode(&last, &first)?;
     assert!(frame.len() < last.len() / 4);
     assert_eq!(
@@ -158,34 +158,8 @@ fn page(version: u64, view: LiveView) -> PresencePage {
     }
 }
 
-#[test]
-fn hosts_prefer_v2_and_still_accept_v1_alone() {
-    let mut headers = hyper::HeaderMap::new();
-    headers.append("upgrade", "unknown".parse().unwrap());
-    assert_eq!(Protocol::negotiate(&headers), None);
-    headers.append("upgrade", "castle-presence/1".parse().unwrap());
-    assert_eq!(Protocol::negotiate(&headers), Some(Protocol::Json));
-    headers.append("upgrade", "castle-presence/2".parse().unwrap());
-    assert_eq!(Protocol::negotiate(&headers), Some(Protocol::Protobuf));
-}
-
-#[test]
-fn legacy_json_preserves_the_original_shape_and_pencil_bytes() -> Result<()> {
-    let original = serde_json::json!({
-        "kind":"canvas","path":"test.canvas","cursor":[30.25,-40.0],
-        "ink":[{
-            "version":1,"id":"stroke","kind":"highlighter","color":"#55bbff",
-            "points":"10,20 30.25,-40","nibs":"6400645a","width":2.5
-        }]
-    });
-    let view: LiveView = serde_json::from_value(original.clone())?;
-    assert!(view.valid());
-    assert_eq!(serde_json::to_value(&view)?, original);
-    Ok(())
-}
-
 #[tokio::test]
-async fn both_protocols_reconstruct_skipped_samples_corrections_and_clears() -> Result<()> {
+async fn reconstructs_skipped_samples_corrections_and_clears() -> Result<()> {
     let mut corrected = drawing(510);
     let LiveView::Canvas { ink, .. } = &mut corrected else {
         unreachable!()
@@ -233,13 +207,11 @@ async fn both_protocols_reconstruct_skipped_samples_corrections_and_clears() -> 
         Some(LiveView::Project),
         None,
     ];
-    for protocol in [Protocol::Json, Protocol::Protobuf] {
-        let mut tx = Codec::new(protocol);
-        let mut rx = Codec::<Option<LiveView>>::new(protocol);
-        for expected in &trace {
-            let bytes = tx.pack(expected.clone())?;
-            assert_eq!(&rx.read(&mut bytes.as_slice()).await?, expected);
-        }
+    let mut tx = Codec::new();
+    let mut rx = Codec::<Option<LiveView>>::new();
+    for expected in &trace {
+        let bytes = tx.pack(expected.clone())?;
+        assert_eq!(&rx.read(&mut bytes.as_slice()).await?, expected);
     }
     Ok(())
 }
@@ -260,8 +232,8 @@ fn updates_are_relative_to_the_last_sent_board_and_reset_on_reconnect() -> Resul
 
 #[tokio::test]
 async fn pages_keep_the_right_strokes_when_peers_and_previews_reorder_or_leave() -> Result<()> {
-    let mut tx = Codec::new(Protocol::Protobuf);
-    let mut rx = Codec::<PresencePage>::new(Protocol::Protobuf);
+    let mut tx = Codec::new();
+    let mut rx = Codec::<PresencePage>::new();
     let mut current = page(1, drawing(100));
     let mut peer = page(1, drawing(15)).peers.remove(0);
     peer.id = "daa184f150947f65".into();
@@ -302,7 +274,7 @@ async fn pages_keep_the_right_strokes_when_peers_and_previews_reorder_or_leave()
 }
 
 #[test]
-fn reconstructed_previews_respect_the_original_json_budget() -> Result<()> {
+fn full_previews_fit_the_stream_budget_even_with_large_coordinates() {
     let mut ink = Vec::new();
     for i in 0..LiveStroke::MAX_STROKES {
         let LiveView::Canvas {
@@ -312,42 +284,43 @@ fn reconstructed_previews_respect_the_original_json_budget() -> Result<()> {
             unreachable!()
         };
         let mut stroke = source.pop().unwrap();
-        Arc::make_mut(&mut stroke).id = format!("stroke-{i}");
+        let mark = Arc::make_mut(&mut stroke);
+        mark.id = format!("{i:0256}");
+        mark.points.fill((8e15, -8e15));
         ink.push(stroke);
-        let expected = serde_json::to_vec(&ink)?.len() <= 32 * 1024;
-        assert_eq!(LiveStroke::fits(&ink), expected);
+        let expected = LiveStroke::fits(&ink);
+        assert_eq!(expected, i < 5);
         let view = Some(LiveView::Canvas {
-            path: "board.canvas".into(),
+            path: "x".repeat(4096),
             cursor: None,
             ink: ink.clone(),
         });
+        if expected {
+            assert!(view.protobuf(None).len() <= VIEW_LIMIT);
+        }
         assert_eq!(
             Option::<LiveView>::from_protobuf(&view.protobuf(None), None).is_ok(),
             expected
         );
     }
     assert!(!LiveStroke::fits(&ink));
-    Ok(())
 }
 
 #[tokio::test]
-async fn mixed_versions_relay_complete_views_across_skipped_pages() -> Result<()> {
-    use Protocol::{Json, Protobuf};
-    for (upload, download) in [(Json, Protobuf), (Protobuf, Json)] {
-        let mut sender = Codec::new(upload);
-        let mut host_in = Codec::<Option<LiveView>>::new(upload);
-        let mut host_out = Codec::new(download);
-        let mut listener = Codec::<PresencePage>::new(download);
-        for count in [1, 150, 300, 512] {
-            let frame = sender.pack(Some(drawing(count)))?;
-            let received = host_in.read(&mut frame.as_slice()).await?.unwrap();
-            if count == 150 || count == 300 {
-                continue;
-            }
-            let update = host_out.pack(page(count as u64, received))?;
-            let delivered = listener.read(&mut update.as_slice()).await?;
-            assert_eq!(delivered.peers[0].view, drawing(count));
+async fn relays_complete_views_across_skipped_pages() -> Result<()> {
+    let mut sender = Codec::new();
+    let mut host_in = Codec::<Option<LiveView>>::new();
+    let mut host_out = Codec::new();
+    let mut listener = Codec::<PresencePage>::new();
+    for count in [1, 150, 300, 512] {
+        let frame = sender.pack(Some(drawing(count)))?;
+        let received = host_in.read(&mut frame.as_slice()).await?.unwrap();
+        if count == 150 || count == 300 {
+            continue;
         }
+        let update = host_out.pack(page(count as u64, received))?;
+        let delivered = listener.read(&mut update.as_slice()).await?;
+        assert_eq!(delivered.peers[0].view, drawing(count));
     }
     Ok(())
 }
@@ -388,16 +361,12 @@ async fn benchmark_presence() -> Result<()> {
         name: &str,
         trace: &[T],
     ) -> Result<()> {
-        for (format, protocol, delta) in [
-            ("JSON", Protocol::Json, false),
-            ("full Protobuf", Protocol::Protobuf, false),
-            ("incremental Protobuf", Protocol::Protobuf, true),
-        ] {
+        for (format, delta) in [("full Protobuf", false), ("incremental Protobuf", true)] {
             let mut size = 0;
             let mut times = Vec::new();
             for run in 0..=9 {
-                let mut tx = Codec::new(protocol);
-                let mut rx = Codec::<T>::new(protocol);
+                let mut tx = Codec::new();
+                let mut rx = Codec::<T>::new();
                 let start = Instant::now();
                 for expected in trace {
                     if !delta {

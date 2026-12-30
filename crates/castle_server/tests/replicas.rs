@@ -446,23 +446,15 @@ fn only_paired_iroh_devices_can_sync_and_update_their_display_name() -> Result<(
     let devices = || client.call::<Vec<castle_sync::DeviceInfo>>(&Request::Devices);
     let before = devices()?;
     assert_eq!(before.len(), 2);
-    assert!(
-        before
-            .iter()
-            .any(|d| d.current && d.id == own && d.online == Some(true))
-    );
-    assert!(
-        before
-            .iter()
-            .any(|d| d.id == second && d.online == Some(false))
-    );
+    assert!(before.iter().any(|d| d.current && d.id == own && d.online));
+    assert!(before.iter().any(|d| d.id == second && !d.online));
     other.call::<bool>(&Request::RenameDevice {
         name: "Library iPad".into(),
     })?;
     assert!(
         devices()?
             .iter()
-            .any(|d| d.label == "Library iPad" && d.online == Some(true) && !d.current)
+            .any(|d| d.label == "Library iPad" && d.online && !d.current)
     );
     assert!(
         other

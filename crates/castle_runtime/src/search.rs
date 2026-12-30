@@ -1,5 +1,5 @@
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Mutex, RwLock,
         atomic::{AtomicBool, Ordering},
@@ -7,19 +7,25 @@ use std::{
 };
 
 use anyhow::{Result, anyhow, ensure};
-use castle_core::{build_index_projection, locale_compare, normalize_search_text};
+use castle_core::{ProjectionCache, locale_compare, normalize_search_text};
 use castle_index::{
     IndexPublisher, IndexPublisherOptions, KnowledgeIndex, TursoKnowledgeIndex, create_library_key,
 };
+use rayon::prelude::*;
 
 use crate::{AppSnapshot, CatalogNote, SessionEpoch};
 
 pub(super) struct LibrarySearch {
     epoch: SessionEpoch,
-    knowledge_root: PathBuf,
+    cache_root: PathBuf,
     retired: AtomicBool,
-    publication: Mutex<()>,
+    publication: Mutex<ProjectionCache>,
     generation: RwLock<Option<PublishedIndex>>,
+}
+
+pub(super) fn derived_path(cache_root: &Path, project: &Path) -> PathBuf {
+    let key = create_library_key(project).unwrap_or_default();
+    cache_root.join("compiled").join(format!("v1-{key}.zst"))
 }
 
 impl AppSnapshot {
@@ -41,7 +47,8 @@ impl AppSnapshot {
         let entries = &self.compilation.search_index.entries;
         let normalized = self.normalized_search_entries.get_or_init(|| {
             entries
-                .iter()
+                .par_iter()
+                .with_min_len(128)
                 .map(|entry| normalize_search_text(&entry.text))
                 .collect()
         });
@@ -106,12 +113,12 @@ struct PublishedIndex {
 }
 
 impl LibrarySearch {
-    pub(super) fn new(epoch: SessionEpoch, knowledge_root: PathBuf) -> Self {
+    pub(super) fn new(epoch: SessionEpoch, cache_root: PathBuf) -> Self {
         Self {
             epoch,
-            knowledge_root,
+            cache_root,
             retired: AtomicBool::new(false),
-            publication: Mutex::new(()),
+            publication: Mutex::default(),
             generation: RwLock::new(None),
         }
     }
@@ -122,7 +129,10 @@ impl LibrarySearch {
 
     pub(super) fn finish_pending(&self) {
         // Wait for any in-flight publication or query before releasing the index.
-        let _publication = self.publication.lock();
+        let mut publication = self.publication.lock();
+        if let Ok(cache) = &mut publication {
+            **cache = ProjectionCache::default();
+        }
         if let Ok(mut current) = self.generation.write() {
             *current = None;
         }
@@ -165,31 +175,34 @@ impl LibrarySearch {
         snapshot: &AppSnapshot,
         operation: impl FnOnce(&TursoKnowledgeIndex) -> Result<T>,
     ) -> Result<T> {
-        let _publication = self
+        let mut publication = self
             .publication
             .lock()
             .map_err(|_| anyhow!("The search publisher is unavailable."))?;
         if self.with_ready_index(snapshot, |_| Ok(()))?.is_none() {
-            self.publish(snapshot)?;
+            self.publish(snapshot, &mut publication)?;
         }
         self.with_ready_index(snapshot, operation)?
             .ok_or_else(|| anyhow!("The library changed before search could start."))
     }
 
-    fn publish(&self, snapshot: &AppSnapshot) -> Result<()> {
-        let publisher = match self
+    fn publish(&self, snapshot: &AppSnapshot, cache: &mut ProjectionCache) -> Result<()> {
+        let (publisher, previous) = match self
             .generation
             .read()
             .map_err(|_| anyhow!("The search index is unavailable."))?
             .as_ref()
         {
-            Some(published) => published.publisher.clone(),
-            None => IndexPublisher::new(IndexPublisherOptions {
-                indexes_root: self.knowledge_root.join("indexes"),
-                library_key: create_library_key(&snapshot.project_path)?,
-            })?,
+            Some(published) => (published.publisher.clone(), Some(published.index.clone())),
+            None => (
+                IndexPublisher::new(IndexPublisherOptions {
+                    indexes_root: self.cache_root.join("knowledge/indexes"),
+                    library_key: create_library_key(&snapshot.project_path)?,
+                })?,
+                None,
+            ),
         };
-        let projection = build_index_projection(&snapshot.compilation);
+        let projection = cache.project(&snapshot.compilation);
         if publisher.needs_publication(&projection.source_fingerprint)? {
             publisher.publish(&projection)?;
         }
@@ -198,6 +211,7 @@ impl LibrarySearch {
             index.metadata().source_fingerprint == projection.source_fingerprint,
             "The library index changed before the snapshot could be queried."
         );
+        index.prepare_search(previous.as_ref())?;
         let published = PublishedIndex {
             sequence: snapshot.sequence,
             publisher,
@@ -207,6 +221,12 @@ impl LibrarySearch {
             .generation
             .write()
             .map_err(|_| anyhow!("The search index is unavailable."))? = Some(published);
+        // The generation is already queryable. Cache derived fields once,
+        // on the background publisher, outside the edit and shutdown paths.
+        if previous.is_none() && !self.retired.load(Ordering::Acquire) {
+            let path = derived_path(&self.cache_root, &snapshot.project_path);
+            let _ = snapshot.compilation.cache_derived_fields(&path);
+        }
         Ok(())
     }
 }

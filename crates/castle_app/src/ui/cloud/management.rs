@@ -247,8 +247,8 @@ mod tests {
                             id: "device".into(),
                             label: "Castle".into(),
                             current: true,
-                            online: Some(true),
-                            kind: Some("Mac".into()),
+                            online: true,
+                            kind: "Mac".into(),
                         }]),
                         cx,
                     );

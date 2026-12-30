@@ -63,7 +63,6 @@ struct SyncStatus {
     endpoint: Option<String>,
     project: Option<String>,
     offline: bool,
-    legacy: bool,
     conflicts: bool,
 }
 
@@ -79,16 +78,6 @@ impl SyncStatus {
     fn from_response(status: &serde_json::Value) -> Self {
         if !status["enabled"].as_bool().unwrap_or(false) {
             return Self::default();
-        }
-        if status["endpoint"]
-            .as_str()
-            .is_some_and(|endpoint| !CloudClient::valid_endpoint(endpoint))
-        {
-            return Self {
-                label: Some("Saved locally"),
-                legacy: true,
-                ..Default::default()
-            };
         }
         let conflicts = status["conflicts"].as_u64().unwrap_or(0) > 0;
         let label = if conflicts {
@@ -113,7 +102,6 @@ impl SyncStatus {
             endpoint: status["endpoint"].as_str().map(str::to_owned),
             project: status["project"].as_str().map(str::to_owned),
             offline: status["error"].is_string(),
-            legacy: false,
             conflicts,
         }
     }
@@ -320,21 +308,6 @@ impl CastleApp {
             return self.cloud_management(panel, cx);
         }
         let mut view = page();
-        if self.project_cloud.status.legacy && panel.loaded_from.is_none() {
-            return view
-                .child(statement("This project uses an older connection. Your local edits are safe. Save an independent copy and open it to start syncing with Iroh."))
-                .child(
-                    actions()
-                        .child(compact_button("local-sync-copy", "Save a copy", true).on_click(
-                            cx.listener(|app, _, _, cx| {
-                                app.save_project_as(ProjectSave::Copy, cx)
-                            }),
-                        ))
-                        .child(self.export_edits_button(cx)),
-                )
-                .child(panel.message.clone())
-                .into_any_element();
-        }
         if !panel.message.is_empty() {
             view = view.child(div().text_color(rgb(TEXT)).child(panel.message.clone()));
         }
@@ -696,9 +669,6 @@ impl CastleApp {
     pub(super) fn agent_endpoint(&self) -> Option<String> {
         let status = &self.project_cloud.status;
         status.endpoint.clone().or_else(|| {
-            if status.legacy {
-                return None;
-            }
             std::fs::read_to_string(
                 self.launcher
                     .cache_root()
@@ -714,7 +684,7 @@ impl CastleApp {
         panel.return_to_project =
             !self.library_chooser_visible && self.library_state.snapshot().is_some();
         let mut endpoint = self.project_cloud.status.endpoint.clone();
-        if endpoint.is_none() && !self.project_cloud.status.legacy {
+        if endpoint.is_none() {
             #[cfg(not(target_os = "ios"))]
             if let castle_server::HostStatus::Running(host) = self.launcher.host.status() {
                 endpoint = Some(host);

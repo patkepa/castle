@@ -104,6 +104,18 @@ pub(crate) fn normalize_lookup(value: &str) -> String {
 
 pub(crate) fn normalize_search_text(value: &str) -> String {
     let mut result = String::with_capacity(value.len());
+    // ASCII is already in NFKD. Use the same whitespace definition as the
+    // Unicode path, including vertical tabs.
+    if value.is_ascii() {
+        for word in value.split_whitespace() {
+            if !result.is_empty() {
+                result.push(' ');
+            }
+            result.push_str(word);
+        }
+        result.make_ascii_lowercase();
+        return result;
+    }
     let mut space = false;
     for character in value.nfkd().filter(|c| !is_combining_mark(*c)) {
         if character.is_whitespace() {
@@ -183,6 +195,10 @@ mod tests {
 
     #[test]
     fn search_folds_letters_and_collapses_unicode_spaces() {
+        assert_eq!(
+            normalize_search_text(" \tA-B\r\n\u{b}C_2\u{c}D \t"),
+            "a-b c_2 d"
+        );
         assert_eq!(
             normalize_search_text(" \tZażółć\u{a0}\nŁÓDŹ\u{2003}ÆŒ Þøß Đð  "),
             "zazolc lodz aeoe thoss dd"
