@@ -794,9 +794,8 @@ fn web_links_in_an_answer_open_in_the_browser(cx: &mut gpui::TestAppContext) {
     begin(&app, cx);
     let answer = "[The Rust reference on tokens](https://doc.rust-lang.org/reference/tokens.html)";
     update(&app, cx, vec![say("a", answer), Update::Finished(None)]);
-    let copy = cx.debug_bounds("code-copy-0").unwrap();
-    // The answer is the line above its actions.
-    let line = gpui::point(copy.left() + px(30.), copy.top() - px(18.));
+    let bounds = cx.debug_bounds("code-answer-0-0").unwrap();
+    let line = gpui::point(bounds.left() + px(30.), bounds.center().y);
     cx.simulate_click(line, Modifiers::default());
     cx.run_until_parked();
     assert_eq!(
