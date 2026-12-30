@@ -75,7 +75,7 @@ fn month_of(date: NaiveDate) -> String {
 impl CalendarInk {
     pub(in crate::ui) fn new(cx: &mut Context<CastleApp>) -> Self {
         Self {
-            tools: Tools::default(),
+            tools: Tools::with_move_only_lasso(),
             layer: Layer::default(),
             regions: Regions::default(),
             months: HashSet::new(),

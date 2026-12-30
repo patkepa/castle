@@ -126,8 +126,9 @@ active tool's [color and size](crates/castle_app/src/ui/ink/tools/styles.rs)
 on the rail. Remember them per tool across all three surfaces in the project.
 Preview wheel adjustments during the drag and save the choice on release.
 
-Outline selected ink with a dashed line. Open actions on selection and let
-the lasso button bring them back. Keep the laser and selection out of saved
+Outline selected ink with a dashed line. In Calendar, use the lasso only to
+select and move ink. On Canvas and in notes, open actions on selection and
+let the lasso button bring them back. Keep the laser and selection out of saved
 drawings and undo history. Fade each [laser trail](crates/castle_app/src/ui/ink/mark/laser.rs)
 in place on release, including on shared canvases. Stop requesting frames
 when the last trail disappears. Require an explicit choice to start an event
