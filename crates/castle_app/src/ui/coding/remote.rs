@@ -46,9 +46,10 @@ struct Grant {
 
 impl Coding {
     fn shared_folder(&self) -> Option<&Workspace> {
+        // A thread in another worktree still has its original project folder.
+        // Only threads running directly in that folder pass Grant::contains.
         self.threads
             .get(self.selected)
-            .filter(|t| t.worktree.is_none())
             .and_then(|t| t.folder.as_ref())
             .filter(|folder| folder.verify().is_ok())
     }
@@ -196,7 +197,6 @@ impl CastleApp {
         let folder = grant.folder.clone();
         let grant_id = grant.id.clone();
         let owners = grant.owners.clone();
-        let access = grant.access;
         let key = device.clone();
         let session_id = grant_id.clone();
         let bg = cx.background_executor().clone();
@@ -219,6 +219,7 @@ impl CastleApp {
                 } else {
                     None
                 };
+                let mut ended = false;
                 if this
                     .update_in(cx, |app, window, cx| {
                         call.respond(|req, revision| {
@@ -228,12 +229,19 @@ impl CastleApp {
                             {
                                 share.owners.clone_from(&grant.owners);
                             }
-                            grant.handle(app, req, revision, baseline, window, cx)
+                            let reply = grant.handle(app, req, revision, baseline, window, cx);
+                            ended = matches!(reply, Reply::NoAccess);
+                            reply
                         });
                     })
                     .is_err()
                 {
                     return;
+                }
+                // A moved or removed folder invalidates this binding. The next
+                // watch can open a fresh session in a verified project.
+                if ended {
+                    break;
                 }
             }
             let _ = this.update_in(cx, |app, _, cx| {

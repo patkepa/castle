@@ -11,6 +11,9 @@
    On iPhone you can move Agents into the tab bar. Select a thread, or use
    **New thread** to start work in the shared folder.
 
+[iPhone pairing screen](screenshots/agents/iphone-pairing.png) ·
+[Mac confirmation](screenshots/agents/mac-pairing.png)
+
 **Pair only devices you trust.** Paired devices on the host’s account get
 **Control + approve** automatically. They can see conversations, send work
 that runs commands or edits files, and respond to approval requests. You
@@ -20,9 +23,11 @@ doesn’t give their account access to Agents.
 
 Castle connects to the Mac’s current Agents folder on the first request.
 If the Mac hasn’t opened Agents since launch, Castle uses the saved default
-folder without switching tabs. Changing threads on the Mac leaves a connected
-device in its original folder. To move it, choose a folder in Agents, then
-open **Sync & devices → [device] → Remote Agents → Use current Agents folder**.
+folder without switching tabs. If the Mac is in another worktree, the device
+uses the original project folder. Threads in the other worktree stay on the Mac.
+Changing threads on the Mac leaves a connected device in its original folder.
+To move it, choose a folder in Agents, select the device in **Sync & devices**
+and choose **Use current Agents folder** under **Remote Agents**.
 Reopen older threads on the Mac before viewing them remotely.
 
 ## Optional device limits
@@ -159,8 +164,8 @@ and a switch from direct Iroh to a loopback relay. No real provider or
 physical mobile device is required for those tests.
 
 On a Mac with Metal, run
-`cargo test -p castle-app --bin castle-app render_synced_chats -- --ignored`
-to capture phone and tablet screenshots in `target/agents-review/`.
+`cargo test -p castle-app --bin castle-app -- render_synced_chats render_paired_agents --ignored`
+to capture chat and pairing screenshots in `target/agents-review/`.
 
 For a device check, start a turn on the Mac, lock the iPhone, switch networks,
 answer from iPad and reopen the phone. Check that the three screens agree.

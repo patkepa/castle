@@ -89,6 +89,9 @@ fn remote_agents_bind_the_current_folder_and_ignore_a_replaced_session(
             app.open_paired_agents(first_watch(&host, "phone", Access::Approve), window, cx);
             let original = app.coding.shares["phone"].grant.clone();
             let folder = app.coding.shared_folder().unwrap().path().to_owned();
+            app.coding.current_mut().worktree = Some(Workspace::open(temp.path()).unwrap());
+            assert_eq!(app.coding.shared_folder().unwrap().path(), folder);
+            app.coding.current_mut().worktree = None;
             app.coding
                 .current_mut()
                 .move_to(Workspace::open(temp.path()).unwrap());

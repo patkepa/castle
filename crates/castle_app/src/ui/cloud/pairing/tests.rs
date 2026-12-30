@@ -185,7 +185,7 @@ fn qr_has_an_opaque_quiet_zone_and_a_visible_server_id() {
 fn scan_on_first_launch_requires_review_before_any_connection(cx: &mut gpui::TestAppContext) {
     cx.update(crate::theme::init_kit);
     cx.update(crate::ui::bind_keys);
-    for layout in [FormFactor::Desktop, FormFactor::Phone] {
+    for layout in [FormFactor::Desktop, FormFactor::Tablet, FormFactor::Phone] {
         let temp = tempfile::tempdir().unwrap();
         let mut handle = None;
         let (_, cx) = cx.add_window_view(|window, cx| {
@@ -210,6 +210,13 @@ fn scan_on_first_launch_requires_review_before_any_connection(cx: &mut gpui::Tes
         ));
         cx.update(|window, cx| window.render_frame(cx));
         cx.run_until_parked();
+        if layout != FormFactor::Desktop {
+            for id in ["cloud-request-pairing", "cloud-cancel-pairing"] {
+                let bounds = cx.debug_bounds(id).unwrap();
+                assert!(bounds.size.height >= px(44.));
+                assert!(bounds.bottom() <= px(820.));
+            }
+        }
         cx.update(|window, cx| {
             window.render_frame(cx);
             app.update(cx, |app, _| {
