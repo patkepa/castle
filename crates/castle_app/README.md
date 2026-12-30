@@ -435,7 +435,13 @@ The iOS app keeps opening web links externally.
 Castle saves changes automatically. When you switch boards, Castle remembers
 your position and zoom for the rest of the session.
 
-## Moving calendar events by touch
+## Calendar events
+
+Open an event or choose **New event**. Pick a [color](../../DESIGN.md#calendar-colors)
+and choose **Save event** or **Create event**. The first swatch, **Default**,
+clears the color. A weekly event uses the same color for every occurrence.
+
+### Moving calendar events by touch
 
 On iPhone and iPad, tap an event to edit it or hold it until the handles
 appear. Drag the middle to move it. You can lift your finger and drag again

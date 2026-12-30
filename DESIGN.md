@@ -68,6 +68,14 @@ Use the same [task marks](crates/castle_app/src/ui/tasks/stone.rs) in
 lists, menus, Calendar and Canvas. In code changes, pair green and red
 with the addition and deletion signs.
 
+## Calendar colors
+
+Tint the [event](crates/castle_app/src/ui/calendar/entry.rs) and keep a
+solid strip of its chosen color along the left edge. Darken the strip on
+white so the color survives selection. Keep the title neutral and name
+the color in the event's accessible label. In the [color picker](crates/castle_app/src/ui/calendar/color.rs),
+check the selected swatch and put **Default** first to clear the color.
+
 ## Motion and layout
 
 The [white block](crates/castle_app/src/ui/brick/block.rs) travels in horizontal

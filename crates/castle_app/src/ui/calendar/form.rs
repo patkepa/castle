@@ -33,7 +33,7 @@ enum Confirmation {
 
 pub(super) struct EventForm {
     initial: CalendarEventFields,
-    fields: CalendarEventFields,
+    pub(super) fields: CalendarEventFields,
     title: Entity<InputState>,
     description: FieldInput,
     source: Option<SourceDocument>,
@@ -527,6 +527,7 @@ impl CastleApp {
                 )
             })
             .child(line("Kind").children(kinds))
+            .child(line("Color").child(self.event_color_picker(values.color, cx)))
             .child(
                 line("People")
                     .items_start()
@@ -588,17 +589,7 @@ impl CastleApp {
     }
 
     fn event_form_header(&self, form: &EventForm, busy: bool, cx: &mut Context<Self>) -> Div {
-        let source = form.source.as_ref().filter(|_| !busy);
-        let open = source.map(|source| {
-            let note_id = source.note_id.clone();
-            panel_button("calendar-form-open-note", "document", "Open note", cx).on_click(
-                cx.listener(move |this, _, window, cx| {
-                    this.navigate(crate::route::Route::Note(note_id.clone()), cx);
-                    this.focus_shell(window, cx);
-                }),
-            )
-        });
-        let delete = source.filter(|_| form.confirmation.is_none()).map(|_| {
+        let delete = (form.source.is_some() && !busy && form.confirmation.is_none()).then(|| {
             panel_button("calendar-trash-event", "trash", "Delete event", cx).on_click(cx.listener(
                 |this, _, _, cx| {
                     if let Some(form) = &mut this.calendar.form {
@@ -630,14 +621,7 @@ impl CastleApp {
             } else {
                 form.title()
             })
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .children(open)
-                    .children(delete)
-                    .child(close),
-            )
+            .child(div().flex_none().flex().children(delete).child(close))
     }
 
     /// The buttons that end editing, or ask whether to.

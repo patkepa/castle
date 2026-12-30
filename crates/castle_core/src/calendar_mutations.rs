@@ -1,7 +1,9 @@
 use std::sync::LazyLock;
 
 use anyhow::{Context, Result, ensure};
-use castle_contracts::{CalendarEvent, CalendarEventKind, CalendarEventRecurrence};
+use castle_contracts::{
+    CalendarEvent, CalendarEventColor, CalendarEventKind, CalendarEventRecurrence,
+};
 use chrono::NaiveDate;
 use regex::Regex;
 use unicode_normalization::UnicodeNormalization;
@@ -29,6 +31,7 @@ pub(crate) const EVENT_FORM_FIELDS: &[&str] = &[
     "recurrence",
     "repeat_until",
     "kind",
+    "color",
     "people",
     "description",
 ];
@@ -44,6 +47,7 @@ pub struct CalendarEventFields {
     pub recurrence: Option<CalendarEventRecurrence>,
     pub repeat_until: String,
     pub kind: CalendarEventKind,
+    pub color: Option<CalendarEventColor>,
     pub people_ids: Vec<String>,
 }
 
@@ -59,6 +63,7 @@ impl From<&CalendarEvent> for CalendarEventFields {
             recurrence: event.recurrence,
             repeat_until: event.repeat_until.clone().unwrap_or_default(),
             kind: event.kind,
+            color: event.color,
             people_ids: event
                 .people
                 .iter()
@@ -191,6 +196,9 @@ impl CalendarEventFields {
             CalendarEventKind::Social => "social",
         };
         rows.push(format!("kind: {kind}"));
+        if let Some(color) = self.color {
+            rows.push(format!("color: {}", serde_json::to_string(&color)?));
+        }
         if !people.is_empty() {
             rows.push(format!("people: {}", serde_json::to_string(people)?));
         }

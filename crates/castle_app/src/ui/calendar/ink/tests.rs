@@ -573,6 +573,107 @@ fn hour_ink_scrolls_beneath_the_headings(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn calendar_menu_edits_and_links_to_the_event_in_calendar(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+
+    Project::new().desktop(cx, 1240., |page| {
+        let entry = format!("calendar-entry-2026-12-23-{}", page.note()).leak();
+        let center = page.cx.debug_bounds(entry).unwrap().center();
+        for action in ["Copy Castle link", "Edit event"] {
+            page.cx
+                .simulate_mouse_down(center, MouseButton::Right, Modifiers::default());
+            page.cx
+                .simulate_mouse_up(center, MouseButton::Right, Modifiers::default());
+            page.cx.run_until_parked();
+            let target = page.cx.update(|window, cx| {
+                window.render_frame(cx);
+                let menu = window.within("popup-menu");
+                assert!(menu.try_find_by_label("Open").is_none());
+                menu.find_by_label(action).bounds().center()
+            });
+            page.cx.simulate_click(target, Modifiers::default());
+            page.cx.run_until_parked();
+        }
+        page.cx.update(|window, cx| {
+            assert_eq!(
+                cx.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .as_deref(),
+                Some("castle://app/calendar?date=2026-12-23&event=event_review")
+            );
+            assert_eq!(window.find("calendar-title").value(), Some("Review"));
+            assert!(window.try_find("calendar-form-open-note").is_none());
+        });
+    });
+}
+
+#[gpui::test]
+fn calendar_event_colors_can_be_previewed_discarded_saved_and_cleared(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+
+    let project = Project::new();
+    project.desktop(cx, 1240., |page| {
+        page.click("calendar-slot-2026-12-22-540");
+        let reached = (0..20).any(|_| {
+            page.cx.simulate_keystrokes("tab");
+            page.cx
+                .update(|window, _| window.find("calendar-color-red").focused() == Some(true))
+        });
+        assert!(
+            reached,
+            "The event color picker must be reachable by keyboard"
+        );
+        page.cx.update(|window, cx| window.press("space", cx));
+        page.app.read_with(page.cx, |app, cx| {
+            assert_eq!(
+                app.calendar_draft(cx).unwrap().color,
+                Some(CalendarEventColor::Red)
+            );
+        });
+        page.cx.simulate_keystrokes("escape");
+        page.cx
+            .update(|window, cx| window.click("calendar-discard", cx));
+        assert!(!page.shows("calendar-title"));
+
+        let entry = format!("calendar-entry-2026-12-23-{}", page.note()).leak();
+        page.click(entry);
+        page.cx.update(|window, _| {
+            assert_eq!(window.find("calendar-color-default").checked(), Some(true));
+        });
+        page.click("calendar-color-blue");
+        page.cx.update(|window, cx| {
+            let blue = window.find("calendar-color-blue");
+            assert_eq!(blue.label(), Some("Blue color"));
+            assert_eq!(blue.checked(), Some(true));
+            assert_eq!(window.find("calendar-color-default").checked(), Some(false));
+            window.click("calendar-save-event", cx);
+        });
+        page.receive_change();
+        assert_eq!(page.review().0.color, Some(CalendarEventColor::Blue));
+    });
+    project.open(cx, FormFactor::Phone, 375., 812., |page| {
+        let entry = format!("calendar-entry-2026-12-23-{}", page.note()).leak();
+        page.click(entry);
+        page.cx.update(|window, _| {
+            assert_eq!(window.find("calendar-color-blue").checked(), Some(true));
+        });
+        let reset = page.cx.debug_bounds("calendar-color-default").unwrap();
+        let last = page.cx.debug_bounds("calendar-color-violet").unwrap();
+        assert!(reset.size.width >= px(44.) && reset.size.height >= px(44.));
+        assert!(last.right() <= px(375.));
+        page.touch(gpui::TouchPhase::Started, reset.center());
+        page.touch(gpui::TouchPhase::Ended, reset.center());
+        page.cx.run_until_parked();
+        page.cx
+            .update(|window, cx| window.click("calendar-save-event", cx));
+        page.receive_change();
+        let (event, source) = page.review();
+        assert_eq!(event.color, None);
+        assert!(!source.markdown.contains("color:"));
+    });
+}
+
+#[gpui::test]
 fn turning_drawing_on_closes_an_open_event(cx: &mut TestAppContext) {
     Project::new().desktop(cx, 1240., |page| {
         let entry = format!("calendar-entry-2026-12-23-{}", page.note()).leak();

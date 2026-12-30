@@ -1894,7 +1894,7 @@ mod tests {
 
     #[test]
     fn calendar_events_keep_their_id_and_metadata_across_date_moves_and_trash() {
-        use castle_contracts::{CalendarEventKind, CalendarEventRecurrence};
+        use castle_contracts::{CalendarEventColor, CalendarEventKind, CalendarEventRecurrence};
 
         let (_root, mut service) = service_fixture();
         let fields = CalendarEventFields {
@@ -1907,6 +1907,7 @@ mod tests {
             recurrence: Some(CalendarEventRecurrence::Weekly),
             repeat_until: "2027-01-14".into(),
             kind: CalendarEventKind::Social,
+            color: Some(CalendarEventColor::Violet),
             people_ids: Vec::new(),
         };
         service.save_calendar_event(fields.clone(), None).unwrap();
@@ -1917,7 +1918,8 @@ mod tests {
                 .is_ok()
         );
         let id = "event_2026_12_31_night_review";
-        let (_, source) = service.read_calendar_event(id).unwrap();
+        let (event, source) = service.read_calendar_event(id).unwrap();
+        assert_eq!(CalendarEventFields::from(&event), fields);
         let old_path = service.library_root.join(&source.source_file);
         let original = source.markdown.replace(
             "kind: social\n",
@@ -1961,6 +1963,7 @@ mod tests {
         assert_eq!(event.date, "2027-01-07");
         assert_eq!(event.end_date.as_deref(), Some("2027-01-08"));
         assert_eq!(event.description, "Review notes.");
+        assert_eq!(event.color, Some(CalendarEventColor::Violet));
         assert_eq!(moved.source_file, new_file);
         assert!(moved.markdown.contains("timezone: Europe/Warsaw\n"));
         assert!(moved.markdown.contains("tags:\n  - example\n"));

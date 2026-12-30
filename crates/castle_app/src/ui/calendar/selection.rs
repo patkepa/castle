@@ -98,6 +98,7 @@ impl Selection {
             recurrence: None,
             repeat_until: String::new(),
             kind: CalendarEventKind::Work,
+            color: None,
             people_ids: Vec::new(),
         }
     }
@@ -127,6 +128,7 @@ fn draft_event(fields: CalendarEventFields) -> CalendarEvent {
         recurrence: fields.recurrence,
         repeat_until: filled(fields.repeat_until),
         kind: fields.kind,
+        color: fields.color,
         people: Vec::new(),
     }
 }

@@ -16,6 +16,11 @@ const COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'(')
     .remove(b')');
 
+pub(crate) fn calendar_event_path(day: NaiveDate, id: &str) -> String {
+    let event = utf8_percent_encode(id, COMPONENT);
+    format!("/calendar?date={day}&event={event}")
+}
+
 pub(crate) fn folder_path(section: &str, directory: &[String]) -> String {
     let path = std::iter::once(section)
         .chain(directory.iter().map(String::as_str))
@@ -182,6 +187,21 @@ fn decode(segment: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calendar_event_links_preserve_the_day_and_event_id() {
+        let day = NaiveDate::from_ymd_opt(2027, 1, 4).unwrap();
+        let id = "event_śniadanie";
+        let path = calendar_event_path(day, id);
+        assert!(path.is_ascii());
+        assert_eq!(
+            Route::from_path(&path, |_| None),
+            Route::Calendar {
+                date: Some(day),
+                event: Some(id.into()),
+            }
+        );
+    }
 
     #[test]
     fn resolves_main_routes_and_legacy_aliases() {

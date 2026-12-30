@@ -39,7 +39,8 @@ use castle_core::{CastleCompilation, CastleService, ServiceOptions};
 use serde::Deserialize;
 
 pub use castle_contracts::{
-    CalendarEvent, CalendarEventKind, CalendarEventPerson, CalendarEventRecurrence,
+    CalendarEvent, CalendarEventColor, CalendarEventKind, CalendarEventPerson,
+    CalendarEventRecurrence,
 };
 pub use castle_core::{
     ATOM, Alignment, Atom, Block, BlockId, BlockKind, Container, Content, EditorState, Mark,

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use gpui::{Corners, Role, relative};
 
@@ -56,7 +56,7 @@ impl CastleApp {
     fn year_month(
         &self,
         month: NaiveDate,
-        busy: &HashSet<NaiveDate>,
+        busy: &HashMap<NaiveDate, Vec<CalendarEventColor>>,
         sheet: Sheet,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -116,7 +116,7 @@ impl CastleApp {
                 .hover(|style| style.bg(rgb(HOVER)))
                 .child(self.calendar_ink.region(View::Year, Strip::Cell, date))
                 .children(place.map(|place: Place| self.brick.spot(place, CORNER)))
-                .child(small_day(date, busy.contains(&date), color))
+                .child(small_day(date, busy.get(&date).map(Vec::as_slice), color))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.open_calendar_day(date, cx);
                 }))

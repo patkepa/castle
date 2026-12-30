@@ -164,6 +164,28 @@ pub(super) fn panel_button(
         .rounded(px(6.))
 }
 
+/// A checked swatch for a palette of light colors. The dark swatch restores the default.
+pub(super) fn color_button(
+    id: SharedString,
+    label: &'static str,
+    color: Option<u32>,
+    selected: bool,
+    cx: &App,
+) -> Button {
+    let tick = if color.is_some() { brick::INK } else { TEXT };
+    stone_button(id.clone(), cx)
+        .debug_selector(move || id.to_string())
+        .p_0()
+        .tooltip(label)
+        .accessibility_label(format!("{label} color"))
+        .toggled(selected)
+        .child(
+            super::ink::swatch(color.unwrap_or(ACTIVE))
+                .relative()
+                .child(motion::check(selected, px(16.), tick)),
+        )
+}
+
 /// Keep Kit's controlled checkbox, including its keyboard and accessibility
 /// behaviour, and let the tick draw inside the indicator.
 pub(super) fn completion_checkbox(
