@@ -286,6 +286,7 @@ impl CastleApp {
         }
         // The agent may have started in the old project for its skills or files.
         self.coding.send(Action::Close(t.key()));
+        self.coding.startup.focus = None;
         self.coding.projects.refresh = true;
         self.coding.current_mut().move_to(folder.clone());
         if !self.coding.projects.is_default(folder.path()) {

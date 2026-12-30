@@ -100,6 +100,7 @@ pub(super) struct Coding {
     dirty: bool,
     visible: bool,
     pending_task: Option<CastleContext>,
+    startup: recovery::Startup,
     /// A restored thread to open once its project is.
     reopen: Option<(Agent, recovery::SavedThread)>,
     projects: projects::Projects,
@@ -264,6 +265,7 @@ impl Thread {
         }
         cx.subscribe(&draft, |this, input, event, cx| {
             if matches!(event, InputEvent::Change) {
+                this.coding.startup.focus = None;
                 this.coding.dirty = true;
                 this.code_suggest(input, cx);
             }
@@ -866,7 +868,12 @@ impl Coding {
                 recent.extend(threads.iter().map(|r| (agent, r)));
             }
         }
-        recent.retain(|(_, r)| !self.threads.iter().any(|t| t.id.as_ref() == Some(&r.id)));
+        recent.retain(|(agent, r)| {
+            !self
+                .threads
+                .iter()
+                .any(|t| t.agent == *agent && t.id.as_ref() == Some(&r.id))
+        });
         recent
     }
 
@@ -882,6 +889,62 @@ impl Coding {
                 self.send_to(agent, Action::List(folder.clone()));
             }
         }
+    }
+
+    /// Ask for history only. Manual and startup resumes use the same project,
+    /// account, worktree and permission checks, independently of selection.
+    fn resume_chat(&mut self, index: usize, id: &str) -> bool {
+        let thread = &self.threads[index];
+        let Some(folder) = thread.folder.clone() else {
+            return false;
+        };
+        let agent = thread.agent;
+        let permissions = if self
+            .backend(agent)
+            .preferences
+            .full_access
+            .get(id)
+            .is_some_and(|path| path == folder.path())
+        {
+            Permissions::FullAccess
+        } else {
+            Permissions::Workspace
+        };
+        let action = Action::Resume {
+            key: thread.key(),
+            folder: folder.clone(),
+            id: id.to_owned(),
+            permissions,
+        };
+        if !self.send_to(agent, action) {
+            return false;
+        }
+        let backend = self.backend(agent);
+        let worktree = backend.saved_worktree(id, &folder);
+        let title = backend.preferences.names.get(id).cloned().or_else(|| {
+            backend
+                .recent
+                .get(folder.path())?
+                .iter()
+                .find(|r| r.id == id)
+                .map(|r| r.title.clone())
+        });
+        let options = backend
+            .preferences
+            .selections
+            .get(id)
+            .map(settings::Selection::options)
+            .unwrap_or_default();
+        let thread = &mut self.threads[index];
+        thread.options = options;
+        thread.permissions = permissions;
+        thread.id = Some(id.to_owned());
+        thread.work_in(worktree);
+        thread.activity = Activity::Resuming;
+        thread.title = title;
+        thread.notice = None;
+        self.dirty = true;
+        true
     }
 
     fn new_thread_for(
@@ -973,11 +1036,16 @@ impl Coding {
                 backend.connection = Connection::Ready(plan);
                 if first {
                     self.refresh_models(agent);
-                    if let Some(folder) = self
+                    // The other agent may already have restored several projects.
+                    let mut paths = HashSet::new();
+                    let folders: Vec<_> = self
                         .threads
-                        .get(self.selected)
-                        .and_then(|t| t.folder.clone())
-                    {
+                        .iter()
+                        .filter_map(|t| t.folder.as_ref())
+                        .filter(|f| paths.insert(f.path()))
+                        .cloned()
+                        .collect();
+                    for folder in folders {
                         self.send_to(agent, Action::List(folder));
                     }
                 }
@@ -1289,6 +1357,7 @@ impl CastleApp {
             let agent = self.coding.agent;
             let thread = self.coding.new_chat(agent, None, window, cx);
             if first {
+                self.coding.startup.focus = Some(thread.key());
                 window.focus(&thread.draft.focus_handle(cx), cx);
             }
             self.coding.threads.push(thread);
@@ -1437,6 +1506,8 @@ impl CastleApp {
     }
 
     fn mark_thread_active(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.coding.startup.focus = None;
+        self.coding.dirty |= self.coding.selected != index;
         self.coding.selected = index;
         self.coding.current_mut().unread = false;
         self.coding.current_mut().panel = Panel::None;
@@ -1500,6 +1571,7 @@ impl CastleApp {
         if !self.coding.current().unsent() {
             return;
         }
+        self.coding.startup.focus = None;
         let settings = self.coding.current().panel == Panel::Settings;
         if self.coding.agent() != agent {
             self.switch_agent(agent, window, cx);
@@ -1540,9 +1612,9 @@ impl CastleApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(folder) = self.coding.current().folder.clone() else {
+        if self.coding.current().folder.is_none() {
             return;
-        };
+        }
         if let Some(index) = self
             .coding
             .threads
@@ -1560,46 +1632,7 @@ impl CastleApp {
             self.new_thread_here(window, cx);
         }
         self.switch_agent(agent, window, cx);
-        let key = self.coding.current().key();
-        let backend = self.coding.backend(agent);
-        let worktree = backend.saved_worktree(id, &folder);
-        let permissions = if backend
-            .preferences
-            .full_access
-            .get(id)
-            .is_some_and(|path| path == folder.path())
-        {
-            Permissions::FullAccess
-        } else {
-            Permissions::Workspace
-        };
-        if self.coding.send(Action::Resume {
-            key,
-            folder,
-            id: id.to_owned(),
-            permissions,
-        }) {
-            let backend = self.coding.backend(agent);
-            let title = backend
-                .recent
-                .values()
-                .flatten()
-                .find(|r| r.id == id)
-                .map(|r| r.title.clone());
-            let selection = backend
-                .preferences
-                .selections
-                .get(id)
-                .cloned()
-                .unwrap_or_default();
-            let thread = self.coding.current_mut();
-            thread.options = selection.options();
-            thread.permissions = permissions;
-            thread.id = Some(id.to_owned());
-            thread.work_in(worktree);
-            thread.activity = Activity::Resuming;
-            thread.title = title;
-            thread.notice = None;
+        if self.coding.resume_chat(self.coding.selected, id) {
             self.select_thread(self.coding.selected, window, cx);
         }
     }

@@ -175,6 +175,17 @@ project and shows waiting, working and unread states. While an agent works,
 its row shows the current action and, when available, the file it’s reading
 or editing. Click **Agents** in
 the top bar to jump to a thread needing input or an unread result.
+
+When you return to **Agents** after reopening Castle, each agent restores its
+open chats as it connects to the same account. Castle keeps the sidebar order
+and selects the chat you were reading. Drafts return to their composers and
+queues stay paused. Quitting stops running work. Reopening a chat loads its
+history without sending a message.
+
+Choose **Close thread** to leave a conversation in **Recent** for its
+project. Archived threads stay under **Archived**. A chat needs its original
+folder and the agent’s stored history to reopen.
+
 Click **+** beside **Search** at the top of the sidebar to start a thread.
 The composer’s project menu lets you change projects until the first message.
 It keeps the draft and removes files attached from the previous project.
@@ -207,12 +218,12 @@ on the right of the header or right-click the header to fork, compact
 or close the thread. Closing releases it without deleting Codex history.
 On a reconnect, Castle reads the stored turns before sending a follow-up.
 
-Castle keeps agent settings, thread model choices, pinned items, project
-context, drafts and queued messages in a local JSON cache for each
-CLI account, outside Castle libraries and sync. The cache may contain
-source, attached library text and Canvas diagrams.
-To restore a draft, start a new thread, right-click its header and choose
-**Projects…**. Review the draft before sending.
+Castle keeps open chat IDs and folders, agent settings, thread model
+choices, pinned items, project context, drafts and queued messages in a
+local JSON cache for each CLI account, outside Castle libraries and sync.
+The cache may contain source, attached library text and Canvas diagrams.
+To find a draft that didn’t reopen, start a new thread, right-click its
+header and choose **Projects…**. Review the draft before sending.
 Clipboard images expire on close. Optional notifications in the packaged
 Mac app report a status without including project or conversation text.
 
