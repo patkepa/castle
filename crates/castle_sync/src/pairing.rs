@@ -90,11 +90,7 @@ impl Client {
         }
         let session: Started = if let Some(project) = project {
             ensure!(valid_id(&project, 32), "Invalid project ID");
-            match self.call(&Request::StartProjectPairing { project }) {
-                // Older hosts reject unknown requests before starting a pairing.
-                Err(e) if super::is_rejected(&e) => self.call(&Request::StartPairing)?,
-                result => result?,
-            }
+            self.call(&Request::StartProjectPairing { project })?
         } else {
             self.call(&Request::StartPairing)?
         };
@@ -103,10 +99,7 @@ impl Client {
 
     pub fn pairing_project(&self, id: &str) -> Result<Option<String>> {
         ensure!(valid_id(id, 32), "Invalid Castle pairing ID");
-        match self.call(&Request::PairingProject { id: id.into() }) {
-            Err(e) if super::is_rejected(&e) => Ok(None),
-            result => result,
-        }
+        self.call(&Request::PairingProject { id: id.into() })
     }
 }
 

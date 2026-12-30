@@ -1,6 +1,7 @@
 //! Wire types shared by replicas and the sync service.
 pub mod agents;
 mod canvas;
+mod chunks;
 mod credentials;
 mod drawings;
 mod frontmatter;
@@ -9,10 +10,11 @@ mod peer;
 mod presence;
 pub mod presence_stream;
 pub use canvas::merge_canvas;
+pub use chunks::MAX_CHUNK_BYTES;
 pub use drawings::{drawing_identity, is_drawing};
 pub use frontmatter::merge_markdown;
 pub use pairing::{PAIRING_SECONDS, PairingDevice, PairingLink, PairingStatus};
-pub use peer::{ALPN as IROH_ALPN, relay_mode as iroh_relay_mode};
+pub use peer::{ALPN as IROH_ALPN, CHUNK_PREFIX, SYNC_PATH, relay_mode as iroh_relay_mode};
 pub use presence::{InkKind, LivePeer, LiveStroke, LiveView, NoteCaret, PresencePage};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -414,15 +416,6 @@ pub enum Request {
         project: String,
         after: i64,
     },
-    Present {
-        project: String,
-        session: String,
-        view: Option<LiveView>,
-    },
-    WatchPresence {
-        project: String,
-        after: Option<u64>,
-    },
     History {
         project: String,
         before: Option<i64>,
@@ -438,15 +431,6 @@ pub enum Request {
     },
     Snapshot {
         project: String,
-    },
-    PutChunk {
-        project: String,
-        digest: String,
-        data: String,
-    },
-    GetChunk {
-        project: String,
-        digest: String,
     },
     MissingChunks {
         project: String,
@@ -542,9 +526,6 @@ pub fn is_unauthorized(error: &anyhow::Error) -> bool {
 pub fn is_forbidden(error: &anyhow::Error) -> bool {
     response_status(error) == Some(403)
 }
-pub fn is_rejected(error: &anyhow::Error) -> bool {
-    response_status(error) == Some(400)
-}
 
 impl Client {
     pub fn new(endpoint: &str, credential: String) -> anyhow::Result<Self> {
@@ -576,9 +557,7 @@ impl Client {
             Request::Devices | Request::Projects | Request::RenameDevice { .. } => {
                 (12, 4 * 1024 * 1024)
             }
-            Request::AgentsV1 { .. } | Request::Present { .. } | Request::WatchPresence { .. } => {
-                (12, 2 * 1024 * 1024)
-            }
+            Request::AgentsV1 { .. } => (12, 2 * 1024 * 1024),
             _ => (60, 256 * 1024 * 1024),
         };
         let data = serde_json::to_vec(request)?;
@@ -588,6 +567,7 @@ impl Client {
             data,
             std::time::Duration::from_secs(timeout),
             limit,
+            peer::Route::Json,
         )?;
         Ok(serde_json::from_slice(&body)?)
     }
@@ -623,13 +603,9 @@ pub struct HistoryPage {
 pub struct DeviceInfo {
     pub id: String,
     pub label: String,
-    #[serde(default)]
     pub current: bool,
-    /// Absent on hosts that predate device presence.
-    #[serde(default)]
-    pub online: Option<bool>,
-    #[serde(default)]
-    pub kind: Option<String>,
+    pub online: bool,
+    pub kind: String,
 }
 
 impl DeviceInfo {

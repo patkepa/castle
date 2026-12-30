@@ -308,8 +308,7 @@ impl CastleApp {
         };
         let project = match (target, panel.projects.as_slice()) {
             (Some(id), projects) => projects.iter().find(|p| p.id == id),
-            // Older hosts do not associate a project with an approval. A
-            // rescan without a target could also be a stale or canceled code.
+            // Only follow an account-wide code automatically on first pairing.
             (None, [only]) if newly_paired => Some(only),
             _ => None,
         };

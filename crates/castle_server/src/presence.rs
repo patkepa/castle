@@ -2,7 +2,6 @@
 //! alongside the Iroh host, including the desktop app’s local stream.
 use super::*;
 use castle_sync::{LivePeer, LiveView, PresencePage, digest, presence_stream, valid_id};
-use serde_json::Value;
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
@@ -154,20 +153,6 @@ impl Presence {
         });
     }
 
-    pub async fn present(
-        &self,
-        db: &Mutex<Connection>,
-        credential: &str,
-        project: String,
-        session: String,
-        view: Option<LiveView>,
-    ) -> Result<Value> {
-        ensure!(valid_id(&session, 32), "Invalid presence session");
-        let device = access(db, credential, &project).await?;
-        self.update(&device, &project, &session, view)?;
-        Ok(json!(true))
-    }
-
     fn update(
         &self,
         device: &Device,
@@ -243,24 +228,6 @@ impl Presence {
             .map_or(0, |room| room.version)
     }
 
-    pub async fn watch(
-        &self,
-        db: &Mutex<Connection>,
-        credential: &str,
-        project: String,
-        after: Option<u64>,
-    ) -> Result<Value> {
-        let mut events = self.changed.subscribe();
-        let mut reader = access(db, credential, &project).await?;
-        self.expire(Instant::now());
-        if after == Some(self.version(&project)) {
-            wait_for_peer(&mut events, &project, &reader.id).await;
-            reader = access(db, credential, &project).await?;
-            self.expire(Instant::now());
-        }
-        Ok(serde_json::to_value(self.page(&project, &reader))?)
-    }
-
     fn page(&self, project: &str, reader: &Device) -> PresencePage {
         let peers = self
             .state
@@ -300,22 +267,13 @@ pub(super) async fn upgrade(
     db: Rc<Mutex<Connection>>,
     hub: Rc<Presence>,
     credential: String,
-    request: castle_sync::Request,
-    (protocol, upgrade): (presence_stream::Protocol, hyper::upgrade::OnUpgrade),
+    presence_stream::Handshake { project, session }: presence_stream::Handshake,
+    upgrade: hyper::upgrade::OnUpgrade,
 ) -> Result<Response<HttpBody>> {
-    use castle_sync::Request as Rpc;
-    let (project, session) = match request {
-        Rpc::Present {
-            project,
-            session,
-            view: None,
-        } if valid_id(&session, 32) => (project, Some(session)),
-        Rpc::WatchPresence {
-            project,
-            after: None,
-        } => (project, None),
-        _ => anyhow::bail!("Invalid presence handshake"),
-    };
+    ensure!(
+        session.as_deref().is_none_or(|id| valid_id(id, 32)),
+        "Invalid presence session"
+    );
     let mut device = access(&db, &credential, &project).await?;
     let mut version = hub.access_version.get();
     let permit = hub
@@ -335,36 +293,34 @@ pub(super) async fn upgrade(
             Ok(())
         };
         if let Some(session) = session {
-            let _ = protocol
-                .receive_views(stream, async |view| {
-                    refresh(&mut device).await?;
-                    hub.update(&device, &project, &session, view)?;
-                    hub.seen(device.account_device.clone());
-                    Ok(true)
-                })
-                .await;
+            let _ = presence_stream::receive_views(stream, async |view| {
+                refresh(&mut device).await?;
+                hub.update(&device, &project, &session, view)?;
+                hub.seen(device.account_device.clone());
+                Ok(true)
+            })
+            .await;
             // Withdraw on close without removing a replacement connection.
             let _ = hub.update(&device, &project, &session, None);
         } else {
             let mut events = None;
-            let _ = protocol
-                .send_pages(stream, async || {
-                    if let Some(events) = &mut events {
-                        wait_for_peer(events, &project, &device.id).await;
-                    }
-                    refresh(&mut device).await?;
-                    hub.expire(Instant::now());
-                    // Every change while waiting for credit is in this snapshot.
-                    events = Some(hub.changed.subscribe());
-                    Ok(Some(hub.page(&project, &device)))
-                })
-                .await;
+            let _ = presence_stream::send_pages(stream, async || {
+                if let Some(events) = &mut events {
+                    wait_for_peer(events, &project, &device.id).await;
+                }
+                refresh(&mut device).await?;
+                hub.expire(Instant::now());
+                // Every change while waiting for credit is in this snapshot.
+                events = Some(hub.changed.subscribe());
+                Ok(Some(hub.page(&project, &device)))
+            })
+            .await;
         }
     });
     Ok(Response::builder()
         .status(StatusCode::SWITCHING_PROTOCOLS)
         .header("connection", "upgrade")
-        .header("upgrade", protocol.name())
+        .header("upgrade", presence_stream::PROTOCOL)
         .body(full(Bytes::new()))?)
 }
 
@@ -412,32 +368,27 @@ mod tests {
         }
         let db = Mutex::new(connection);
         let hub = Presence::default();
-        let show = |user: usize, session: &str, view| {
-            hub.present(
-                &db,
-                &tokens[user],
-                project.clone(),
-                session.repeat(32),
-                view,
-            )
+        let show = async |user: usize, session: &str, view| {
+            let device = access(&db, &tokens[user], &project).await?;
+            hub.update(&device, &project, &session.repeat(32), view)
         };
-        let peers = |user: usize, project: String| hub.watch(&db, &tokens[user], project, None);
+        let peers = async |user: usize, id: &str| -> Result<_> {
+            let device = access(&db, &tokens[user], id).await?;
+            Ok(hub.page(id, &device).peers)
+        };
         assert!(show(2, "c", Some(LiveView::Calendar)).await.is_err());
-        assert!(peers(2, project.clone()).await.is_err());
+        assert!(peers(2, &project).await.is_err());
         show(0, "a", Some(LiveView::Library)).await?;
         show(0, "b", Some(LiveView::Tasks)).await?;
         show(0, "a", None).await?;
-        assert_eq!(
-            peers(1, project.clone()).await?["peers"][0]["view"]["kind"],
-            "tasks"
-        );
-        assert_eq!(peers(0, project.clone()).await?["peers"], json!([]));
-        assert_eq!(peers(1, other).await?["peers"], json!([]));
+        assert_eq!(peers(1, &project).await?[0].view, LiveView::Tasks);
+        assert!(peers(0, &project).await?.is_empty());
+        assert!(peers(1, &other).await?.is_empty());
         hub.expire(Instant::now() + TTL);
-        assert_eq!(peers(1, project.clone()).await?["peers"], json!([]));
+        assert!(peers(1, &project).await?.is_empty());
         show(0, "b", Some(LiveView::Tasks)).await?;
         show(0, "b", None).await?;
-        assert_eq!(peers(1, project.clone()).await?["peers"], json!([]));
+        assert!(peers(1, &project).await?.is_empty());
 
         let invite = store::handle(
             &mut *db.lock().await,
@@ -462,16 +413,17 @@ mod tests {
             ink,
         };
         let preview = |id: &str| {
-            serde_json::from_value(json!({
-                "version":1,"id":id,"kind":"pen","width":2,"color":"#55bbff","points":"4,7"
-            }))
-            .unwrap()
+            Arc::new(castle_sync::LiveStroke {
+                id: id.into(),
+                kind: castle_sync::InkKind::Pen,
+                width: 2.,
+                color: 0x55bbff,
+                points: vec![(4., 7.)],
+                nibs: Vec::new(),
+            })
         };
         show(2, "c", Some(canvas(vec![preview("preview")]))).await?;
-        assert_eq!(
-            peers(0, project.clone()).await?["peers"][0]["view"],
-            serde_json::to_value(canvas(Vec::new()))?
-        );
+        assert_eq!(peers(0, &project).await?[0].view, canvas(Vec::new()));
         assert!(
             show(0, "b", Some(canvas(vec![preview(&"x".repeat(32768))])))
                 .await

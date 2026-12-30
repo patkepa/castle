@@ -67,30 +67,65 @@ pub struct CastleService {
     snapshots: Option<SnapshotOptions>,
     compilation: Arc<CastleCompilation>,
     publication_base: Option<Arc<CastleCompilation>>,
-    source_files_by_note_id: BTreeMap<String, String>,
+    // The daemon may receive file operations ahead of the next compilation.
+    // Share its catalog until one of those operations changes a path.
+    source_files_by_note_id: Arc<BTreeMap<String, String>>,
     fingerprint: LibraryFingerprint,
     writes: Option<writes::Writes>,
 }
 
+fn count_deferred(library: &castle_project::Library, compilation: &mut CastleCompilation) {
+    if library.has_deferred_notes() {
+        for folder in &mut compilation.knowledge_base.folders {
+            let mut path = library.root().join(&folder.section_id);
+            path.extend(&folder.directory);
+            folder.entry_count += library.deferred_count(&path);
+        }
+    }
+}
+
 impl CastleService {
     pub fn open(options: ServiceOptions) -> Result<Self> {
+        Self::open_mode(options, None)
+    }
+
+    pub fn open_app(options: ServiceOptions, cache: &Path) -> Result<Self> {
+        anyhow::ensure!(
+            options.daemon_cache.is_none(),
+            "File clients need a complete working tree"
+        );
+        Self::open_mode(options, Some(cache))
+    }
+
+    fn open_mode(options: ServiceOptions, cache: Option<&Path>) -> Result<Self> {
         let library_root = options.library_root.canonicalize().with_context(|| {
             format!(
                 "could not resolve Castle library {}",
                 options.library_root.display()
             )
         })?;
-        let (project_library, sources) =
-            castle_project::Library::open_live_with_sources(&library_root)?;
+        let (project_library, sources, modified) = if cache.is_some() {
+            let (library, initial) = castle_project::Library::open_app(&library_root)?;
+            (library, initial.sources, initial.modified)
+        } else {
+            let (library, sources) =
+                castle_project::Library::open_live_with_sources(&library_root)?;
+            (library, sources, BTreeMap::new())
+        };
         let library_root = project_library.root().to_owned();
         let repository_root = options
             .repository_root
             .canonicalize()
             .unwrap_or(options.repository_root);
-        let compilation = compile_library(&CompileOptions {
-            source_overrides: sources,
-            ..CompileOptions::for_library(&project_library, &repository_root)
-        })?;
+        let mut compilation = crate::compiler::compile_initial(
+            std::borrow::Cow::Owned(CompileOptions {
+                source_overrides: sources,
+                ..CompileOptions::for_library(&project_library, &repository_root)
+            }),
+            &modified,
+            cache,
+        )?;
+        count_deferred(&project_library, &mut compilation);
         let snapshots = if let Some(cache) = options.daemon_cache {
             fs::create_dir_all(&cache)?;
             let snapshots = SnapshotOptions {
@@ -212,6 +247,7 @@ impl CastleService {
     }
 
     pub fn refresh(&mut self) -> Result<()> {
+        self.project_library.materialize_all()?;
         let compilation = compile_library(&CompileOptions::for_library(
             &self.project_library,
             &self.repository_root,
@@ -452,7 +488,7 @@ impl CastleService {
                 return Err(error).context("could not publish the note move");
             }
         } else {
-            self.source_files_by_note_id
+            Arc::make_mut(&mut self.source_files_by_note_id)
                 .insert(input.note_id.clone(), destination_source_file.clone());
         }
         if markdown_changed {
@@ -514,7 +550,7 @@ impl CastleService {
             self.replace_canvas_links(path, &old, &new)?;
         }
         let mut notes_changed = false;
-        for file in self.source_files_by_note_id.clone().into_values() {
+        for file in Arc::clone(&self.source_files_by_note_id).values() {
             notes_changed |= self.replace_canvas_links(library_root.join(file), &old, &new)?;
         }
         if notes_changed {
@@ -862,7 +898,7 @@ impl CastleService {
         }
         let revision = source_revision(&input.markdown);
         self.record_source(source_path, None, revision.clone());
-        self.source_files_by_note_id
+        Arc::make_mut(&mut self.source_files_by_note_id)
             .insert(input.note_id.clone(), source_file.clone());
         Ok(SaveSourceResult {
             note_id: input.note_id,
@@ -940,7 +976,7 @@ impl CastleService {
         fs::rename(&source_path, &trash_path)?;
         sync_directory(source_path.parent().unwrap_or(&self.library_root));
         sync_directory(trash_path.parent().unwrap_or(&self.library_root));
-        self.source_files_by_note_id.remove(&input.note_id);
+        Arc::make_mut(&mut self.source_files_by_note_id).remove(&input.note_id);
         self.record_rename(&source_path, &trash_path);
         self.trash_drawings(std::slice::from_ref(&input.note_id), &trash_id)?;
         Ok(DeleteSourceResult {
@@ -1067,7 +1103,7 @@ impl CastleService {
         fs::rename(&trash_path, &source_path)?;
         sync_directory(source_path.parent().unwrap_or(&self.library_root));
         sync_directory(trash_path.parent().unwrap_or(&trash_root));
-        self.source_files_by_note_id
+        Arc::make_mut(&mut self.source_files_by_note_id)
             .insert(input.note_id.clone(), source_file.clone());
         self.record_rename(&trash_path, &source_path);
         self.restore_drawings(&input.trash_id)?;
@@ -1476,7 +1512,8 @@ impl CastleService {
         Ok(())
     }
 
-    fn publish(&mut self, compilation: CastleCompilation) -> Result<()> {
+    fn publish(&mut self, mut compilation: CastleCompilation) -> Result<()> {
+        count_deferred(&self.project_library, &mut compilation);
         if let Some(snapshots) = &self.snapshots {
             write_snapshot(&compilation, snapshots)?;
             self.publication_base
@@ -2041,6 +2078,11 @@ mod tests {
     #[test]
     fn fast_commits_validate_identity_and_update_the_source_registry() {
         let (_root, mut service) = service_fixture();
+        let published = service.publication_compilation();
+        assert!(Arc::ptr_eq(
+            &published.source_files_by_note_id,
+            &service.source_files_by_note_id
+        ));
         let original = service.read_source("notes/hello").unwrap();
         assert!(
             service
@@ -2108,6 +2150,11 @@ mod tests {
         let moved_source = service.read_source("notes/new_note").unwrap();
         assert_eq!(moved_source.source_file, "notes/renamed_note.md");
         assert!(moved_source.markdown.contains("id: \"notes/new_note\""));
+        assert!(
+            !published
+                .source_files_by_note_id
+                .contains_key("notes/new_note")
+        );
     }
 
     #[test]

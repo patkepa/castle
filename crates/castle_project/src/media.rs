@@ -13,6 +13,18 @@ use std::{
 };
 use turso::Database;
 
+pub(super) fn is_image(name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "png" | "apng" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "avif"
+            )
+        })
+}
+
 pub fn mime(name: &str) -> Option<&'static str> {
     match Path::new(name)
         .extension()?

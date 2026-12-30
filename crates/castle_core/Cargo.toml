@@ -20,10 +20,10 @@ icu_locale.workspace = true
 image.workspace = true
 markdown.workspace = true
 percent-encoding = "2.3.2"
-rayon = "1.12"
+rayon.workspace = true
 regex.workspace = true
 roxmltree = "0.20"
-serde.workspace = true
+serde = {workspace = true, features = ["rc"]}
 serde_json.workspace = true
 serde_yaml.workspace = true
 sha2.workspace = true
@@ -31,6 +31,7 @@ tempfile.workspace = true
 unicode-normalization.workspace = true
 unicode-segmentation.workspace = true
 walkdir.workspace = true
+zstd.workspace = true
 
 [dev-dependencies]
 proptest = "1.12"

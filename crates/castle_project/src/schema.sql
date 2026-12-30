@@ -2,9 +2,12 @@ CREATE TABLE project (
     format TEXT PRIMARY KEY CHECK(format = 'castle'),
     version INTEGER NOT NULL,
     uuid TEXT NOT NULL,
-    revision INTEGER NOT NULL
+    revision INTEGER NOT NULL,
+    endpoint TEXT,
+    cursor INTEGER NOT NULL DEFAULT 0
 );
-INSERT INTO project VALUES ('castle', 1, lower(hex(randomblob(16))), 0);
+-- Text is UTF-8 (TEXT) or one Zstandard frame (BLOB). Size and digest
+-- always describe the original UTF-8 bytes.
 CREATE TABLE entry (
     path TEXT PRIMARY KEY,
     kind TEXT NOT NULL CHECK(kind IN ('directory','text','binary')),

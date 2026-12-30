@@ -6,6 +6,8 @@ mod file_identity;
 mod media;
 mod reconcile_worktree;
 mod recovery;
+mod session;
+mod storage;
 mod sync;
 pub use castle_sync::agents;
 pub use castle_sync::{
@@ -18,6 +20,7 @@ pub use castle_sync::{
 };
 pub use media::mime as media_mime;
 pub use recovery::{RecoverySummary, import_recovery};
+pub use session::{ImageResolver, InitialNotes};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs::{self, File, FileTimes},
@@ -25,16 +28,20 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant, UNIX_EPOCH},
 };
+pub use storage::{StorageReport, StorageUsage};
 pub use sync::{CloudPoller, SyncUpdate, Transfer};
 
 use anyhow::{Context, Result, bail, ensure};
 use castle_sync::is_drawing;
+use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 use tokio::runtime::Runtime;
 use turso::{Builder, Connection, params};
 use walkdir::WalkDir;
 
-const CHUNK: usize = 1024 * 1024;
+// All projects use one on-disk format, independent of sync state.
+const PROJECT_VERSION: i64 = 5;
+const CHUNK: usize = castle_sync::MAX_CHUNK_BYTES;
 const MAX_TEXT: u64 = 16 * 1024 * 1024;
 
 pub fn is_project(path: &Path) -> bool {
@@ -160,7 +167,15 @@ pub struct Project {
     _owner: Owner,
     path: PathBuf,
     marker: Option<String>,
-    sync_enabled: bool,
+    sync_endpoint: Option<String>,
+    defer_images: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Selection<'a> {
+    All,
+    One(&'a str),
+    Deferred(&'a Library),
 }
 
 impl Project {
@@ -213,9 +228,13 @@ impl Project {
             Builder::new_local(path.to_str().context("Invalid database path")?).build(),
         )?;
         let db = database.connect()?;
-        let version = rt.block_on(async {
+        let sync_endpoint = rt.block_on(async {
             if initialize {
                 db.execute_batch(include_str!("schema.sql")).await?;
+                db.execute(
+                    "INSERT INTO project(format,version,uuid,revision) VALUES('castle',?,lower(hex(randomblob(16))),0)",
+                    [PROJECT_VERSION],
+                ).await?;
             }
             let mut rows = db
                 .query("SELECT version FROM project WHERE format='castle'", ())
@@ -227,10 +246,15 @@ impl Project {
                 .context("Missing Castle project header")?
                 .get::<i64>(0)?;
             ensure!(
-                (1..=2).contains(&version),
-                "Unsupported Castle project version"
+                version == PROJECT_VERSION,
+                "Unsupported Castle project version {version}. Expected {PROJECT_VERSION}."
             );
-            Ok::<_, anyhow::Error>(version)
+            drop(rows);
+            let endpoint = db.query("SELECT endpoint FROM project", ()).await?
+                .next().await?.context("Missing Castle project header")?
+                .get::<Option<String>>(0)?;
+            ensure!(endpoint.as_deref().is_none_or(CloudClient::valid_endpoint), "Invalid Castle sync endpoint");
+            Ok::<_, anyhow::Error>(endpoint)
         })?;
         Ok(Self {
             db,
@@ -240,7 +264,8 @@ impl Project {
             _owner: owner,
             path: path.to_owned(),
             marker: None,
-            sync_enabled: version == 2,
+            sync_endpoint,
+            defer_images: false,
         })
     }
 
@@ -321,11 +346,11 @@ impl Project {
                 // Deferred revisions can still reference downloaded chunks
                 // whose piece rows are created only when the revision lands.
                 // Leave cleanup pending until those revisions are resolved.
-                if self.sync_enabled && self.db.query("SELECT 1 FROM sync_deferred LIMIT 1", ())
+                if self.sync_endpoint.is_some() && self.db.query("SELECT 1 FROM sync_deferred LIMIT 1", ())
                     .await?.next().await?.is_some() {
                     return Ok(());
                 }
-                let retain_pending = if self.sync_enabled {
+                let retain_pending = if self.sync_endpoint.is_some() {
                     "AND NOT EXISTS (SELECT 1 FROM sync_change WHERE sync_change.digest=piece.payload)"
                 } else { "" };
                 self.db.execute_batch(&format!(
@@ -389,77 +414,6 @@ impl Project {
                 _ => std::thread::sleep(Duration::from_millis(10)),
             }
         }
-    }
-
-    pub fn publish_copy(&self, dest: &Path) -> Result<()> {
-        if self.sync_enabled {
-            self.hydrate_all()?;
-        }
-        self.reclaim()?;
-        self.checkpoint()?;
-        Self::copy_project(&self.path, dest, Some(self.header()?))
-    }
-
-    /// The bundled database is checkpointed and read-only. Only open the
-    /// staged copy so Turso can create its journal beside it.
-    pub fn install_sample(source: &Path, dest: &Path) -> Result<()> {
-        Self::copy_project(source, dest, None)
-    }
-
-    fn copy_project(
-        source: &Path,
-        dest: &Path,
-        expected: Option<(String, i64, i64)>,
-    ) -> Result<()> {
-        let parent = destination_parent(dest)?;
-        let staging = tempfile::tempdir_in(&parent)?;
-        let mut output = tempfile::NamedTempFile::new_in(staging.path())?;
-        let mut original = File::open(source)?;
-        let bytes = std::io::copy(&mut original, &mut output)?;
-        ensure!(
-            bytes == original.metadata()?.len(),
-            "Project copy is incomplete"
-        );
-        output.as_file().sync_all()?;
-        let copy = Self::connect(output.path(), false)?;
-        if let Some(header) = expected {
-            ensure!(
-                header == copy.header()?,
-                "Project copy has a stale revision"
-            );
-        } else {
-            ensure!(!copy.sync_enabled, "Expected an independent sample project");
-        }
-        if copy.sync_enabled {
-            copy.rt.block_on(copy.db.execute_batch(
-                "BEGIN IMMEDIATE;
-                 DROP TABLE sync_deferred;
-                 DROP TABLE sync_pin;
-                 DROP TABLE sync_conflict;
-                 DROP TABLE sync_change;
-                 DROP TABLE sync_entry;
-                 DROP TABLE sync_state;
-                 UPDATE project SET version=1,uuid=lower(hex(randomblob(16)));
-                 UPDATE cleanup SET pending=1;
-                 COMMIT;",
-            ))?;
-            let mut copy = copy;
-            copy.sync_enabled = false;
-            copy.reclaim()?;
-            copy.checkpoint()?;
-        } else {
-            copy.rt.block_on(
-                copy.db
-                    .execute("UPDATE project SET uuid=lower(hex(randomblob(16)))", ()),
-            )?;
-            copy.checkpoint()?;
-            drop(copy);
-        }
-        output.as_file().sync_all()?;
-        output.persist_noclobber(dest)?;
-        #[cfg(unix)]
-        File::open(parent)?.sync_all()?;
-        Ok(())
     }
 
     fn apply(
@@ -533,7 +487,7 @@ impl Project {
             self.db.execute("BEGIN IMMEDIATE", ()).await?;
             let result = async {
                 let mut renames = HashMap::<&String, &String>::new();
-                if self.sync_enabled {
+                if self.sync_endpoint.is_some() {
                     for (to, from) in moves {
                         if !is_drawing(from)
                             && old.contains_key(from)
@@ -611,9 +565,9 @@ impl Project {
                                     == digest,
                             "Source changed while saving {name}"
                         );
-                        Some(source)
+                        storage::encode_text(source)?
                     } else {
-                        None
+                        turso::Value::Null
                     };
                     self.db
                         .execute(
@@ -730,29 +684,32 @@ impl Project {
 
     fn extract(&self, root: &Path, live: bool) -> Result<()> {
         self.rt
-            .block_on(self.extract_entries(root, live, None, None))
+            .block_on(self.extract_entries(root, live, Selection::All, None, None))
     }
 
     async fn extract_entries(
         &self,
         root: &Path,
         live: bool,
-        only: Option<&str>,
+        selection: Selection<'_>,
         mut sources: Option<&mut BTreeMap<PathBuf, String>>,
+        mut initial: Option<&mut InitialNotes>,
     ) -> Result<()> {
-        // Only the first compilation consumes these strings. Bound the
-        // extra memory for large projects and read any remaining files normally.
+        // Keep database reads and directory creation in order. Only independent
+        // text writes run in parallel, and all finish before publishing the tree.
+        let mut texts = Vec::new();
+        let mut pending_bytes = 0;
         let mut budget = 32 * 1024 * 1024;
         let mut rows =
-            match only {
-                Some(path) => self
+            match selection {
+                Selection::One(path) => self
                     .db
                     .query(
                         "SELECT path,kind,size,modified_ns,digest,source FROM entry WHERE path=?",
                         [path],
                     )
                     .await?,
-                None => self
+                Selection::All | Selection::Deferred(_) => self
                     .db
                     .query(
                         "SELECT path,kind,size,modified_ns,digest,source FROM entry ORDER BY path",
@@ -764,7 +721,12 @@ impl Project {
         while let Some(row) = rows.next().await? {
             let name = row.get::<String>(0)?;
             validate_path(&name)?;
-            let dest = root.join(name);
+            if let Selection::Deferred(library) = selection
+                && !library.deferred.contains(&library.root.join(&name))
+            {
+                continue;
+            }
+            let dest = root.join(&name);
             let kind = row.get::<String>(1)?;
             if kind == "directory" {
                 fs::create_dir_all(&dest)?;
@@ -776,58 +738,54 @@ impl Project {
                 fs::create_dir_all(parent)?;
                 last_parent = parent.to_owned();
             }
-            let mut f = File::create_new(&dest)?;
             let size = u64::try_from(row.get::<i64>(2)?)?;
             let expected = row.get::<String>(4)?;
-            if live && kind == "binary" && media::mime(dest.to_str().unwrap_or("")).is_some() {
+            if kind == "text" {
+                let source = storage::decode_text(row.get_value(5)?, size)
+                    .with_context(|| format!("Invalid text entry {}", dest.display()))?;
+                if let Some(notes) = initial.as_deref_mut()
+                    && notes.can_defer(&name, source.len())
+                {
+                    ensure!(
+                        source.len() as u64 == size
+                            && castle_sync::digest(source.as_bytes()) == expected,
+                        "Project entry integrity check failed for {name}"
+                    );
+                    notes.insert(dest, source, row.get(3)?)?;
+                    continue;
+                }
+                pending_bytes += source.len();
+                texts.push(TextFile {
+                    dest,
+                    source,
+                    size,
+                    expected,
+                    modified_ns: row.get(3)?,
+                });
+                if texts.len() == 512 || pending_bytes >= 2 * 1024 * 1024 {
+                    write_text_batch(&mut texts, sources.as_deref_mut(), &mut budget)?;
+                    pending_bytes = 0;
+                }
+                continue;
+            }
+            ensure!(kind == "binary", "Unknown project entry type");
+            let media_path = dest.to_str().unwrap_or("");
+            if live
+                && (media::mime(media_path).is_some()
+                    || self.defer_images && media::is_image(media_path) && size >= 64 * 1024)
+            {
                 write!(
-                    f,
+                    File::create_new(&dest)?,
                     "{} {expected} {size}",
                     self.marker.as_deref().context("Missing session marker")?
                 )?;
                 continue;
             }
-            let mut writer = HashWriter {
-                out: &mut f,
-                hash: Sha256::new(),
-            };
-            let text = match kind.as_str() {
-                "text" => {
-                    let source = row.get::<String>(5)?;
-                    writer.write_all(source.as_bytes())?;
-                    Some(source)
-                }
-                "binary" => {
-                    copy_bytes(&self.db, &expected, 0, size, &mut writer).await?;
-                    None
-                }
-                _ => bail!("Unknown project entry type"),
-            };
-            ensure!(
-                format!("{:x}", writer.hash.finalize()) == expected && f.metadata()?.len() == size,
-                "Project entry integrity check failed for {}",
-                dest.display()
-            );
-            let ns = row.get::<i64>(3)?;
-            let dur = Duration::from_nanos(ns.unsigned_abs());
-            let time = if ns < 0 {
-                UNIX_EPOCH - dur
-            } else {
-                UNIX_EPOCH + dur
-            };
-            f.set_times(FileTimes::new().set_modified(time))?;
-            if let (Some(sources), Some(text)) = (&mut sources, text)
-                && text.len() <= budget
-                && matches!(
-                    dest.extension().and_then(|ext| ext.to_str()),
-                    Some("md" | "mdx")
-                )
-            {
-                budget -= text.len();
-                sources.insert(dest, text);
-            }
+            let mut writer = HashWriter::create(&dest)?;
+            copy_bytes(&self.db, &expected, 0, size, &mut writer).await?;
+            writer.finish(&dest, size, &expected, row.get(3)?)?;
         }
-        Ok(())
+        write_text_batch(&mut texts, sources, &mut budget)
     }
 
     pub fn export(&self, dest: &Path) -> Result<()> {
@@ -860,11 +818,87 @@ impl Project {
     }
 }
 
-struct HashWriter<'a> {
-    out: &'a mut File,
+struct TextFile {
+    dest: PathBuf,
+    source: String,
+    size: u64,
+    expected: String,
+    modified_ns: i64,
+}
+
+impl TextFile {
+    fn write(&self) -> Result<()> {
+        let mut writer = HashWriter::create(&self.dest)?;
+        writer.write_all(self.source.as_bytes())?;
+        writer.finish(&self.dest, self.size, &self.expected, self.modified_ns)
+    }
+}
+
+fn write_text_batch(
+    files: &mut Vec<TextFile>,
+    sources: Option<&mut BTreeMap<PathBuf, String>>,
+    budget: &mut usize,
+) -> Result<()> {
+    if files.len() < 128 {
+        files.iter().try_for_each(TextFile::write)?;
+    } else if let Some(error) = files
+        .par_iter()
+        .with_min_len(64)
+        .find_map_first(|file| file.write().err())
+    {
+        return Err(error);
+    }
+    // Only the first compilation consumes these strings. Fill its cache
+    // in database order and let the compiler read remaining files normally.
+    if let Some(sources) = sources {
+        for file in files.drain(..) {
+            if file.source.len() <= *budget
+                && matches!(
+                    file.dest.extension().and_then(|ext| ext.to_str()),
+                    Some("md" | "mdx")
+                )
+            {
+                *budget -= file.source.len();
+                sources.insert(file.dest, file.source);
+            }
+        }
+    } else {
+        files.clear();
+    }
+    Ok(())
+}
+
+struct HashWriter {
+    out: File,
     hash: Sha256,
 }
-impl Write for HashWriter<'_> {
+
+impl HashWriter {
+    fn create(dest: &Path) -> Result<Self> {
+        Ok(Self {
+            out: File::create_new(dest)?,
+            hash: Sha256::new(),
+        })
+    }
+
+    fn finish(self, dest: &Path, size: u64, expected: &str, modified_ns: i64) -> Result<()> {
+        ensure!(
+            format!("{:x}", self.hash.finalize()) == expected && self.out.metadata()?.len() == size,
+            "Project entry integrity check failed for {}",
+            dest.display()
+        );
+        let duration = Duration::from_nanos(modified_ns.unsigned_abs());
+        let time = if modified_ns < 0 {
+            UNIX_EPOCH - duration
+        } else {
+            UNIX_EPOCH + duration
+        };
+        self.out.set_times(FileTimes::new().set_modified(time))?;
+        Ok(())
+    }
+}
+
+impl Write for HashWriter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         let n = self.out.write(buf)?;
         self.hash.update(&buf[..n]);
@@ -898,6 +932,9 @@ pub struct Library {
     project: Project,
     _directory: tempfile::TempDir,
     known: BTreeMap<String, Stamp>,
+    deferred: std::collections::BTreeSet<PathBuf>,
+    deferred_folders: HashMap<PathBuf, usize>,
+    images: Option<std::sync::Arc<session::Images>>,
     moves: HashMap<String, String>,
 }
 
@@ -915,19 +952,19 @@ struct PendingCheckpoint {
 
 impl Library {
     pub fn open(path: &Path) -> Result<Self> {
-        Self::open_mode(path, false, false, None)
+        Self::open_mode(path, false, false, None, None)
     }
     pub fn open_live(path: &Path) -> Result<Self> {
-        Self::open_mode(path, true, true, None)
+        Self::open_mode(path, true, true, None, None)
     }
     pub fn open_for_compilation(path: &Path) -> Result<Self> {
-        Self::open_mode(path, true, false, None)
+        Self::open_mode(path, true, false, None, None)
     }
     /// Hand off the verified Markdown only for the initial compilation,
     /// before the working directory is exposed to editors or sync.
     pub fn open_live_with_sources(path: &Path) -> Result<(Self, BTreeMap<PathBuf, String>)> {
         let mut sources = BTreeMap::new();
-        let library = Self::open_mode(path, true, true, Some(&mut sources))?;
+        let library = Self::open_mode(path, true, true, Some(&mut sources), None)?;
         Ok((library, sources))
     }
 
@@ -945,6 +982,7 @@ impl Library {
         defer_media: bool,
         live: bool,
         sources: Option<&mut BTreeMap<PathBuf, String>>,
+        mut initial: Option<&mut InitialNotes>,
     ) -> Result<Self> {
         ensure!(is_project(path), "Choose a valid .castle project file");
         let mut project = Project::open(path)?;
@@ -961,9 +999,29 @@ impl Library {
         };
         let dir = tempfile::tempdir()?;
         let root = dir.path().canonicalize()?;
-        project
-            .rt
-            .block_on(project.extract_entries(&root, defer_media, None, sources))?;
+        let images = if let Some(notes) = initial.as_deref_mut() {
+            notes.prepare(&project)?;
+            project.defer_images = true;
+            Some(session::Images::new(&project, &root)?)
+        } else {
+            None
+        };
+        project.rt.block_on(project.extract_entries(
+            &root,
+            defer_media,
+            Selection::All,
+            sources,
+            initial.as_deref_mut(),
+        ))?;
+        let deferred: std::collections::BTreeSet<PathBuf> = initial
+            .map(|notes| notes.modified.keys().cloned().collect())
+            .unwrap_or_default();
+        let mut deferred_folders = HashMap::new();
+        for path in &deferred {
+            *deferred_folders
+                .entry(path.parent().unwrap().to_owned())
+                .or_default() += 1;
+        }
         let known = scan(&root)?;
         Ok(Self {
             pending_checkpoint: None,
@@ -974,6 +1032,9 @@ impl Library {
             project,
             _directory: dir,
             known,
+            deferred,
+            deferred_folders,
+            images,
             moves: HashMap::new(),
         })
     }
@@ -984,15 +1045,7 @@ impl Library {
             .and_then(|s| s.to_str())
             .context("Choose a media file")?;
         validate_path(name)?;
-        let image = source
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| {
-                matches!(
-                    ext.to_ascii_lowercase().as_str(),
-                    "png" | "apng" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "avif"
-                )
-            });
+        let image = media::is_image(name);
         ensure!(
             image || media::mime(name).is_some(),
             "Unsupported image, audio or video format"
@@ -1208,7 +1261,8 @@ impl Library {
                 old.insert(relative.clone(), previous.clone());
             }
             let new = BTreeMap::from([(relative.clone(), stamp.clone())]);
-            if self.project.apply(&self.root, &old, &new, &self.moves)? && self.project.sync_enabled
+            if self.project.apply(&self.root, &old, &new, &self.moves)?
+                && self.project.sync_endpoint.is_some()
             {
                 self.upload_requested = true;
             }
@@ -1252,7 +1306,7 @@ impl Library {
     /// Atomic replacement can change the file ID before a rename. Keep the
     /// original committed path through chained moves, including a move back.
     pub fn record_move(&mut self, from: &str, to: &str) {
-        if self.project.sync_enabled {
+        if self.project.sync_endpoint.is_some() {
             let original = self.moves.remove(from).unwrap_or_else(|| from.to_owned());
             if original != to && self.known.contains_key(&original) {
                 self.moves.insert(to.to_owned(), original);
@@ -1268,10 +1322,22 @@ impl Library {
     }
 
     fn commit_scanned(&mut self, current: BTreeMap<String, Stamp>) -> Result<()> {
+        // A newly created working path cannot silently replace a virtual file.
+        if !self.deferred.is_empty() {
+            for name in current
+                .keys()
+                .filter(|name| !self.known.contains_key(*name))
+            {
+                ensure!(
+                    !self.deferred.contains(&self.root.join(name)),
+                    "Working file conflicts with a stored note: {name}"
+                );
+            }
+        }
         if self
             .project
             .apply(&self.root, &self.known, &current, &self.moves)?
-            && self.project.sync_enabled
+            && self.project.sync_endpoint.is_some()
         {
             self.upload_requested = true;
         }

@@ -3,37 +3,171 @@ use super::*;
 const TEST_HOST: &str = "iroh://5866666666666666666666666666666666666666666666666666666666666666";
 
 #[test]
-fn legacy_sync_links_stay_local_and_cannot_start_a_transfer() -> Result<()> {
+fn one_format_compresses_edits_and_preserves_the_outbox_only_for_compaction() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let file = temp.path().join("original.castle");
+    Project::create(&file)?;
+    let fresh = Project::inspect(&file)?;
+    assert_eq!(fresh.version, PROJECT_VERSION);
+    assert!(!fresh.sync_enabled);
+    let mut library = Library::open(&file)?;
+    let note = library.root.join("notes/offline.md");
+    fs::write(&note, "Private first draft\n".repeat(8192))?;
+    library.commit()?;
+    library.project.enable_sync(TEST_HOST)?;
+    let latest = "# Final\n\nPolski tekst ółść\n".repeat(4096);
+    fs::write(&note, &latest)?;
+    library.commit()?;
+    let original = &library.project;
+    original
+        .rt
+        .block_on(original.db.execute("UPDATE project SET cursor=42", ()))?;
+    let cursor = |project: &Project| -> Result<i64> {
+        project.rt.block_on(async {
+            Ok(project
+                .db
+                .query("SELECT cursor FROM project", ())
+                .await?
+                .next()
+                .await?
+                .context("Missing project")?
+                .get::<i64>(0)?)
+        })
+    };
+    let before = original.storage_report()?;
+    assert_eq!(before.version, fresh.version);
+    assert!(before.sync_enabled);
+    assert!(before.stored_pending_text_bytes < before.pending_text_bytes / 2);
+    assert!(before.stored_text_bytes < latest.len() as u64 / 2);
+    let pending = |project: &Project| -> Result<Vec<_>> {
+        let mut sequence = 0;
+        let mut changes = vec![];
+        while let Some((next, change)) =
+            project.rt.block_on(sync::pending(&project.db, sequence))?
+        {
+            sequence = next;
+            changes.push((next, change));
+        }
+        Ok(changes)
+    };
+    let queued = pending(original)?;
+    assert!(queued.last().unwrap().1.parent_pending);
+    let compact = temp.path().join("compact.castle");
+    original.compact_into(&compact)?;
+    let compacted = Project::open(&compact)?;
+    assert_eq!(compacted.header()?, original.header()?);
+    assert_eq!(pending(&compacted)?, queued);
+    assert_eq!(compacted.sync_endpoint(), Some(TEST_HOST));
+    assert_eq!(cursor(&compacted)?, 42);
+    let report = compacted.storage_report()?;
+    assert_eq!(report.version, fresh.version);
+    assert!(report.sync_enabled);
+    assert_eq!(report.pending_text_bytes, before.pending_text_bytes);
+    assert_eq!(
+        report.stored_pending_text_bytes,
+        before.stored_pending_text_bytes
+    );
+    assert!(report.stored_text_bytes < latest.len() as u64 / 2);
+    let independent = temp.path().join("copy.castle");
+    compacted.publish_copy(&independent)?;
+    assert!(compacted.publish_copy(&independent).is_err());
+    let copy = Project::inspect(&independent)?;
+    assert_eq!(copy.version, fresh.version);
+    assert!(!copy.sync_enabled);
+    assert_eq!(copy.pending_operations, 0);
+    let reopened = Library::open(&independent)?;
+    assert_eq!(cursor(&reopened.project)?, 0);
+    assert_ne!(original.project_id()?, reopened.project.project_id()?);
+    assert_eq!(
+        fs::read_to_string(reopened.root.join("notes/offline.md"))?,
+        latest
+    );
+    assert_eq!(pending(original)?, queued);
+    Ok(())
+}
+
+#[test]
+fn compact_copies_drop_deleted_binary_pages_and_abort_on_corruption() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let file = temp.path().join("source.castle");
+    Project::create(&file)?;
+    let mut library = Library::open(&file)?;
+    let path = library.root.join("old.bin");
+    let marker = b"Removed attachment contents";
+    fs::write(&path, marker.repeat(50000))?;
+    library.commit()?;
+    fs::remove_file(&path)?;
+    fs::write(library.root.join("kept.bin"), b"keep")?;
+    library.commit()?;
+    let independent = temp.path().join("copy.castle");
+    library.save_copy(&independent)?;
+    let compact = fs::read(&independent)?;
+    assert!(compact.len() < file.metadata()?.len() as usize / 2);
+    assert!(!compact.windows(marker.len()).any(|bytes| bytes == marker));
+    assert_eq!(Project::inspect(&independent)?.local_chunk_bytes, 4);
+    library
+        .project
+        .rt
+        .block_on(library.project.db.execute("DELETE FROM chunk", ()))?;
+    let failed = temp.path().join("failed.castle");
+    assert!(library.project.publish_copy(&failed).is_err());
+    assert!(!failed.exists());
+    Ok(())
+}
+
+#[test]
+fn rejects_invalid_or_oversized_compressed_text() -> Result<()> {
+    let frame = zstd::bulk::compress(&[b'a'; 4096], 3)?;
+    assert!(storage::decode_text(turso::Value::Blob(frame.clone()), 32).is_err());
+    assert!(storage::decode_text(turso::Value::Blob(frame), MAX_TEXT + 1).is_err());
+    assert!(storage::decode_text(turso::Value::Blob(vec![0; 128]), 1024).is_err());
+    Ok(())
+}
+
+#[test]
+fn viewing_large_images_keeps_the_worktree_and_export_intact() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("source");
+    fs::create_dir_all(root.join("assets"))?;
+    let bytes = vec![42; 400 * 1024];
+    fs::write(root.join("assets/photo.webp"), &bytes)?;
+    let file = dir.path().join("library.castle");
+    Project::import(&root, &file)?;
+    let (mut library, _) = Library::open_app(&file)?;
+    let path = library.root.join("assets/photo.webp");
+    let marker = fs::read(&path)?;
+    assert!(marker.len() < 256);
+    let before = library.project.header()?;
+    let resolver = library.image_resolver();
+    let resolved = resolver.resolve(path.clone())?;
+    assert_eq!(fs::read(&resolved)?, bytes);
+    assert_eq!(resolver.resolve(path.clone())?, resolved);
+    assert_eq!(fs::read(&path)?, marker);
+    let copy = dir.path().join("copy.castle");
+    library.save_copy(&copy)?;
+    assert_eq!(library.project.header()?, before);
+    drop(library);
+    assert!(!resolved.exists());
+    let reopened = Library::open(&copy)?;
+    assert_eq!(fs::read(reopened.root.join("assets/photo.webp"))?, bytes);
+    Ok(())
+}
+
+#[test]
+fn rejects_invalid_endpoints_before_any_transfer() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("project.castle");
     Project::create(&file)?;
     let mut project = Project::open(&file)?;
     assert!(project.enable_sync("https://castle.example").is_err());
-    project.enable_sync(TEST_HOST)?;
-    project.rt.block_on(project.db.execute(
-        "UPDATE sync_state SET endpoint='https://castle.example'",
-        (),
-    ))?;
+    project.rt.block_on(
+        project
+            .db
+            .execute("UPDATE project SET endpoint='https://castle.example'", ()),
+    )?;
+    project.checkpoint()?;
     drop(project);
-    let mut library = Library::open(&file)?;
-    fs::write(library.root().join("draft.md"), "local")?;
-    library.commit()?;
-    assert!(library.transfer()?.is_none());
-    assert!(!CloudPoller::default().tick(&mut library)?);
-    assert!(!library.upload_requested);
-    let copy = dir.path().join("independent.castle");
-    library.save_copy(&copy)?;
-    let independent = Library::open(&copy)?;
-    assert_eq!(independent.sync_status()?["enabled"], false);
-    assert_eq!(
-        fs::read_to_string(independent.root().join("draft.md"))?,
-        "local"
-    );
-    assert_ne!(
-        independent.project.project_id()?,
-        library.project.project_id()?
-    );
-    assert!(library.sync_status()?["pending"].as_u64().unwrap() > 0);
+    assert!(Project::open(&file).is_err());
     Ok(())
 }
 
@@ -151,6 +285,53 @@ fn round_trip_preserves_documents_empty_folders_and_shared_payloads() -> Result<
 }
 
 #[test]
+fn extracts_verified_markdown_across_batches_and_rejects_corruption() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("source");
+    fs::create_dir_all(root.join("notes"))?;
+    for i in 0..513 {
+        fs::write(root.join(format!("notes/{i:03}.md")), format!("# Note {i}"))?;
+    }
+    fs::write(root.join("notes/last.mdx"), "Last")?;
+    fs::write(root.join("notes/other.txt"), "Other")?;
+    let path = dir.path().join("test.castle");
+    Project::import(&root, &path)?;
+    let project = Project::open(&path)?;
+    let output = dir.path().join("output");
+    let mut sources = BTreeMap::new();
+    project.rt.block_on(project.extract_entries(
+        &output,
+        false,
+        Selection::All,
+        Some(&mut sources),
+        None,
+    ))?;
+    assert_eq!(sources.len(), 514);
+    for i in [0, 255, 511, 512] {
+        let name = format!("notes/{i:03}.md");
+        let dest = output.join(&name);
+        assert_eq!(sources[&dest], format!("# Note {i}"));
+        assert_eq!(fs::read_to_string(&dest)?, sources[&dest]);
+        assert_eq!(
+            dest.metadata()?.modified()?,
+            root.join(name).metadata()?.modified()?
+        );
+    }
+    assert_eq!(sources[&output.join("notes/last.mdx")], "Last");
+    assert_eq!(fs::read_to_string(output.join("notes/other.txt"))?, "Other");
+
+    project.rt.block_on(project.db.execute(
+        "UPDATE entry SET source='# Note 000' WHERE path='notes/255.md'",
+        (),
+    ))?;
+    let destination = dir.path().join("corrupt");
+    let error = project.export(&destination).unwrap_err();
+    assert!(error.to_string().contains("255.md"));
+    assert!(!destination.exists());
+    Ok(())
+}
+
+#[test]
 fn acknowledged_edit_is_portable_and_copy_does_not_overwrite() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("source");
@@ -264,24 +445,34 @@ fn recovers_unpublished_chunks_on_reopen() -> Result<()> {
 }
 
 #[test]
-fn rejects_future_project_versions_before_cleanup() -> Result<()> {
+fn rejects_unsupported_project_versions_before_cleanup() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let path = dir.path().join("future.castle");
-    Project::create(&path)?;
-    let project = Project::open(&path)?;
-    project
-        .rt
-        .block_on(project.db.execute("UPDATE project SET version=999", ()))?;
-    project.checkpoint()?;
-    drop(project);
-    let error = Project::open(&path)
-        .err()
-        .context("unexpectedly opened a newer project")?;
-    assert!(
-        error
-            .to_string()
-            .contains("Unsupported Castle project version")
-    );
+    for version in [1, 2, 3, 4, 999] {
+        let path = dir.path().join(format!("v{version}.castle"));
+        Project::create(&path)?;
+        let project = Project::open(&path)?;
+        project
+            .rt
+            .block_on(project.db.execute("UPDATE cleanup SET pending=1", ()))?;
+        project.rt.block_on(
+            project
+                .db
+                .execute("UPDATE project SET version=?", [version]),
+        )?;
+        project.checkpoint()?;
+        drop(project);
+        let before = fs::read(&path)?;
+        let error = Project::open(&path)
+            .err()
+            .context("unexpectedly opened a different project version")?;
+        assert!(
+            error
+                .to_string()
+                .contains("Unsupported Castle project version")
+        );
+        assert!(Project::inspect(&path).is_err());
+        assert_eq!(fs::read(&path)?, before);
+    }
     Ok(())
 }
 
@@ -320,7 +511,7 @@ fn offline_changes_survive_reopen_and_copies_start_independent() -> Result<()> {
         Ok::<_,anyhow::Error>(())
     })?;
     let independent = Project::open(&copy)?;
-    assert!(independent.sync_endpoint()?.is_none());
+    assert!(independent.sync_endpoint().is_none());
     assert_ne!(id, independent.header()?.0);
     Ok(())
 }
@@ -514,7 +705,7 @@ fn import_pending_edits_keeps_the_last_version_and_reassembles_attachments() -> 
     assert_eq!(summary.deleted, 1);
     assert_eq!(summary.restored, 3);
     assert_eq!(fs::read(&archive)?, original_archive);
-    assert!(Project::open(&recovered)?.sync_endpoint()?.is_none());
+    assert!(Project::open(&recovered)?.sync_endpoint().is_none());
     let restored = Library::open(&recovered)?;
     assert_eq!(fs::read(restored.root().join("movie.mp4"))?, binary);
     assert_eq!(fs::read(restored.root().join("notes/last.md"))?, b"second");
@@ -571,48 +762,13 @@ fn invalid_archives_do_not_publish_any_files() -> Result<()> {
 }
 
 #[test]
-fn legacy_local_changes_imports_only_the_latest_pending_text_from_each_note() -> Result<()> {
-    use serde_json::json;
+fn rejects_browser_json_recovery_without_creating_a_project() -> Result<()> {
     let temp = tempfile::tempdir()?;
-    let export = temp.path().join("castle-local-changes.json");
+    let export = temp.path().join("edits.json");
     let project = temp.path().join("pending.castle");
-    let first = "a".repeat(32);
-    let change = |operation: String, parent: Option<&str>, path: &str, body: &str| {
-        json!({
-            "identity": "1".repeat(32), "operation": operation,
-            "parent": parent, "parent_pending": parent.is_some(),
-            "entry": {"path": path, "content": {"kind":"text", "source": body}}
-        })
-    };
-    let changes = json!({
-        "entries": {"unused": {"entry": {"path": "notes/cached.md"}}},
-        "cursor": 42, "conflicts": {},
-        "pending": [
-            change(first.clone(), None, "notes/first.md", "draft"),
-            change("b".repeat(32), Some(&first), "notes/final.md", "latest")
-        ]
-    });
-    let original = serde_json::to_vec_pretty(&changes)?;
-    fs::write(&export, &original)?;
-    assert_eq!(import_recovery(&export, &project)?.restored, 1);
-    let library = Library::open(&project)?;
-    assert_eq!(
-        fs::read_to_string(library.root().join("notes/final.md"))?,
-        "latest"
-    );
-    assert!(!library.root().join("notes/first.md").exists());
-    assert!(!library.root().join("notes/cached.md").exists());
-    assert_eq!(fs::read(&export)?, original);
+    fs::write(&export, br#"{"pending":[]}"#)?;
     assert!(import_recovery(&export, &project).is_err());
-    let bad = temp.path().join("invalid.castle");
-    for pending in [
-        json!([]),
-        json!([change(first.clone(), None, "../escape", "bad")]),
-    ] {
-        fs::write(&export, serde_json::to_vec(&json!({"pending": pending}))?)?;
-        assert!(import_recovery(&export, &bad).is_err());
-        assert!(!bad.exists());
-    }
+    assert!(!project.exists());
     Ok(())
 }
 
@@ -751,6 +907,55 @@ fn remote_revision(cursor: i64, path: &str, content: CloudContent) -> CloudRevis
 }
 
 #[test]
+fn sync_updates_materialize_only_the_note_that_changed() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let file = temp.path().join("sync.castle");
+    Project::create(&file)?;
+    let mut lib = Library::open(&file)?;
+    for i in 0..512 {
+        fs::write(lib.root.join(format!("notes/n-{i}.md")), "unchanged")?;
+    }
+    lib.commit()?;
+    lib.project.enable_sync(TEST_HOST)?;
+    let path = "notes/remote.md";
+    let revision = |cursor, source: &str| {
+        remote_revision(
+            cursor,
+            path,
+            CloudContent::Text {
+                source: source.into(),
+            },
+        )
+    };
+    lib.accept_page_update(&[revision(1, "first")])?;
+    drop(lib);
+    let (mut lib, initial) = Library::open_app(&file)?;
+    assert_eq!(initial.sources.len(), 513);
+    assert_eq!(
+        lib.accept_page_update(&[revision(2, "first")])?,
+        SyncUpdate::Unchanged
+    );
+    assert_eq!(fs::read_dir(lib.root.join("notes"))?.count(), 0);
+    assert_eq!(
+        lib.accept_page_update(&[revision(3, "next")])?,
+        SyncUpdate::ReplacedFile(path.into())
+    );
+    assert_eq!(fs::read_to_string(lib.root.join(path))?, "next");
+    assert_eq!(lib.deferred_count(&lib.root.join("notes")), 512);
+    assert_eq!(fs::read_dir(lib.root.join("notes"))?.count(), 1);
+    let collision = lib.root.join("notes/n-0.md");
+    fs::write(&collision, "external")?;
+    assert!(lib.materialize_all().is_err());
+    assert!(lib.commit().is_err());
+    assert_eq!(fs::read_to_string(&collision)?, "external");
+    fs::remove_file(collision)?;
+    lib.materialize_all()?;
+    assert_eq!(fs::read_dir(lib.root.join("notes"))?.count(), 513);
+    assert_eq!(lib.known, scan(&lib.root)?);
+    Ok(())
+}
+
+#[test]
 fn incoming_replacement_preserves_unrelated_files_and_rolls_back_bad_payloads() -> Result<()> {
     use castle_sync::Content;
     let temp = tempfile::tempdir()?;
@@ -867,102 +1072,6 @@ fn offline_media_move_does_not_prevent_recovery_of_pending_markdown() -> Result<
             .join(".castle/trash/clips/movie.mp4")
             .exists()
     );
-    Ok(())
-}
-
-/// Answers pushes as a server from before drawings does: one that starts an
-/// entry it has already seen is refused.
-fn older_server(pushes: usize) -> Result<(String, std::thread::JoinHandle<Vec<String>>)> {
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-    let (sender, mut streams) = tokio::sync::mpsc::channel(4);
-    castle_sync::Client::register_host(TEST_HOST[7..].parse()?, sender)?;
-    let thread = std::thread::spawn(move || {
-        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
-        let mut seen = vec![castle_sync::drawing_identity("castle-drawings/a.json").unwrap()];
-        for cursor in 1..=pushes {
-            let mut stream = streams.recv().await.unwrap();
-            let mut reader = BufReader::new(&mut stream);
-            let mut length = 0;
-            loop {
-                let mut line = String::new();
-                reader.read_line(&mut line).await.unwrap();
-                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                    length = value.trim().parse().unwrap();
-                }
-                if line.trim().is_empty() {
-                    break;
-                }
-            }
-            let mut body = vec![0; length];
-            reader.read_exact(&mut body).await.unwrap();
-            let castle_sync::Request::Push { change, .. } = serde_json::from_slice(&body).unwrap()
-            else {
-                panic!("not a push");
-            };
-            let is_known = seen.contains(&change.identity);
-            let (status, body) = if is_known && change.parent.is_none() {
-                (
-                    "400 Bad Request",
-                    serde_json::json!({"error": "Invalid entry ancestry"}),
-                )
-            } else {
-                seen.push(change.identity.clone());
-                let result = change.entry.clone();
-                let revision = castle_sync::Revision {
-                    author: "owner".into(),
-                    accepted_ns: 1,
-                    cursor: cursor as i64,
-                    change,
-                    result,
-                    conflict: false,
-                };
-                ("200 OK", serde_json::to_value(revision).unwrap())
-            };
-            let body = body.to_string();
-            let response = format!("HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
-            stream.write_all(response.as_bytes()).await.unwrap();
-        }
-        seen
-        })
-    });
-    let address = TEST_HOST.into();
-    Ok((address, thread))
-}
-
-#[test]
-fn a_server_that_refuses_a_shared_identity_gets_an_ordinary_new_file() -> Result<()> {
-    let temp = tempfile::tempdir()?;
-    let path = temp.path().join("test.castle");
-    Project::import(
-        &{
-            let source = temp.path().join("source");
-            fs::create_dir(&source)?;
-            source
-        },
-        &path,
-    )?;
-    // The folder, the refused file, and the file again under another identity.
-    let (address, server) = older_server(3)?;
-    let mut project = Project::open(&path)?;
-    project.enable_sync(&address)?;
-    drop(project);
-    let mut library = Library::open(&path)?;
-    fs::create_dir(library.root().join("castle-drawings"))?;
-    fs::write(
-        library.root().join("castle-drawings/a.json"),
-        "{\"strokes\":[]}",
-    )?;
-    library.commit()?;
-    drop(library);
-    let project = Project::open(&path)?;
-    project.upload_pending(&castle_sync::Client::new(&address, "a".repeat(64))?)?;
-    let seen = server.join().unwrap();
-    assert_eq!(seen.len(), 3);
-    assert_eq!(
-        seen[1],
-        castle_sync::drawing_identity("castle-drawings").unwrap()
-    );
-    assert_ne!(seen[2], seen[0]);
     Ok(())
 }
 

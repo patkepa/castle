@@ -93,6 +93,13 @@ enum Command {
 
 #[derive(Debug, Subcommand)]
 enum ProjectCommand {
+    /// Print aggregate storage usage, free pages and pending sync sizes as JSON.
+    Inspect { project: PathBuf },
+    /// Rebuild into a new file, retaining the original identity and pending sync operations.
+    Compact {
+        project: PathBuf,
+        destination: PathBuf,
+    },
     /// Rebuild the surviving pending edits in a new, independent .castle project.
     ImportRecovery {
         archive: PathBuf,
@@ -191,6 +198,15 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
         Command::Project { command } => match command {
+            ProjectCommand::Inspect { project } => {
+                let report = castle_project::Project::inspect(&project)?;
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                Ok(())
+            }
+            ProjectCommand::Compact {
+                project,
+                destination,
+            } => castle_project::Project::open(&project)?.compact_into(&destination),
             ProjectCommand::ImportRecovery {
                 archive,
                 destination,

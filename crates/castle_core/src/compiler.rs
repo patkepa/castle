@@ -1,4 +1,5 @@
 mod backlinks;
+mod cache;
 
 use std::{
     borrow::Cow,
@@ -155,6 +156,14 @@ impl CompileOptions {
 }
 
 pub fn compile_library(options: &CompileOptions) -> Result<CastleCompilation> {
+    compile_initial(Cow::Borrowed(options), &BTreeMap::new(), None)
+}
+
+pub(crate) fn compile_initial(
+    options: Cow<'_, CompileOptions>,
+    stored: &BTreeMap<PathBuf, SystemTime>,
+    cache: Option<&Path>,
+) -> Result<CastleCompilation> {
     let library_root = options.library_root.canonicalize().with_context(|| {
         format!(
             "could not resolve library {}",
@@ -166,8 +175,11 @@ pub fn compile_library(options: &CompileOptions) -> Result<CastleCompilation> {
         .canonicalize()
         .unwrap_or_else(|_| options.repository_root.clone());
     let sections = source_sections(&library_root)?;
-    let notes = read_sources(&library_root, &sections, &options.source_overrides)?;
-    compile_notes(library_root, repository_root, &sections, notes, None)
+    let notes = read_sources(&library_root, &sections, &options.source_overrides, stored)?;
+    // Release the app's initial source buffers before allocating derived
+    // fields, search entries, note resources and the link index.
+    drop(options);
+    compile_notes(library_root, repository_root, &sections, notes, None, cache)
 }
 
 /// Check the same visible sources as the compiler before publishing a project.
@@ -175,7 +187,12 @@ pub fn compile_library(options: &CompileOptions) -> Result<CastleCompilation> {
 pub fn import_project(source: &Path, destination: &Path) -> Result<()> {
     castle_project::Project::import_with_validation(source, destination, |root| {
         let sections = source_sections(root)?;
-        check_note_ids(&read_sources(root, &sections, &BTreeMap::new())?)
+        check_note_ids(&read_sources(
+            root,
+            &sections,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )?)
     })
 }
 
@@ -197,17 +214,40 @@ fn read_sources(
     library_root: &Path,
     sections: &[SectionDefinition],
     overrides: &BTreeMap<PathBuf, String>,
+    stored: &BTreeMap<PathBuf, SystemTime>,
 ) -> Result<Vec<Arc<SourceNote>>> {
     let mut notes = Vec::new();
     for section in sections {
         let section_root = library_root.join(&section.id);
         // Keep discovery order, including which file reports an error first.
-        let paths = list_markdown_files(&section_root)?;
+        let mut paths = list_markdown_files(&section_root)?;
+        if !stored.is_empty() {
+            paths.extend(
+                stored
+                    .range(section_root.clone()..)
+                    .map(|(path, _)| path)
+                    .take_while(|path| path.starts_with(&section_root))
+                    .cloned(),
+            );
+            paths.sort();
+            anyhow::ensure!(
+                !paths.windows(2).any(|p| p[0] == p[1]),
+                "Duplicate note path"
+            );
+        }
         let parsed = paths
             .par_iter()
             .with_min_len(128)
             .map(|path| {
-                read_note(section, &section_root, path, library_root, overrides).map(Arc::new)
+                read_note(
+                    section,
+                    &section_root,
+                    path,
+                    library_root,
+                    overrides,
+                    stored.get(path).copied(),
+                )
+                .map(Arc::new)
             })
             .collect::<Vec<_>>();
         for note in parsed {
@@ -238,6 +278,7 @@ pub(crate) fn compile_added_source(
         path,
         root,
         &BTreeMap::new(),
+        None,
     )?;
     let mut sources = previous.source_notes.clone();
     sources.push(Arc::new(note));
@@ -247,6 +288,7 @@ pub(crate) fn compile_added_source(
         &sections,
         sources,
         Some(previous),
+        None,
     )
 }
 
@@ -298,6 +340,7 @@ fn compile_overrides(
             source_path,
             &previous.library_root,
             source_overrides,
+            None,
         )?;
         let index = source_notes
             .iter()
@@ -319,6 +362,7 @@ fn compile_overrides(
             &sections,
             source_notes,
             (previous.compiled_notes.len() == previous.source_notes.len()).then_some(previous),
+            None,
         );
     }
 
@@ -360,6 +404,7 @@ fn compile_overrides(
         Some(Reuse {
             previous,
             positions: None,
+            same_ids_and_paths: true,
         }),
     )?;
     log_compile_phase("compile_source_overrides_total", compile_started);
@@ -386,11 +431,12 @@ pub fn compile_changed_sources(
 struct Reuse<'a> {
     previous: &'a CastleCompilation,
     positions: Option<HashMap<&'a str, usize>>,
+    same_ids_and_paths: bool,
 }
 
 impl<'a> Reuse<'a> {
-    fn new(previous: &'a CastleCompilation, count: usize) -> Self {
-        let positions = (previous.source_notes.len() != count).then(|| {
+    fn new(previous: &'a CastleCompilation, sources: &[Arc<SourceNote>]) -> Self {
+        let positions = (previous.source_notes.len() != sources.len()).then(|| {
             previous
                 .source_notes
                 .iter()
@@ -398,9 +444,14 @@ impl<'a> Reuse<'a> {
                 .map(|(i, note)| (note.source_file.as_str(), i))
                 .collect()
         });
+        let same_ids_and_paths = positions.is_none()
+            && previous.source_notes.iter().zip(sources).all(|(a, b)| {
+                Arc::ptr_eq(a, b) || (a.id == b.id && a.source_file == b.source_file)
+            });
         Self {
             previous,
             positions,
+            same_ids_and_paths,
         }
     }
 
@@ -453,6 +504,7 @@ fn compile_notes(
     sections: &[SectionDefinition],
     mut source_notes: Vec<Arc<SourceNote>>,
     previous: Option<&CastleCompilation>,
+    cache: Option<&Path>,
 ) -> Result<CastleCompilation> {
     let compile_started = Instant::now();
     check_note_ids(&source_notes)?;
@@ -480,7 +532,7 @@ fn compile_notes(
         Some(old) => old.asset_files.clone(),
         None => list_asset_files(&library_root)?,
     };
-    let reuse = previous.map(|old| Reuse::new(old, source_notes.len()));
+    let reuse = previous.map(|old| Reuse::new(old, &source_notes));
     log_compile_phase("records_and_assets", records_started);
     let wiki_links_started = Instant::now();
     let note_links = Arc::new(OnceLock::new());
@@ -496,6 +548,9 @@ fn compile_notes(
             index
         })
     };
+    let derived = cache
+        .and_then(|path| cache::Cache::load(path).ok())
+        .unwrap_or_default();
     let mut notes = source_notes
         .par_iter()
         .with_min_len(128)
@@ -519,23 +574,19 @@ fn compile_notes(
             {
                 return Arc::clone(old);
             }
-            derive_note_fields(&mut note);
+            if !derived.restore(&mut note) {
+                derive_note_fields(&mut note);
+            }
             Arc::new(note)
         })
         .collect::<Vec<_>>();
+    drop(derived);
     log_compile_phase("transform_and_derive", wiki_links_started);
     let connections_started = Instant::now();
     // Titles and aliases can change the rendered links, but leave ordinary
     // Markdown targets, IDs and the order used for suggestions intact.
-    let stable = previous.filter(|old| {
-        old.source_notes.len() == source_notes.len()
-            && old
-                .source_notes
-                .iter()
-                .zip(&source_notes)
-                .all(|(a, b)| a.id == b.id && a.source_file == b.source_file)
-    });
-    if let Some(old) = stable {
+    if let Some(reuse) = reuse.as_ref().filter(|reuse| reuse.same_ids_and_paths) {
+        let old = reuse.previous;
         let changed = notes
             .iter()
             .zip(&old.compiled_notes)
@@ -683,18 +734,27 @@ fn finalize_compilation(
         })
         .collect::<Result<Vec<_>>>()?;
     let catalog_notes = notes
-        .iter()
+        .par_iter()
+        .with_min_len(128)
         .zip(&note_resources)
         .map(|(note, resource)| to_catalog_note(note, &resource.content_path))
         .collect::<Vec<_>>();
-    let source_files_by_note_id = notes
-        .iter()
-        .map(|note| (note.id.clone(), note.source_file.clone()))
-        .collect();
+    let source_files_by_note_id =
+        if let Some(reuse) = reuse.as_ref().filter(|r| r.same_ids_and_paths) {
+            Arc::clone(&reuse.previous.source_files_by_note_id)
+        } else {
+            Arc::new(
+                notes
+                    .iter()
+                    .map(|note| (note.id.clone(), note.source_file.clone()))
+                    .collect(),
+            )
+        };
     let search_index = SearchIndex {
         generated_at: generated_at.clone(),
         entries: notes
-            .iter()
+            .par_iter()
+            .with_min_len(128)
             .map(|note| SearchEntry {
                 id: note.id.clone(),
                 text: note.search_text.clone(),
@@ -926,6 +986,7 @@ fn read_note(
     source_path: &Path,
     library_root: &Path,
     source_overrides: &BTreeMap<PathBuf, String>,
+    stored_modified: Option<SystemTime>,
 ) -> Result<SourceNote> {
     let source = if let Some(markdown) = source_overrides.get(source_path) {
         Cow::Borrowed(markdown.as_str())
@@ -951,7 +1012,10 @@ fn read_note(
             }
         }
     }
-    let metadata = fs::metadata(source_path)?;
+    let modified = match stored_modified {
+        Some(time) => time,
+        None => fs::metadata(source_path)?.modified()?,
+    };
     // The body is a suffix. Its text may also occur inside the YAML.
     let content_line_offset = source[..source.len() - parsed.content.len()]
         .matches('\n')
@@ -971,7 +1035,7 @@ fn read_note(
     let status =
         normalize_person_status(&section.id, first_string(parsed.frontmatter.get("status")));
     let avatar_url = resolve_asset_url(parsed.frontmatter.get("avatar"), &source_file);
-    let modified_at = note_modified_at(&parsed.frontmatter, &metadata)?;
+    let modified_at = note_modified_at(&parsed.frontmatter, modified);
     let content = parsed.content;
 
     Ok(SourceNote {
@@ -1264,7 +1328,7 @@ impl CastleCompilation {
             .iter()
             .position(|note| note.id == id)
             .context("Missing edited note")?;
-        let modified = note_modified_at(&self.source_notes[i].frontmatter, metadata)?;
+        let modified = note_modified_at(&self.source_notes[i].frontmatter, metadata.modified()?);
         if self.source_notes[i].modified_at != modified {
             Arc::make_mut(&mut self.source_notes[i])
                 .modified_at
@@ -1289,20 +1353,20 @@ impl CastleCompilation {
     }
 }
 
-fn note_modified_at(frontmatter: &Value, metadata: &fs::Metadata) -> Result<String> {
+fn note_modified_at(frontmatter: &Value, modified: SystemTime) -> String {
     for key in ["updated", "modified"] {
         let value = first_string(frontmatter.get(key));
         if !value.is_empty() {
-            return Ok(parse_or_original_datetime(&value));
+            return parse_or_original_datetime(&value);
         }
     }
     if first_string(frontmatter.get("type")) != "task" {
         let value = first_string(frontmatter.get("date"));
         if !value.is_empty() {
-            return Ok(parse_or_original_datetime(&value));
+            return parse_or_original_datetime(&value);
         }
     }
-    Ok(system_time_iso(metadata.modified()?))
+    system_time_iso(modified)
 }
 
 fn parse_or_original_datetime(value: &str) -> String {
@@ -1796,6 +1860,27 @@ mod tests {
     }
 
     #[test]
+    fn untyped_notes_in_record_locations_fail_before_domain_projection() -> Result<()> {
+        for (file, expected) in [
+            ("tasks/check.mdx", "task"),
+            ("people/sam.md", "person"),
+            ("events/2026/meet.md", "calendar_event"),
+        ] {
+            let root = tempfile::tempdir()?;
+            let path = root.path().join(file);
+            fs::create_dir_all(path.parent().unwrap())?;
+            fs::write(path, "# Ordinary note")?;
+            let error =
+                compile_library(&CompileOptions::new(root.path(), root.path())).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!("{file}: type must be \"{expected}\"")
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn library_collections_exclude_records_and_legacy_shortcuts() {
         let root = tempfile::tempdir().unwrap();
         let library = root.path().join("library");
@@ -1876,6 +1961,7 @@ mod tests {
             assert_eq!(resource.content.id, format!("notes/{i:03}"));
             assert_eq!(resource.content.content, format!("Body {i}"));
             assert_eq!(library.knowledge_base.notes[i].id, resource.content.id);
+            assert_eq!(library.search_index.entries[i].id, resource.content.id);
         }
         for file in ["299.md", "004.md"] {
             fs::write(notes.join(file), "---\ninvalid: [\n---\n")?;
@@ -2139,6 +2225,10 @@ mod tests {
             );
             assert!(Arc::ptr_eq(&original.note_links, &next.note_links));
             assert!(Arc::ptr_eq(
+                &original.source_files_by_note_id,
+                &next.source_files_by_note_id
+            ));
+            assert!(Arc::ptr_eq(
                 &original.note_resources[3],
                 &next.note_resources[3]
             ));
@@ -2269,7 +2359,7 @@ mod tests {
             })).collect::<Vec<_>>(),
             "diagnostics": compilation.diagnostics,
             "stats": compilation.stats,
-            "sourceFiles": compilation.source_files_by_note_id,
+            "sourceFiles": compilation.source_files_by_note_id.as_ref(),
         })
     }
 }

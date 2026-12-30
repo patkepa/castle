@@ -1,10 +1,9 @@
 //! One ordered stream in each direction. A small window lets several samples
 //! travel together over a relay. When it fills, wait before sampling the next
 //! view so a slow connection skips intermediate positions.
-use super::{Client, LiveView, PresencePage, Request, peer};
+use super::{Client, LiveView, PresencePage, peer};
 use anyhow::{Result, ensure};
 use lz4_flex::block::{compress_with_dict, decompress_into_with_dict};
-use serde::{Serialize, de::DeserializeOwned};
 use std::time::Duration;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
@@ -14,44 +13,35 @@ use tokio::{
 
 mod wire;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Protocol {
-    Json,
-    Protobuf,
+pub const PROTOCOL: &str = "castle-presence/2";
+
+/// Publishers have a distinct session so a late disconnect cannot clear a
+/// replacement publisher's view. Subscribers only specify the project.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Handshake {
+    pub project: String,
+    pub session: Option<String>,
 }
 
-impl Protocol {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Json => "castle-presence/1",
-            Self::Protobuf => "castle-presence/2",
-        }
-    }
+pub fn is_upgrade(headers: &hyper::HeaderMap) -> bool {
+    headers
+        .get("upgrade")
+        .is_some_and(|value| value == PROTOCOL)
+}
 
-    pub fn negotiate(headers: &hyper::HeaderMap) -> Option<Self> {
-        [Self::Protobuf, Self::Json].into_iter().find(|protocol| {
-            headers
-                .get_all("upgrade")
-                .iter()
-                .any(|value| value == protocol.name())
-        })
-    }
+pub async fn receive_views(
+    stream: impl AsyncRead + AsyncWrite + Unpin,
+    accept: impl AsyncFnMut(Option<LiveView>) -> Result<bool>,
+) -> Result<()> {
+    receive(stream, accept).await
+}
 
-    pub async fn receive_views(
-        self,
-        stream: impl AsyncRead + AsyncWrite + Unpin,
-        accept: impl AsyncFnMut(Option<LiveView>) -> Result<bool>,
-    ) -> Result<()> {
-        receive(self, stream, accept).await
-    }
-
-    pub async fn send_pages(
-        self,
-        stream: impl AsyncRead + AsyncWrite + Unpin,
-        next: impl AsyncFnMut() -> Result<Option<PresencePage>>,
-    ) -> Result<()> {
-        send(self, stream, next).await
-    }
+pub async fn send_pages(
+    stream: impl AsyncRead + AsyncWrite + Unpin,
+    next: impl AsyncFnMut() -> Result<Option<PresencePage>>,
+) -> Result<()> {
+    send(stream, next).await
 }
 
 const VIEW_LIMIT: usize = 64 * 1024;
@@ -59,7 +49,7 @@ const PAGE_LIMIT: usize = 2 * 1024 * 1024;
 const WINDOW: usize = 6;
 const DEADLINE: Duration = Duration::from_secs(12);
 
-trait Snapshot: Serialize + DeserializeOwned + Clone {
+trait Snapshot: Clone {
     const LIMIT: usize;
     fn protobuf(&self, previous: Option<&Self>) -> Vec<u8>;
     fn from_protobuf(bytes: &[u8], previous: Option<&Self>) -> Result<Self>;
@@ -68,47 +58,35 @@ trait Snapshot: Serialize + DeserializeOwned + Clone {
 /// Each end keeps the same two baselines. Only frames that actually travel
 /// over this stream advance them. Reconnects always start with a full view.
 struct Codec<T> {
-    protocol: Protocol,
     dictionary: Vec<u8>,
     previous: Option<T>,
 }
 
 impl<T: Snapshot> Codec<T> {
-    fn new(protocol: Protocol) -> Self {
+    fn new() -> Self {
         Self {
-            protocol,
             dictionary: Vec::new(),
             previous: None,
         }
     }
 
     fn pack(&mut self, frame: T) -> Result<Vec<u8>> {
-        let bytes = match self.protocol {
-            Protocol::Json => serde_json::to_vec(&frame)?,
-            Protocol::Protobuf => frame.protobuf(self.previous.as_ref()),
-        };
+        let bytes = frame.protobuf(self.previous.as_ref());
         ensure!(
             !bytes.is_empty() && bytes.len() <= T::LIMIT,
             "Invalid presence frame size"
         );
         let data = encode(&bytes, &self.dictionary)?;
         self.dictionary = bytes;
-        if self.protocol == Protocol::Protobuf {
-            self.previous = Some(frame);
-        }
+        self.previous = Some(frame);
         Ok(data)
     }
 
     async fn read(&mut self, stream: &mut (impl AsyncRead + Unpin)) -> Result<T> {
         self.dictionary = read_frame(stream, T::LIMIT, &self.dictionary).await?;
-        match self.protocol {
-            Protocol::Json => Ok(serde_json::from_slice(&self.dictionary)?),
-            Protocol::Protobuf => {
-                let frame = T::from_protobuf(&self.dictionary, self.previous.as_ref())?;
-                self.previous = Some(frame.clone());
-                Ok(frame)
-            }
-        }
+        let frame = T::from_protobuf(&self.dictionary, self.previous.as_ref())?;
+        self.previous = Some(frame.clone());
+        Ok(frame)
     }
 }
 
@@ -156,7 +134,6 @@ async fn read_frame(
 /// One byte in the reverse direction acknowledges one complete frame,
 /// independently of rendering or saving.
 async fn send<T: Snapshot>(
-    protocol: Protocol,
     stream: impl AsyncRead + AsyncWrite + Unpin,
     mut next: impl AsyncFnMut() -> Result<Option<T>>,
 ) -> Result<()> {
@@ -173,7 +150,7 @@ async fn send<T: Snapshot>(
         }
     };
     let frames = async {
-        let mut codec = Codec::new(protocol);
+        let mut codec = Codec::new();
         loop {
             let credit = credits.acquire().await?;
             let Some(frame) = next().await? else {
@@ -191,11 +168,10 @@ async fn send<T: Snapshot>(
 }
 
 async fn receive<T: Snapshot>(
-    protocol: Protocol,
     mut stream: impl AsyncRead + AsyncWrite + Unpin,
     mut accept: impl AsyncFnMut(T) -> Result<bool>,
 ) -> Result<()> {
-    let mut codec = Codec::new(protocol);
+    let mut codec = Codec::new();
     loop {
         let frame = timeout(DEADLINE, codec.read(&mut stream)).await??;
         if !accept(frame).await? {
@@ -206,24 +182,19 @@ async fn receive<T: Snapshot>(
 }
 
 impl Client {
-    /// Run on the presence worker. False means the host only speaks the
-    /// original RPC protocol. A closed source ends this session.
+    /// Run on the presence worker. A closed source ends this session.
     pub fn publish_presence(
         &self,
         project: &str,
         mut next: impl AsyncFnMut() -> Option<Option<LiveView>>,
-    ) -> Result<bool> {
+    ) -> Result<()> {
         peer::runtime()?.block_on(async {
-            let hello = Request::Present {
+            let hello = Handshake {
                 project: project.to_owned(),
-                session: uuid::Uuid::new_v4().simple().to_string(),
-                view: None,
+                session: Some(uuid::Uuid::new_v4().simple().to_string()),
             };
-            let Some((protocol, stream)) = peer::upgrade(self, hello).await? else {
-                return Ok(false);
-            };
-            send(protocol, stream, async || Ok(next().await)).await?;
-            Ok(true)
+            let stream = peer::upgrade(self, hello).await?;
+            send(stream, async || Ok(next().await)).await
         })
     }
 
@@ -232,17 +203,14 @@ impl Client {
         &self,
         project: &str,
         mut accept: impl FnMut(PresencePage) -> bool,
-    ) -> Result<bool> {
+    ) -> Result<()> {
         peer::runtime()?.block_on(async {
-            let hello = Request::WatchPresence {
+            let hello = Handshake {
                 project: project.to_owned(),
-                after: None,
+                session: None,
             };
-            let Some((protocol, stream)) = peer::upgrade(self, hello).await? else {
-                return Ok(false);
-            };
-            receive(protocol, stream, async |page| Ok(accept(page))).await?;
-            Ok(true)
+            let stream = peer::upgrade(self, hello).await?;
+            receive(stream, async |page| Ok(accept(page))).await
         })
     }
 }

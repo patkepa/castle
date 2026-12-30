@@ -33,6 +33,36 @@ impl CastleService {
     /// Roll back the working files only if the edit or its transaction failed.
     /// The project tracks any checkpoint still pending after the commit.
     pub fn commit_write<T>(&mut self, edit: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        // Structural operations can walk or move arbitrary paths. Restore
+        // those files before invoking the existing file-based operations.
+        if self.project_library.has_deferred_notes() {
+            self.project_library.materialize_all()?;
+            self.refresh_if_changed()?;
+        }
+        self.commit_prepared(edit)
+    }
+
+    pub fn prepare_editor(&mut self, note_id: &str) -> Result<()> {
+        if let Some(relative) = self.source_files_by_note_id.get(note_id)
+            && self.project_library.materialize_note(relative)?
+        {
+            let path = self.library_root.join(relative);
+            let metadata = path.metadata()?;
+            self.fingerprint.record(path, &metadata);
+        }
+        Ok(())
+    }
+
+    pub fn commit_note_write<T>(
+        &mut self,
+        note_id: &str,
+        edit: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        self.prepare_editor(note_id)?;
+        self.commit_prepared(edit)
+    }
+
+    fn commit_prepared<T>(&mut self, edit: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         assert!(self.writes.is_none());
         self.writes = Some(Writes::default());
         let result = edit(self);
