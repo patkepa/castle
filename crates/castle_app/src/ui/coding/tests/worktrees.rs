@@ -291,11 +291,15 @@ fn links_open_the_worktrees_file_before_the_projects(cx: &mut gpui::TestAppConte
         (".claude/worktrees/x/file", "in the worktree"),
         ("only-here", "in the project"),
     ] {
-        app.update(cx, |app, cx| app.open_code_source(path.into(), None, cx));
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.open_code_source(path.into(), None, window, cx)
+            })
+        });
         cx.run_until_parked();
-        app.update(cx, |app, _| {
+        app.update(cx, |app, cx| {
             let source = app.coding.current().repo.source.as_ref();
-            assert_eq!(source.unwrap().lines[0], text, "{path}");
+            assert_eq!(source.unwrap().editor.read(cx).value(), text, "{path}");
         });
     }
     session.shutdown();

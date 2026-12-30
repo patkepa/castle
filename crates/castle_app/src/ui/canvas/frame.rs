@@ -205,7 +205,7 @@ impl CastleApp {
             // Live controls keep native sizes regardless of the board zoom.
             return card;
         }
-        super::card_scale::CardScale {
+        crate::ui::rem_size::RemSize {
             rem_size: window.rem_size() * active.viewport.zoom as f32,
             child: card,
         }

@@ -176,11 +176,7 @@ impl CastleApp {
                                             let removed = t.options.attachments.remove(i);
                                             t.preview = None;
                                             window.focus(&t.draft.focus_handle(cx), cx);
-                                            if app.coding.media.as_ref().is_some_and(|preview| {
-                                                preview.shows_attachment(&removed)
-                                            }) {
-                                                app.close_chat_preview(window, cx);
-                                            }
+                                            app.close_attachment_preview(&removed, window, cx);
                                             app.coding.dirty = true;
                                             cx.notify();
                                         })),

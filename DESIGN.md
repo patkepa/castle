@@ -165,8 +165,11 @@ offering an approval. Keep the iPhone thread list one Back action away.
 
 Use the [shared review editor](crates/castle_app/src/ui/coding/review.rs)
 for a complete patch. Keep the file title, change counts and comment action
-together. Give touch users a visible action for selected lines. Show a
-read-only patch when the text is incomplete. Keep draft comments and
+together. Keep the comment button inside the gutter so a selection can
+start at the first character. Leave line numbers and signs out of copied
+text. Give touch users a visible action for selected lines. Show a
+selectable, read-only patch when the text is incomplete. Fit a new or
+changed image beneath its file header. Keep draft comments and
 [Castle items](crates/castle_app/src/ui/coding/attachments.rs) in the same
 scrollable chip row. On touch screens, give the library picker the space
 of the conversation and return to the same draft after a choice.
@@ -182,6 +185,10 @@ Open [chat file previews](crates/castle_app/src/ui/coding/media_preview/view.rs)
 in the same right panel as Changes. Keep the conversation usable beside
 the preview. At narrow widths, replace the transcript and keep the composer
 below. Show the filename and a visible close button above the preview.
+For [Markdown files](crates/castle_app/src/ui/coding/source.rs), keep
+**Preview** and **Source** in the header. Start in **Preview** unless
+the link specifies a line. Keep both views selectable and preserve each
+view’s position when switching.
 Fit images and video without cropping. Let audio controls determine the
 height of their panel. Keep HTML inside the panel and below Castle menus.
 

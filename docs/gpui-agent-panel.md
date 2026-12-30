@@ -146,6 +146,10 @@ forms are declined. Unsupported callbacks return an error.
   Files with more than 500 changed lines start folded. The diff updates as
   Codex finishes each edit. The summary calls out files that already had
   edits when the latest turn started. A clock marks each one.
+  Drag across lines and press **⌘C** to copy the text without line numbers
+  or diff markers. [Added and modified images](screenshots/agents/mac-image-changes.png)
+  appear under their filenames.
+  Click an image to open it at a larger size.
   **Draft commit** and **Draft PR** prepare prompts for review.
   Neither action commits, pushes or publishes.
 - To comment, point at a line and press **+**, or use the comment button on a
@@ -194,6 +198,12 @@ It keeps the draft and removes files attached from the previous project.
 **Search** uses loaded messages and thread titles. Load earlier turns or
 older threads to extend the results.
 
+Open a Markdown link in a reply or click a Markdown file attached to your
+draft. In **Changes**, switch between [**Preview**](screenshots/agents/mac-markdown-preview.png)
+for formatted text and [**Source**](screenshots/agents/mac-markdown-source.png)
+for the original Markdown. Links to specific lines open in
+**Source**. You can select and copy text in either view.
+
 Click a local HTML, image, video or audio link in an agent’s reply to
 [preview it in the right panel](screenshots/agents-preview.png). The same works for those files attached
 to your draft. At narrow widths the preview takes the transcript’s place
@@ -207,7 +217,7 @@ view it at full size. Videos and audio use the Mac player. For HTML, use
 load local assets from their own folder and its subfolders. External
 resources and navigation to other pages are blocked in the preview.
 
-Castle loads a file only after a click. Local links must point inside the
+Castle follows links only after a click. Local links must point inside the
 project or its active worktree. Direct HTTPS links to supported images,
 audio and video also work. Ordinary web pages open in the browser, and
 source links open in **Changes**.

@@ -1,4 +1,6 @@
 //! The file inspector belongs to the selected chat and its current checkout.
+mod changes;
+pub(super) use changes::image_key;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod html;
 mod view;
@@ -121,12 +123,6 @@ pub(super) struct Preview {
     zoomed: bool,
     // Closing a preview also cancels delivery of a pending load.
     _load: Task<()>,
-}
-
-impl Preview {
-    pub(super) fn shows_attachment(&self, attachment: &Attachment) -> bool {
-        Target::attachment(attachment).as_ref() == Some(&self.target)
-    }
 }
 
 fn preview_kind(path: &str) -> Option<NoteAssetKind> {
@@ -253,8 +249,40 @@ impl CastleApp {
             self.preview_media(target, window, cx);
         } else {
             self.close_chat_preview(window, cx);
-            self.open_code_source(path, line, cx);
+            self.open_code_source(path, line, window, cx);
         }
+    }
+
+    /// A second click on a chip or removing it dismisses its own preview.
+    pub(super) fn close_attachment_preview(
+        &mut self,
+        item: &Attachment,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self
+            .coding
+            .media
+            .as_ref()
+            .is_some_and(|p| Target::attachment(item).as_ref() == Some(&p.target))
+        {
+            self.close_chat_preview(window, cx);
+            return true;
+        }
+        let t = self.coding.current_mut();
+        if let Attachment::Path(path) = item
+            && super::source::is_markdown(path)
+            && t.panel == Panel::Changes
+            && t.repo
+                .source
+                .as_ref()
+                .is_some_and(|s| Path::new(s.path.as_str()) == path)
+        {
+            t.repo.source = None;
+            self.set_code_panel(Panel::None, window, cx);
+            return true;
+        }
+        false
     }
 
     pub(super) fn preview_chat_attachment(
@@ -263,20 +291,26 @@ impl CastleApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let attachments = &self.coding.current().options.attachments;
-        let Some(target) = attachments.get(index).and_then(Target::attachment) else {
+        let Some(item @ (Attachment::Path(_) | Attachment::Image(_))) =
+            self.coding.current().options.attachments.get(index)
+        else {
             return false;
         };
-        if self
-            .coding
-            .media
-            .as_ref()
-            .is_some_and(|p| p.target == target)
-        {
-            self.close_chat_preview(window, cx);
-        } else {
-            self.preview_media(target, window, cx);
+        let item = item.clone();
+        if self.close_attachment_preview(&item, window, cx) {
+            return true;
         }
+        if let Attachment::Path(path) = &item
+            && super::source::is_markdown(path)
+        {
+            self.coding.current_mut().preview = None;
+            self.open_chat_file(path.display().to_string(), None, "", window, cx);
+            return true;
+        }
+        let Some(target) = Target::attachment(&item) else {
+            return false;
+        };
+        self.preview_media(target, window, cx);
         true
     }
 

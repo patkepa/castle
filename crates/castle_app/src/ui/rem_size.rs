@@ -3,14 +3,13 @@ use gpui::{
     Pixels, Window,
 };
 
-// Shared Markdown controls use rem units. Resolve those units at the card's
-// zoom throughout measurement, hit testing and paint.
-pub(super) struct CardScale {
+/// Resolve rem units at a local size throughout layout, hit testing and paint.
+pub(super) struct RemSize {
     pub(super) rem_size: Pixels,
     pub(super) child: AnyElement,
 }
 
-impl Element for CardScale {
+impl Element for RemSize {
     type RequestLayoutState = ();
     type PrepaintState = ();
 

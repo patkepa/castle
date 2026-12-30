@@ -14,7 +14,7 @@ use gpui_kit::component::{
 };
 
 use super::{
-    super::{CastleApp, OpenCanvas, card_scale::CardScale},
+    super::{CastleApp, OpenCanvas},
     task_for_node,
 };
 use crate::{
@@ -23,6 +23,7 @@ use crate::{
         actions::SaveNote,
         controls::{Picker, compact_button, form_input, month_grid},
         panel::afloat,
+        rem_size::RemSize,
         tasks::{
             TASK_STATUSES, date_choices,
             fields::{
@@ -462,7 +463,7 @@ impl CastleApp {
         };
         // The card scales its contents with the board. An editor is a
         // control, so it returns to the window's own size.
-        let editor = CardScale {
+        let editor = RemSize {
             rem_size: window.rem_size(),
             child: editor,
         };

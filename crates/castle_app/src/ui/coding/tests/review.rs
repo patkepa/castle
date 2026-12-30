@@ -39,8 +39,7 @@ fn lines(changed: &[(usize, &str)]) -> String {
         .collect()
 }
 
-/// Two committed files, each edited since. `a.rs` has two separate hunks.
-fn repository(root: &Path) {
+fn clean_repository(root: &Path) {
     let git = |args: &[&str]| {
         let out = Command::new("git")
             .current_dir(root)
@@ -64,6 +63,11 @@ fn repository(root: &Path) {
     git(&["init", "-b", "main"]);
     git(&["add", "."]);
     git(&["commit", "-m", "base"]);
+}
+
+/// Two committed files, each edited since. `a.rs` has two separate hunks.
+fn repository(root: &Path) {
+    clean_repository(root);
     fs::write(root.join("src/a.rs"), lines(&[(5, "one"), (30, "two")])).unwrap();
     fs::write(root.join("src/b.rs"), lines(&[(20, "three")])).unwrap();
 }
@@ -456,13 +460,7 @@ fn large_files_start_collapsed_and_stay_as_they_are_left(cx: &mut gpui::TestAppC
 fn undoing_a_turns_edits_asks_first(cx: &mut gpui::TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let mut cx = native_text(cx);
-    let clean = |root: &Path| {
-        repository(root);
-        for file in ["src/a.rs", "src/b.rs"] {
-            fs::write(root.join(file), lines(&[])).unwrap();
-        }
-    };
-    let (app, cx, session) = open_example(&mut cx, temp.path(), clean);
+    let (app, cx, session) = open_example(&mut cx, temp.path(), clean_repository);
     let root = temp.path().join("Example");
     let file = root.join("src/a.rs");
     cx.simulate_input("Go");
@@ -501,17 +499,144 @@ fn a_file_opens_at_the_line_a_link_names(cx: &mut gpui::TestAppContext) {
         fs::write(root.join("src/long.rs"), text).unwrap();
     });
     finish_a_turn(&app, cx);
-    app.update(cx, |app, cx| {
-        app.open_code_source("src/long.rs".into(), Some(700), cx);
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.open_code_source("src/long.rs".into(), Some(700), window, cx);
+        })
     });
     cx.run_until_parked();
-    let shown = cx.debug_bounds("code-source").unwrap().size.height;
-    app.read_with(cx, |app, _| {
+    assert!(cx.debug_bounds("code-source").is_some());
+    app.read_with(cx, |app, cx| {
         let source = app.coding.current().repo.source.as_ref().unwrap();
-        assert_eq!(source.lines.len(), 900);
-        let top = -source.scroll.0.borrow().base_handle.offset().y;
-        let line = patch::LINE_HEIGHT * 699.;
-        assert!(top < line && line < top + shown, "{top} {shown}");
+        let editor = source.editor.read(cx);
+        assert_eq!(editor.value().lines().count(), 900);
+        let visible = editor.visible_row_range().unwrap();
+        assert!(visible.contains(&699), "{visible:?}");
     });
+    session.shutdown();
+}
+
+#[gpui::test]
+fn dragging_in_changes_copies_only_source_text(cx: &mut gpui::TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let (app, cx, session) = open_example(&mut cx, temp.path(), |root| {
+        clean_repository(root);
+        fs::write(root.join("added.rs"), "  let café = 1;\n\tconsume(café);\n").unwrap();
+    });
+    finish_a_turn(&app, cx);
+    cx.simulate_input("Keep my draft");
+    click(cx, "code-changes");
+    let rows = cx.update(|window, _| window.find_all("source"));
+    let first = rows[0].bounds();
+    let second = rows[1].bounds();
+    // Press right on the first character, just beyond the comment action.
+    let copied = drag_copy(
+        cx,
+        gpui::point(first.left() + px(1.), first.center().y),
+        gpui::point(second.left() + px(176.), second.center().y),
+    );
+    assert_eq!(copied, "  let café = 1;\n\tconsume(café);");
+    choose_menu_item(cx, "code-file-menu-0", "Open file");
+    assert!(cx.debug_bounds("code-show-preview").is_none());
+    let source = cx.debug_bounds("code-source").unwrap();
+    cx.simulate_click(source.center(), Modifiers::default());
+    cx.simulate_keystrokes("cmd-a cmd-c");
+    assert_eq!(
+        cx.read_from_clipboard().unwrap().text().unwrap(),
+        "  let café = 1;\n\tconsume(café);\n"
+    );
+    cx.simulate_input("No edits");
+    app.read_with(cx, |app, cx| {
+        let t = app.coding.current();
+        assert_eq!(t.draft.read(cx).value(), "Keep my draft");
+        assert_eq!(
+            t.repo.source.as_ref().unwrap().editor.read(cx).value(),
+            "  let café = 1;\n\tconsume(café);\n"
+        );
+    });
+    session.shutdown();
+}
+
+#[gpui::test]
+fn changes_preview_untracked_and_staged_images_and_refresh_replacements(
+    cx: &mut gpui::TestAppContext,
+) {
+    // Both versions exceed the text preview budget, so their Git errors match.
+    let write_image = |path: &Path, width: u32, height: u32| {
+        use image::{
+            ImageEncoder,
+            codecs::png::{CompressionType, FilterType, PngEncoder},
+        };
+        let file = fs::File::create(path).unwrap();
+        PngEncoder::new_with_quality(file, CompressionType::Uncompressed, FilterType::NoFilter)
+            .write_image(
+                &vec![255; (width * height * 4) as usize],
+                width,
+                height,
+                image::ExtendedColorType::Rgba8,
+            )
+            .unwrap();
+        assert!(path.metadata().unwrap().len() > 512 * 1024);
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let (app, cx, session) = open_example(&mut cx, temp.path(), |root| {
+        clean_repository(root);
+        write_image(&root.join("New photo.PNG"), 500, 400);
+    });
+    let key = finish_a_turn(&app, cx);
+    click(cx, "code-changes");
+    let file = temp.path().join("Example/New photo.PNG");
+    let first = cx.debug_bounds("code-change-image").unwrap();
+    assert!(
+        cx.debug_bounds("code-diff")
+            .unwrap()
+            .contains(&first.center())
+    );
+    assert!(cx.debug_bounds("code-image-error").is_none());
+    write_image(&file, 1200, 128);
+    app.update(cx, |app, cx| {
+        let folder = app.coding.current().place().unwrap().clone();
+        app.refresh_code_git(key, folder, cx);
+    });
+    cx.run_until_parked();
+    let second = cx.debug_bounds("code-change-image").unwrap();
+    assert!(second.size.height < first.size.height);
+    click(cx, "code-change-image");
+    assert!(cx.debug_bounds("chat-media-image").is_some());
+    click(cx, "chat-media-close");
+    let git = Command::new("git")
+        .current_dir(file.parent().unwrap())
+        .args(["add", "--", "New photo.PNG"])
+        .output()
+        .unwrap();
+    assert!(git.status.success());
+    click(cx, "code-changes");
+    assert!(cx.debug_bounds("code-change-image").is_some());
+    choose_menu_item(cx, "code-file-menu-0", "Open file");
+    assert!(cx.debug_bounds("chat-media-image").is_some());
+    session.shutdown();
+}
+
+#[gpui::test]
+fn an_svg_keeps_its_diff_and_a_broken_image_has_a_fallback(cx: &mut gpui::TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let (app, cx, session) = open_example(&mut cx, temp.path(), |root| {
+        clean_repository(root);
+        fs::write(root.join("bad.png"), [0, 1, 2]).unwrap();
+        fs::write(root.join("dot.svg"), r#"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="12" fill="red"/></svg>"#).unwrap();
+    });
+    finish_a_turn(&app, cx);
+    click(cx, "code-changes");
+    assert!(cx.debug_bounds("code-image-error").is_some());
+    assert!(cx.debug_bounds("code-change-image").is_some());
+    assert!(!cx.update(|window, _| window.find_all("source")).is_empty());
+    click(cx, "code-collapse");
+    assert!(cx.debug_bounds("code-change-image").is_none());
+    assert!(cx.debug_bounds("code-image-error").is_none());
     session.shutdown();
 }

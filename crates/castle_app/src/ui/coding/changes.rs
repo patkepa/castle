@@ -10,18 +10,16 @@ use crate::{
     theme::*,
     ui::{
         brick,
-        controls::{button, compact_button, icon_button, toolbar_button},
+        controls::{button, compact_button, toolbar_button},
         icons::icon,
         panel::PANEL_INSET,
+        rem_size::RemSize,
         sentence::{self, Sentence, count},
     },
 };
 use castle_runtime::coding::git;
-use gpui::{
-    AnyElement, Corners, Div, ElementId, ListHorizontalSizingBehavior, SharedString, div, rgb,
-    uniform_list,
-};
-use gpui_kit::base::StyledExt;
+use gpui::{AnyElement, Corners, Div, ElementId, div, rgb};
+use gpui_kit::base::{ElementExt, SelectableText, StyledExt};
 use gpui_kit::component::{
     Disableable,
     button::Button,
@@ -31,6 +29,7 @@ use gpui_kit::component::{
 };
 
 const COMMENT: &str = "code-comment";
+const IMAGE: &str = "code-image";
 
 /// Use the same Git comparison for the chat header and the open diff.
 pub(super) fn line_counts(status: &git::Status) -> (usize, usize) {
@@ -104,13 +103,6 @@ fn mark(status: &str) -> (&'static str, &'static str, u32) {
 
 impl CastleApp {
     /// Folds or opens every file at once. Stands beside the panel's title.
-    pub(super) fn code_changes_fold(&self, t: &Thread, cx: &mut Context<Self>) -> Option<Button> {
-        if t.repo.source.is_some() {
-            return None;
-        }
-        self.review_fold(&t.review, cx)
-    }
-
     pub(in crate::ui) fn review_fold(
         &self,
         review: &Review,
@@ -276,6 +268,15 @@ impl CastleApp {
                 Place::Outside => continue,
             });
         }
+        // Text images (notably SVGs) keep their selectable patch below
+        // the preview. Binary files use the diff's notice row instead.
+        if let Some(t) = local {
+            for (i, patch) in t.repo.patches.iter().enumerate() {
+                if patch.image.is_some() && patch.file.source_lines().next().is_some() {
+                    annotations.push(DiffAnnotation::file((IMAGE, i), patch.file.path().clone()));
+                }
+            }
+        }
         let key = local.map(Thread::key);
         let identity = review.diff.entity_id();
         let editable = local.is_some() || self.remote_agents.editable_review().is_some();
@@ -306,6 +307,85 @@ impl CastleApp {
         let (header, notice, comment) = (part.clone(), part.clone(), part);
         let app = cx.weak_entity();
         let reveal = review.reveal();
+        let line_height = px(20.);
+        let diff = Diff::new(&review.diff)
+            .text_cursor(gpui::CursorStyle::IBeam)
+            .border_0()
+            .overflow_hidden()
+            .bg(rgb(ground))
+            .font_family(CODE_FONT)
+            .text_size(px(11.5))
+            .line_height(line_height)
+            .soft_wrap(true)
+            // The line numbers say how much was left out.
+            .hunk_separator(DiffHunkSeparator::Simple)
+            .render_header(move |file, _, cx| {
+                header(cx, &mut |app, t, _, cx| {
+                    Some(app.code_file(t, file, paths[file.path()], editable, cx))
+                })
+                .unwrap_or_else(|| div().into_any_element())
+            })
+            .notice(move |file, window, cx| {
+                notice(cx, &mut |app, t, _, cx| {
+                    let t = t?;
+                    let patch = t
+                        .repo
+                        .patches
+                        .iter()
+                        .find(|patch| patch.path == file.path().as_str())?;
+                    if let Some(key) = &patch.image {
+                        return Some(app.change_image(
+                            key.clone(),
+                            t.place()?.clone(),
+                            file.path().clone(),
+                            window,
+                            cx,
+                        ));
+                    }
+                    let error = patch.text.as_ref().err()?;
+                    let error = caption(error.clone()).px_3().py_2();
+                    Some(error.font_family(UI_FONT).into_any_element())
+                })
+            })
+            .annotations(annotations)
+            .render_annotation(move |annotation, window, cx| {
+                let ElementId::NamedInteger(kind, id) = annotation.id() else {
+                    return div().into_any_element();
+                };
+                let index = (*id as usize).checked_sub(1);
+                comment(cx, &mut |app, t, review, cx| {
+                    if kind == IMAGE {
+                        let t = t?;
+                        let patch = t.repo.patches.get(*id as usize)?;
+                        if review.diff.read(cx).is_file_collapsed(annotation.path()) {
+                            return None;
+                        }
+                        return Some(app.change_image(
+                            patch.image.clone()?,
+                            t.place()?.clone(),
+                            annotation.path().clone(),
+                            window,
+                            cx,
+                        ));
+                    }
+                    let moved = index.is_some_and(|index| moved.contains(&index));
+                    let view = app.code_comment(review, index, moved, cx)?;
+                    Some(view.into_any_element())
+                })
+                .unwrap_or_else(|| div().into_any_element())
+            })
+            .when(editable, |diff| {
+                diff.on_add_annotation(move |range, window, cx| {
+                    let _ = app.update(cx, |app, cx| {
+                        if app
+                            .editable_review()
+                            .is_some_and(|r| r.diff.entity_id() == identity)
+                        {
+                            app.comment_on_lines(range, window, cx);
+                        }
+                    });
+                })
+            });
         div()
             .debug_selector(|| "code-diff".into())
             .flex_1()
@@ -316,56 +396,16 @@ impl CastleApp {
                 }
             })
             .child(
-                Diff::new(&review.diff)
-                    .border_0()
-                    .overflow_hidden()
-                    .bg(rgb(ground))
-                    .font_family(CODE_FONT)
-                    .text_size(px(11.5))
-                    .line_height(px(20.))
-                    .soft_wrap(true)
-                    // The line numbers say how much was left out.
-                    .hunk_separator(DiffHunkSeparator::Simple)
-                    .render_header(move |file, _, cx| {
-                        header(cx, &mut |app, t, _, cx| {
-                            Some(app.code_file(t, file, paths[file.path()], editable, cx))
-                        })
-                        .unwrap_or_else(|| div().into_any_element())
+                // Kit puts the square comment action in a one-rem sign
+                // column. Leave it the full row height so a drag can start
+                // at the very first character, including leading whitespace.
+                div()
+                    .size_full()
+                    .child(RemSize {
+                        rem_size: line_height,
+                        child: diff.into_any_element(),
                     })
-                    .notice(move |file, _, cx| {
-                        notice(cx, &mut |_, t, _, _| {
-                            let mut patches = t?.repo.patches.iter();
-                            let patch = patches.find(|patch| patch.path == file.path().as_str())?;
-                            let error = patch.text.as_ref().err()?;
-                            let error = caption(error.clone()).px_3().py_2();
-                            Some(error.font_family(UI_FONT).into_any_element())
-                        })
-                    })
-                    .annotations(annotations)
-                    .render_annotation(move |annotation, _, cx| {
-                        let ElementId::NamedInteger(_, id) = annotation.id() else {
-                            return div().into_any_element();
-                        };
-                        let index = (*id as usize).checked_sub(1);
-                        comment(cx, &mut |app, _, review, cx| {
-                            let moved = index.is_some_and(|index| moved.contains(&index));
-                            let view = app.code_comment(review, index, moved, cx)?;
-                            Some(view.into_any_element())
-                        })
-                        .unwrap_or_else(|| div().into_any_element())
-                    })
-                    .when(editable, |diff| {
-                        diff.on_add_annotation(move |range, window, cx| {
-                            let _ = app.update(cx, |app, cx| {
-                                if app
-                                    .editable_review()
-                                    .is_some_and(|r| r.diff.entity_id() == identity)
-                                {
-                                    app.comment_on_lines(range, window, cx);
-                                }
-                            });
-                        })
-                    }),
+                    .contain_text_selection("review-files"),
             )
     }
 
@@ -404,6 +444,7 @@ impl CastleApp {
             .child(
                 row()
                     .flex_1()
+                    .cursor_text()
                     .child(
                         div()
                             .flex_none()
@@ -411,9 +452,19 @@ impl CastleApp {
                             .truncate()
                             .text_size(px(13.))
                             .text_color(rgb(TEXT))
-                            .child(SharedString::from(name.to_owned())),
+                            .child(SelectableText::new("name", name.to_owned())),
                     )
-                    .child(caption(folder.to_owned()).min_w_0().truncate()),
+                    .when(!folder.is_empty(), |r| {
+                        r.child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(13.))
+                                .text_color(rgb(MUTED))
+                                .child(SelectableText::new("directory", folder.to_owned())),
+                        )
+                    })
+                    .contain_text_selection(("review-path", index)),
             );
         if let Some(t) = t.filter(|t| t.repo.undo.as_ref() == Some(&path)) {
             return header
@@ -448,7 +499,9 @@ impl CastleApp {
                         .child(icon("time", 12, MUTED)),
                 )
             })
-            .children(change_counts(file.additions(), file.deletions()))
+            .when(!file.is_binary(), |r| {
+                r.children(change_counts(file.additions(), file.deletions()))
+            })
             .when(editable, |header| {
                 header.child(
                     toolbar_button(("code-comment-file", index))
@@ -466,6 +519,11 @@ impl CastleApp {
         let Some(t) = t else {
             return header.into_any_element();
         };
+        let image = t
+            .repo
+            .patches
+            .get(index)
+            .is_some_and(|patch| patch.image.is_some());
         let app = cx.weak_entity();
         let key = t.key();
         header
@@ -483,9 +541,18 @@ impl CastleApp {
                         let undo = view.read(cx).coding.current().can_undo(&path);
                         let (source, target) = (path.clone(), path.clone());
                         menu.min_w(px(180.))
-                            .item(thread_item(&app, key, "Open file", move |app, _, cx| {
-                                app.open_code_source(source.clone(), None, cx);
-                            }))
+                            .item(thread_item(
+                                &app,
+                                key,
+                                "Open file",
+                                move |app, window, cx| {
+                                    if image {
+                                        app.open_chat_file(source.clone(), None, "", window, cx);
+                                    } else {
+                                        app.open_code_source(source.clone(), None, window, cx);
+                                    }
+                                },
+                            ))
                             .item(
                                 thread_item(
                                     &app,
@@ -501,79 +568,6 @@ impl CastleApp {
                     }),
             )
             .into_any_element()
-    }
-
-    fn code_source(
-        &self,
-        t: &Thread,
-        source: &repository::Source,
-        inset: f32,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let target = Target::file(source.path.to_string());
-        let (path, lines, line) = (source.path.clone(), source.lines.clone(), source.line);
-        column()
-            .flex_1()
-            .min_h_0()
-            .gap(px(4.))
-            .child(
-                row()
-                    .flex_none()
-                    .px(px((inset - 7.).max(0.)))
-                    .pt(px(8.))
-                    .child(
-                        icon_button("code-back-files", "arrow-left", "Back to changes", false)
-                            .on_click(cx.listener(|app, _, _, cx| {
-                                app.coding.current_mut().repo.source = None;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(13.))
-                            .child(source.path.clone()),
-                    )
-                    .child(
-                        icon_button("code-comment-source", "chat", "Comment on file", false)
-                            .on_click(cx.listener(move |app, _, window, cx| {
-                                app.comment_on(target.clone(), window, cx);
-                            })),
-                    ),
-            )
-            .children(
-                self.source_comments(t, &source.path, cx)
-                    .into_iter()
-                    .map(|comment| div().px(px(inset)).child(comment)),
-            )
-            .child(
-                div()
-                    .debug_selector(|| "code-source".into())
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .text_size(px(11.5))
-                    .line_height(patch::LINE_HEIGHT)
-                    .font_family(CODE_FONT)
-                    .child(
-                        uniform_list("code-source", lines.len(), move |visible, _, _| {
-                            visible
-                                .map(|i| {
-                                    let marked = line == Some(i + 1);
-                                    patch::source_line(&path, &lines[i], i + 1, lines.len(), marked)
-                                })
-                                .collect::<Vec<_>>()
-                        })
-                        .size_full()
-                        .with_width_from_item(source.widest)
-                        .with_horizontal_sizing_behavior(
-                            ListHorizontalSizingBehavior::Unconstrained,
-                        )
-                        .track_scroll(&source.scroll),
-                    ),
-            )
     }
 }
 
