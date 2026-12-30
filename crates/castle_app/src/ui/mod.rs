@@ -148,8 +148,6 @@ pub struct CastleApp {
     brick: brick::Brick,
     tablet: tablet::Gestures,
     phone: Option<phone::PhoneNavigation>,
-    note_history: note_navigation::NoteHistory,
-    note_history_open: bool,
     expanded_backlink: Option<String>,
     note_placement: Option<note_placement::NotePlacement>,
     note_scroll: ScrollHandle,
@@ -324,8 +322,6 @@ impl CastleApp {
             brick: brick.clone(),
             tablet: Default::default(),
             phone,
-            note_history: note_navigation::NoteHistory::default(),
-            note_history_open: false,
             expanded_backlink: None,
             note_placement: None,
             note_scroll: ScrollHandle::new(),
@@ -646,8 +642,6 @@ impl CastleApp {
         self.note_media_error = None;
         self.people.reset(cx);
         self.search_index_update = None;
-        self.note_history = note_navigation::NoteHistory::default();
-        self.note_history_open = false;
         self.expanded_backlink = None;
         self.note_placement = None;
         self.note_scroll = ScrollHandle::new();
@@ -805,7 +799,6 @@ impl CastleApp {
             }
         }
         self.note_media_error = None;
-        self.note_history_open = false;
         self.expanded_backlink = None;
         self.note_placement = None;
         self.note_scroll = ScrollHandle::new();
@@ -813,9 +806,6 @@ impl CastleApp {
         self.library_creation = None;
         self.pending_library_folder = None;
         self.folder_removal_error = None;
-        if let Route::Note(note_id) = &route {
-            self.note_history.record(note_id);
-        }
         match &route {
             Route::Calendar {
                 date: None,
@@ -992,9 +982,6 @@ impl CastleApp {
             )
             .when(show_project && self.route.is_note(), |main| {
                 main.child(self.render_note_toolbar(window, cx))
-                    .when(self.note_history_open && self.editor.is_none(), |main| {
-                        main.child(self.render_note_history(cx))
-                    })
             })
             .when(show_project && self.route.is_tasks(), |main| {
                 main.child(self.render_tasks_toolbar(window, cx))
