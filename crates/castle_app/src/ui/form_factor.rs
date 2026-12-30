@@ -90,6 +90,8 @@ pub(in crate::ui) struct Metrics {
     pub task_relation_row: Pixels,
     /// The copy target beside a chat message.
     pub message_action: Pixels,
+    /// Diff headers, review and attachment controls in the composer.
+    pub review_action: Pixels,
     pub canvas_action: Pixels,
     pub sidebar_row: Pixels,
     /// A row of a menu that opens above the page.
@@ -116,6 +118,7 @@ const DESKTOP_METRICS: Metrics = Metrics {
     controls_fill_width: false,
     task_relation_row: px(28.),
     message_action: px(32.),
+    review_action: px(28.),
     canvas_action: px(32.),
     sidebar_row: px(30.),
     menu_row: px(34.),
@@ -127,6 +130,7 @@ const TABLET_METRICS: Metrics = Metrics {
     menu_row: px(44.),
     task_relation_row: px(44.),
     message_action: px(44.),
+    review_action: px(44.),
     canvas_action: px(44.),
     course: px(44.),
     ..DESKTOP_METRICS
@@ -150,6 +154,7 @@ const PHONE_METRICS: Metrics = Metrics {
     controls_fill_width: true,
     task_relation_row: px(44.),
     message_action: px(44.),
+    review_action: px(44.),
     canvas_action: px(44.),
     sidebar_row: px(44.),
     menu_row: px(44.),

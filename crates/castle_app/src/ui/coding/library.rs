@@ -13,7 +13,7 @@ use gpui::{Div, PromptLevel};
 use gpui_kit::component::Disableable;
 
 #[derive(Clone, Debug, PartialEq)]
-pub(super) enum Source {
+pub(in crate::ui) enum Source {
     Record(String),
     Board { board: String, selection: bool },
 }
@@ -32,18 +32,21 @@ impl Thread {
                 return;
             }
         };
-        let attachments = &mut self.options.attachments;
-        let existing = attachments
-            .iter()
-            .position(|a| matches!(a, Attachment::Castle(old) if old.id == context.id));
-        let attachment = Attachment::Castle(context.into());
-        if let Some(i) = existing {
-            attachments[i] = attachment;
-        } else {
-            attachments.push(attachment);
-        }
+        add_item(&mut self.options.attachments, context);
         self.preview = None;
         self.notice = None;
+    }
+}
+
+pub(in crate::ui) fn add_item(attachments: &mut Vec<Attachment>, context: CastleContext) {
+    let existing = attachments
+        .iter()
+        .position(|a| matches!(a, Attachment::Castle(old) if old.id == context.id));
+    let attachment = Attachment::Castle(context.into());
+    if let Some(i) = existing {
+        attachments[i] = attachment;
+    } else {
+        attachments.push(attachment);
     }
 }
 
@@ -86,18 +89,22 @@ impl CastleApp {
         self.attach_source(source, cx);
     }
 
-    pub(super) fn attach_source(&mut self, source: Source, cx: &mut Context<Self>) {
-        let Some(library) = self.library_state.snapshot().cloned() else {
+    pub(in crate::ui) fn attach_source(&mut self, source: Source, cx: &mut Context<Self>) {
+        let Some(library) = self.library_state.snapshot() else {
             return;
         };
+        let remote = self.policy().remote_agents;
         let (board, selection) = match source {
             Source::Board { board, selection } => (board, selection),
             Source::Record(id) => {
-                self.coding
-                    .current_mut()
-                    .add_context(snapshot::record(&library, &id));
-                self.coding.dirty = true;
-                cx.notify();
+                let result = snapshot::record(library, &id);
+                if remote {
+                    self.remote_agents.add_item(result, cx);
+                } else {
+                    self.coding.current_mut().add_context(result);
+                    self.coding.dirty = true;
+                    cx.notify();
+                }
                 return;
             }
         };
@@ -106,9 +113,21 @@ impl CastleApp {
         };
         let current = self.code_canvas_data(&board, selection);
         let epoch = library.epoch();
-        let thread = self.coding.current_mut();
-        let key = thread.key();
-        thread.loading_context += 1;
+        let library = library.clone();
+        enum Destination {
+            Thread(Key),
+            Picker(gpui::EntityId),
+        }
+        let destination = if remote {
+            let Some(picker) = self.remote_agents.loading_canvas() else {
+                return;
+            };
+            Destination::Picker(picker)
+        } else {
+            let thread = self.coding.current_mut();
+            thread.loading_context += 1;
+            Destination::Thread(thread.key())
+        };
         let background = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
             let result = background
@@ -118,19 +137,28 @@ impl CastleApp {
                         None if selection => anyhow::bail!("Select the cards again."),
                         None => client.open_canvas(board.clone())?.data,
                     };
-                    diagram::snapshot(&library, &board, data, selection)
+                    diagram::snapshot(&library, &board, data, selection, !remote)
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
-                let Some(t) = app.coding.threads.iter_mut().find(|t| t.key() == key) else {
-                    return;
-                };
-                t.loading_context -= 1;
-                if app.library_state.active_epoch() == Some(epoch) {
-                    t.add_context(result);
-                    app.coding.dirty = true;
+                let active = app.library_state.active_epoch() == Some(epoch);
+                match destination {
+                    Destination::Picker(id) if active => {
+                        app.remote_agents.finish_canvas(id, result, cx)
+                    }
+                    Destination::Picker(_) => {}
+                    Destination::Thread(key) => {
+                        let Some(t) = app.coding.threads.iter_mut().find(|t| t.key() == key) else {
+                            return;
+                        };
+                        t.loading_context -= 1;
+                        if active {
+                            t.add_context(result);
+                            app.coding.dirty = true;
+                        }
+                        cx.notify();
+                    }
                 }
-                cx.notify();
             });
         })
         .detach();
@@ -262,8 +290,12 @@ impl CastleApp {
                     match result {
                         Ok(_) => app.show_context_feedback("Saved answer to Notes", cx),
                         Err(error) => {
-                            app.coding.active_mut().notice =
-                                Some(format!("Couldn’t save note. {error}"));
+                            let message = Some(format!("Couldn’t save note. {error}"));
+                            if app.policy().remote_agents {
+                                app.remote_agents.notice = message;
+                            } else {
+                                app.coding.active_mut().notice = message;
+                            }
                             cx.notify();
                         }
                     }

@@ -8,6 +8,68 @@ fn link() -> PairingLink {
     PairingLink::new(SERVER, "0123456789abcdef0123456789abcdef".into()).unwrap()
 }
 
+/// Render both sides of the pairing disclosure with a disposable code.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires a Metal device"]
+fn render_paired_agents() {
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/agents-review");
+    std::fs::create_dir_all(&out).unwrap();
+    let mut cx = gpui::HeadlessAppContext::with_platform(
+        Arc::new(gpui_apple::AppleTextSystem::new()),
+        Arc::new(crate::ui::icons::IconAssets),
+        || {
+            Ok(Some(Box::new(
+                gpui_apple::metal_renderer::MetalHeadlessRenderer::new()?,
+            )))
+        },
+    );
+    cx.update(crate::theme::init_kit);
+    cx.update(crate::ui::bind_keys);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    for (name, layout, width, height) in [
+        ("iphone-pairing", FormFactor::Phone, 390., 844.),
+        ("mac-pairing", FormFactor::Desktop, 1024., 720.),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let window = cx
+            .open_window(gpui::size(px(width), px(height)), |window, cx| {
+                let app = cx.new(|cx| {
+                    let mut app = CastleApp::with_layout(
+                        SessionLauncher::new(temp.path(), temp.path()),
+                        Ok(vec![]),
+                        Ok(None),
+                        layout,
+                        cx,
+                    );
+                    app.review_pairing(link(), cx);
+                    if layout == FormFactor::Desktop {
+                        let pair = app.cloud.as_mut().unwrap().pairing.as_mut().unwrap();
+                        pair.peer = Some(Arc::new(Peer::Host {
+                            client: CloudClient::new(SERVER, "a".repeat(64)).unwrap(),
+                            qr: qr_image(&link()).unwrap(),
+                            project: None,
+                        }));
+                        pair.status = PairingStatus::Confirm {
+                            code: "482193".into(),
+                            device: "iPhone".into(),
+                        };
+                    }
+                    app
+                });
+                cx.new(|cx| gpui_kit::base::Root::new(app, window, cx))
+            })
+            .unwrap();
+        cx.simulate_window_scale_factor_change(window.into(), 1.);
+        cx.run_until_parked();
+        cx.advance_clock(Duration::from_millis(100));
+        cx.capture_screenshot(window.into())
+            .unwrap()
+            .save(out.join(format!("{name}.png")))
+            .unwrap();
+    }
+}
+
 #[gpui::test]
 fn tablet_follows_the_pairing_project_once_and_preserves_pending_edits(
     cx: &mut gpui::TestAppContext,
@@ -123,7 +185,7 @@ fn qr_has_an_opaque_quiet_zone_and_a_visible_server_id() {
 fn scan_on_first_launch_requires_review_before_any_connection(cx: &mut gpui::TestAppContext) {
     cx.update(crate::theme::init_kit);
     cx.update(crate::ui::bind_keys);
-    for layout in [FormFactor::Desktop, FormFactor::Phone] {
+    for layout in [FormFactor::Desktop, FormFactor::Tablet, FormFactor::Phone] {
         let temp = tempfile::tempdir().unwrap();
         let mut handle = None;
         let (_, cx) = cx.add_window_view(|window, cx| {
@@ -148,6 +210,13 @@ fn scan_on_first_launch_requires_review_before_any_connection(cx: &mut gpui::Tes
         ));
         cx.update(|window, cx| window.render_frame(cx));
         cx.run_until_parked();
+        if layout != FormFactor::Desktop {
+            for id in ["cloud-request-pairing", "cloud-cancel-pairing"] {
+                let bounds = cx.debug_bounds(id).unwrap();
+                assert!(bounds.size.height >= px(44.));
+                assert!(bounds.bottom() <= px(820.));
+            }
+        }
         cx.update(|window, cx| {
             window.render_frame(cx);
             app.update(cx, |app, _| {

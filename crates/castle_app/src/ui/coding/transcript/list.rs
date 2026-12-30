@@ -2,7 +2,7 @@
 //! build Markdown, controls and diff summaries.
 use std::{
     cell::{OnceCell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
 };
 
 use gpui::{
@@ -18,7 +18,8 @@ struct StepStats {
     counts: (usize, usize),
 }
 
-pub(in crate::ui::coding) struct Transcript {
+pub(in crate::ui) struct Transcript {
+    pub(in crate::ui::coding) folds: HashSet<(usize, super::Fold)>,
     pub list: ListState,
     /// The optional "Load earlier messages" row precedes turn zero.
     older: bool,
@@ -33,6 +34,7 @@ impl Default for Transcript {
             // A short conversation is next to the message box.
             list: ListState::new(0, ListAlignment::Bottom, px(200.)),
             older: false,
+            folds: HashSet::new(),
             summaries: Vec::new(),
             steps: RefCell::default(),
         }
@@ -41,6 +43,7 @@ impl Default for Transcript {
 
 impl Transcript {
     pub fn replace(&mut self, count: usize) {
+        self.folds.clear();
         self.summaries.clear();
         self.steps.take();
         self.summaries.resize_with(count, OnceCell::new);
@@ -63,6 +66,7 @@ impl Transcript {
     pub fn prepend(&mut self, count: usize) {
         self.list.pause_following_tail();
         self.steps.take();
+        self.folds = self.folds.drain().map(|(i, f)| (i + count, f)).collect();
         let start = usize::from(self.older);
         self.list.splice(start..start, count);
         self.summaries
@@ -161,7 +165,7 @@ impl CastleApp {
                     .into_any_element();
             }
             let index = row - usize::from(thread.older.is_some());
-            let turn = app.code_turn(thread, index, &thread.turns[index], cx);
+            let turn = app.code_turn(&super::Chat::local(thread), index, &thread.turns[index], cx);
             let mut view = div().w_full().child(turn);
             if index + 1 == thread.turns.len() {
                 if let Some(message) = &thread.recovered {
@@ -172,7 +176,7 @@ impl CastleApp {
                         Activity::Compacting => {
                             view.child(progress("Compacting…").pb(px(TEXT_END)))
                         }
-                        Activity::Stopping if !thread.live() => {
+                        Activity::Stopping if thread.started.is_none() => {
                             view.child(progress("Stopping…").pb(px(TEXT_END)))
                         }
                         _ => view,

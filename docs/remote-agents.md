@@ -3,36 +3,107 @@
 ## Use the Mac’s agents
 
 1. [Pair your device](cloud-sync.md#pair-an-iphone-or-ipad-with-iroh) with the
-   Mac that runs Castle’s built-in Iroh host. Update Castle on both ends.
-2. On the Mac, open **Agents** and sign in to Codex, Claude or both. Select
-   a thread or a new chat in the exact folder you want to share.
-3. On the Mac, open **Sync & devices**, select the paired device and check
-   the path and agents under **Remote Agents**. Choose a permission below.
-   Repeat for each device.
-4. Open **Agents** in the iPad app switcher or **More → Agents** on iPhone.
+   Mac running Castle’s built-in Iroh host. Existing pairings work after
+   updating the Mac. There’s no second permission step.
+2. If you haven’t used Agents on the Mac before, open **Agents**, choose
+   a default folder and sign in to Codex, Claude or both.
+3. Open **Agents** in the iPad app switcher or **More → Agents** on iPhone.
    On iPhone you can move Agents into the tab bar. Select a thread, or use
    **New thread** to start work in the shared folder.
 
-| Permission | What the device can do |
+[iPhone pairing screen](screenshots/agents/iphone-pairing.png) ·
+[Mac confirmation](screenshots/agents/mac-pairing.png)
+
+**Pair only devices you trust.** Paired devices on the host’s account get
+**Control + approve** automatically. They can see conversations, send work
+that runs commands or edits files, and respond to approval requests. You
+still decide each approval. New turns use default permissions even if the
+thread has **Full access** on the Mac. Inviting someone to a library project
+doesn’t give their account access to Agents.
+
+Castle connects to the Mac’s current Agents folder on the first request.
+If the Mac hasn’t opened Agents since launch, Castle uses the saved default
+folder without switching tabs. If the Mac is in another worktree, the device
+uses the original project folder. Threads in the other worktree stay on the Mac.
+Changing threads on the Mac leaves a connected device in its original folder.
+To move it, choose a folder in Agents, select the device in **Sync & devices**
+and choose **Use current Agents folder** under **Remote Agents**.
+Reopen older threads on the Mac before viewing them remotely.
+
+## Optional device limits
+
+On the hosting Mac, open **Sync & devices**, select the device and look
+under **Remote Agents**. The Mac remembers these settings across restarts.
+
+| Access | What the device can do |
 | --- | --- |
-| View | Read open threads, progress, outstanding requests and changes from the latest turn. |
-| Control | Also start a thread, send a follow-up when idle, answer questions and stop the current turn. |
-| Control + approve | Also allow once or decline a pending approval with a complete preview. Oversized previews require the Mac. |
+| Control + approve (default) | Control Agents and allow once or decline a pending approval with a complete preview. Oversized previews require the Mac. |
+| Control | Read and review changes, attach Castle items, start threads, choose a model and effort, send, queue, steer, answer questions, stop, pin, rename, compact and archive. |
+| View | Read and search shared threads, expand plans and tool output, see outstanding requests and inspect changes from the latest turn. |
+| Off | Keep library sync without Agents. |
 
-**Grant control only to a device you trust.** A prompt can run commands,
-modify files and use the Mac’s signed-in agent accounts. Folder selection
-controls which threads Castle shares. The CLI’s own permissions determine
-which files and tools it can use. Messages sent from a paired device use
-default permissions even when the thread has **Full access** on the Mac.
-Messages, command descriptions and patches can contain sensitive information.
+Keep the Mac awake with the hosting window open. The Mac keeps working if
+a mobile device sleeps or loses its connection. Closing the window, stopping
+hosting or switching agent accounts ends the current session. A paired
+device can reconnect automatically when the Mac is ready. **Remove device**
+revokes both library and Agents access. Pairing again creates a new device
+with default access.
 
-The Mac must be awake with the hosting window open. You can switch tabs.
-The Mac keeps working if a mobile device sleeps or loses its connection.
-Choose **Turn off access** on the device’s detail screen to withdraw the
-grant without interrupting library sync. Each new grant replaces the previous
-folder and permissions for that device. Closing the window, stopping hosting,
-changing agent accounts or removing the device ends access. Reopen older
-threads on the Mac before viewing them remotely.
+## Work in a conversation
+
+[See iPhone chat](screenshots/agents/iphone.png) ·
+[iPhone review](screenshots/agents/iphone-review.png) ·
+[Attachment preview](screenshots/agents/iphone-attachment.png) ·
+[iPad review](screenshots/agents/ipad-review.png)
+
+The [Brick layout](../DESIGN.md) uses the same Markdown, copy controls,
+plans, steps and conversation width as the Mac. Expand a command to read
+its output. **Search** filters the thread list by title and finds text in
+the loaded conversation. **Changes** opens the latest turn’s diff next to chat
+on a wide iPad. On narrower screens, choose **Chat** to return.
+
+Choose a model or effort in the composer. You can also use `/model <name>`,
+`/effort <level>`, `/diff` and `/compact`. With a keyboard, use ⌘F to
+search, ⇧⌘[ and ⇧⌘] to move between threads, and ⌘. to stop a turn.
+Use the thread menu to pin, rename, compact or archive an idle thread.
+
+While the agent works, **Steer** adds instructions to the current turn
+when it uses default permissions. **Queue** saves up to eight follow-ups
+for the Mac to send in order. The device sees only its own queue. Edit
+returns a message to the composer after the Mac confirms removal.
+Resume a paused queue on the device that queued it. Use the Mac for a
+queue containing local messages or messages from different devices.
+
+## Review a change
+
+Open **Changes** and tap the comment icon beside a file to comment on
+the file. Select lines to comment on a range. You can fold files or
+collapse the entire patch. A comment stays in the device draft until you
+send, queue or steer. Tap its chip to revise or delete it. You can send a
+review on its own. Each comment includes its file and any original line
+numbers in the message.
+
+If the Mac sends a new patch, comments whose lines changed appear under
+the file heading. Comments on missing files stay above the patch. Clipped
+or unrecognized patches and View grants allow reading only. A review
+message asks the agent to make changes. Git and file operations stay on
+the Mac.
+
+## Attach from Castle
+
+Choose **+** beside the model, select a category and search the library
+open on the device. Tap a task, note, person, event or canvas to attach
+its current text. Canvas includes cards, positions and connections.
+Drawings and images stay on the device. Selecting the same item again
+updates its snapshot. Tap the chip to preview the text or the cross to
+remove it.
+
+Send a message or review with the items. The receiving Mac passes their
+text as reference material to the selected agent. Pick only content you
+want to share with that provider. A message can carry up to eight items
+of up to 32,000 bytes each, with a combined 64 KiB limit including titles.
+Editing a queued message restores its snapshots. A Mac that predates
+attachment support leaves the **+** control hidden.
 
 ## How it works
 
@@ -40,7 +111,10 @@ The [mobile view](../crates/castle_app/src/ui/remote_agents.rs) sends
 [versioned requests](../crates/castle_sync/src/agents.rs) over Castle’s
 authenticated Iroh connection. The [embedded server](../crates/castle_server/src/agents.rs)
 looks up the device from its credential and hands the request to its
-bounded, revocable channel. A standalone server has no agent runner.
+bounded, revocable channel. Only a watch from a paired device on the
+host’s account can open a session. The host stores optional device limits
+in `agent-access.json` in its private server directory. A standalone server
+has no agent runner.
 An [Iroh relay](https://docs.iroh.computer/about/faq) forwards encrypted
 traffic. There is no extra port, shell endpoint or model proxy.
 
@@ -51,6 +125,14 @@ Each turn gets an opaque ID on the Mac before the provider reports its own.
 A one-use ticket prevents a lost reply from running the same command twice.
 The next snapshot carries the last accepted ticket and thread. An uncertain
 command is never queued for automatic delivery.
+
+Optional snapshot fields add model choices and structured lines to the
+original messages. A client paired with an older Mac keeps the basic chat
+and approval controls. The Mac rechecks the original grant, account and
+checkout before sending each queued follow-up. Revoking or replacing
+access cancels outstanding queued work for that grant. It does not stop
+a turn that has already started. Queued device messages stay out of the
+Mac’s draft recovery files.
 
 One foreground watch per view waits for a change or a five-second heartbeat.
 On return from [iOS suspension](https://developer.apple.com/forums/thread/799259)
@@ -64,10 +146,11 @@ Host-side CLI history and normal desktop recovery still apply.
   turns. Threads in a different active worktree are excluded.
 - The selected thread shows up to 160 recent entries, 96 KiB of transcript
   and 96 KiB of the latest turn’s diff. Individual messages are capped at
-  32 KiB. See the Mac for complete history, step output and larger changes.
-- Terminal, attachments, model configuration, worktree administration and
-  Git actions stay on the Mac. Opening **Changes** fetches the latest
-  turn’s read-only diff. The Mac checks Git status before dispatch so
+  32 KiB. Tool details have a separate 48 KiB budget with up to 16 KiB
+  per step. See the Mac for complete history, output and larger changes.
+- Terminal, filesystem and image attachments, account settings, worktree
+  administration and Git actions stay on the Mac. Opening **Changes**
+  fetches the latest turn’s diff. The Mac checks Git status before dispatch so
   the same per-file Undo rules apply as for local messages.
 - Castle uses the existing desktop CLI adapters. Before distribution, check
   the Claude adapter against [Anthropic’s authentication rules](https://code.claude.com/docs/en/legal-and-compliance).
@@ -76,9 +159,13 @@ Host-side CLI history and normal desktop recovery still apply.
 
 The app tests exercise the phone and tablet layouts with a simulated host,
 and the Mac with recorded adapter commands. The server tests cover local
-pairing, grant removal, revocation during a request, normal library sync
+automatic pairing access, saved limits, revocation during a request, library sync
 and a switch from direct Iroh to a loopback relay. No real provider or
 physical mobile device is required for those tests.
+
+On a Mac with Metal, run
+`cargo test -p castle-app --bin castle-app -- render_synced_chats render_paired_agents --ignored`
+to capture chat and pairing screenshots in `target/agents-review/`.
 
 For a device check, start a turn on the Mac, lock the iPhone, switch networks,
 answer from iPad and reopen the phone. Check that the three screens agree.

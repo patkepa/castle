@@ -10,10 +10,12 @@ use std::{
 };
 use tokio::sync::mpsc;
 
+pub(super) const OWNER: &str = "owner";
+
 #[derive(Clone, Debug)]
 pub struct DesktopHost {
     pub(super) agents: agents::Agents,
-    directory: PathBuf,
+    pub(super) directory: PathBuf,
     state: Arc<StateLock<State>>,
 }
 
@@ -285,7 +287,7 @@ async fn enroll(db: &mut Connection, address: &str) -> Result<Client> {
     } else {
         "Host computer"
     };
-    let (secret, _) = store::enroll_local(db, "owner", label).await?;
+    let (secret, _) = store::enroll_local(db, OWNER, label).await?;
     Client::new(address, secret)
 }
 
@@ -333,6 +335,7 @@ async fn run(
         .await?;
     let db = database.connect()?;
     store::init(&db).await?;
+    agents.load_limits(root);
     let db = Rc::new(Mutex::new(db));
     let changes = Changes {
         agents: Some(agents),
@@ -420,19 +423,22 @@ mod tests {
                 after: None,
             },
         };
-        use castle_sync::agents::Reply;
-        assert!(matches!(phone.call::<Reply>(&watch)?, Reply::NoAccess));
+        use castle_sync::agents::{Access, Reply};
+        let mut incoming = host.listen_for_agents();
         let device = phone
             .call::<Vec<DeviceInfo>>(&Rpc::Devices)?
             .into_iter()
             .find(|d| d.current)
             .unwrap()
             .id;
-        let mut inbox = host.share_agents(device.clone());
         assert!(matches!(client.call::<Reply>(&watch)?, Reply::NoAccess));
-        thread::scope(|scope| -> Result<()> {
+        assert!(incoming.try_recv().is_err());
+        let mut session = thread::scope(|scope| -> Result<_> {
             let call = scope.spawn(|| phone.call::<Reply>(&watch));
-            let request = inbox.blocking_recv().context("missing request")?;
+            let mut session = incoming.blocking_recv().context("missing session")?;
+            assert_eq!(session.device, device);
+            assert_eq!(session.access, Access::Approve);
+            let request = session.calls.blocking_recv().context("missing request")?;
             // The desktop has not answered yet. Ordinary sync must still work.
             assert_eq!(phone.projects()?[0].name, "Journal");
             request.respond(|req, _| {
@@ -440,17 +446,20 @@ mod tests {
                 Reply::Unchanged
             });
             assert!(matches!(call.join().unwrap()?, Reply::Unchanged));
-            Ok(())
+            Ok(session)
         })?;
         thread::scope(|scope| -> Result<()> {
             let call = scope.spawn(|| phone.call::<Reply>(&watch));
-            let queued = inbox.blocking_recv().context("missing request")?;
-            host.unshare_agents(&device);
+            let queued = session.calls.blocking_recv().context("missing request")?;
+            host.set_agent_access(&device, None)?;
+            assert!(!session.lease.active());
             queued.respond(|_, _| panic!("revoked call reached the Mac"));
             assert!(matches!(call.join().unwrap()?, Reply::NoAccess));
             Ok(())
         })?;
-        let _inbox = host.share_agents(device.clone());
+        assert!(matches!(phone.call::<Reply>(&watch)?, Reply::NoAccess));
+        assert!(incoming.try_recv().is_err());
+        assert_eq!(phone.projects()?[0].name, "Journal");
 
         // A normal app quit retains the startup preference.
         host.shutdown()?;
@@ -467,11 +476,21 @@ mod tests {
         )?;
         assert_eq!(client.call::<Vec<DeviceInfo>>(&Rpc::Devices)?.len(), 2);
         assert!(matches!(phone.call::<Reply>(&watch)?, Reply::NoAccess));
-        let mut inbox = next.share_agents(device.clone());
+        let mut incoming = next.listen_for_agents();
+        assert_eq!(next.agent_access(&device), None);
+        assert!(matches!(phone.call::<Reply>(&watch)?, Reply::NoAccess));
+        assert!(incoming.try_recv().is_err());
+        next.set_agent_access(&device, Some(Access::View))?;
+        next.shutdown()?;
+        next.resume();
+        // An existing pairing reconnects on the first watch after restart.
         thread::scope(|scope| -> Result<()> {
             let call = scope.spawn(|| phone.call::<Reply>(&watch));
-            let queued = inbox.blocking_recv().context("missing request")?;
+            let mut session = incoming.blocking_recv().context("missing session")?;
+            assert_eq!(session.access, Access::View);
+            let queued = session.calls.blocking_recv().context("missing request")?;
             client.call::<bool>(&Rpc::Revoke { device })?;
+            assert!(!session.lease.active());
             queued.respond(|_, _| panic!("removed device reached the Mac"));
             assert!(call.join().unwrap().is_err());
             assert!(phone.call::<Reply>(&watch).is_err());

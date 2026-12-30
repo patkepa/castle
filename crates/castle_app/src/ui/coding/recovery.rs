@@ -166,11 +166,13 @@ impl Coding {
                 prompt: thread.message_text(cx),
                 options: thread.options.clone(),
                 command: None,
+                remote: None,
             };
             for (index, message) in std::iter::once(&current)
                 .chain(thread.recovered.iter())
                 .chain(thread.steering.iter())
                 .chain(thread.queue.iter())
+                .filter(|message| message.remote.is_none())
                 .enumerate()
             {
                 if message.prompt.is_empty() && message.options.attachments.is_empty() {
@@ -410,6 +412,8 @@ impl CastleApp {
         self.resume_limited_chats(chrono::Local::now().timestamp(), window, cx);
         let mut work = vec![];
         let mut refresh = vec![];
+        #[cfg(not(target_os = "ios"))]
+        self.coding.retire_remote_queue();
         for t in &mut self.coding.threads {
             let question = t.questions.front().map(|q| q.request);
             if t.last_question != question {

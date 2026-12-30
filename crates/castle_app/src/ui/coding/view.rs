@@ -28,7 +28,7 @@ const CASTLE_HEIGHT: f32 = 380.;
 const LOGIN: &str = "claude auth login";
 
 /// Product marks from Lobe Icons. See assets/lobe-icons-LICENSE.
-pub(super) fn agent_icon(agent: Agent) -> Icon {
+pub(in crate::ui) fn agent_icon(agent: Agent) -> Icon {
     let svg: &[u8] = match agent {
         Agent::Codex => include_bytes!("../../../assets/codex.svg"),
         Agent::Claude => include_bytes!("../../../assets/claude.svg"),
@@ -74,11 +74,11 @@ pub(super) fn thread_menu_item(
 
 pub(super) const CHAT_LINE: f32 = 26.;
 
-pub(super) fn chat_text<T: Styled>(element: T) -> T {
+pub(in crate::ui) fn chat_text<T: Styled>(element: T) -> T {
     element.text_size(px(15.5)).line_height(px(CHAT_LINE))
 }
 
-pub(super) fn caption(text: impl Into<SharedString>) -> Div {
+pub(in crate::ui) fn caption(text: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(13.))
         .line_height(px(19.))
@@ -93,12 +93,69 @@ pub(super) fn worktree_mark(selector: String) -> Div {
         .flex_none()
 }
 
-pub(super) fn row() -> Div {
+pub(in crate::ui) fn row() -> Div {
     div().flex().min_w_0().items_center().gap_2()
 }
 
-pub(super) fn column() -> Div {
+pub(in crate::ui) fn column() -> Div {
     div().flex().flex_col().min_w_0().gap_2()
+}
+
+/// Keep the same reading measure, composer alignment and inspector breakpoints
+/// for local and Mac-hosted conversations.
+pub(in crate::ui) fn chat_body(width: f32, full_width: bool) -> (Div, f32) {
+    let inset = if width < 580. {
+        NARROW_INSET
+    } else {
+        TEXT_INSET
+    };
+    let body = div()
+        .relative()
+        .size_full()
+        .flex()
+        .flex_col()
+        .when(!full_width, |body| {
+            body.max_w(px(TEXT_WIDTH + 2. * inset)).px(px(inset))
+        });
+    (body, inset)
+}
+
+pub(in crate::ui) fn chat_stage(
+    body: Div,
+    notice: Option<Div>,
+    foot: Option<Div>,
+    review: Option<(f32, Div)>,
+) -> Div {
+    let talk = div()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .flex()
+        .flex_col()
+        .gap(px(brick::GAP))
+        .child(
+            div()
+                .w_full()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .justify_center()
+                .child(body),
+        )
+        .children(notice)
+        .children(foot);
+    div()
+        .w_full()
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .child(talk)
+        .child(motion::inspector(
+            "code-review",
+            review.as_ref().map_or(0., |r| r.0),
+            brick::GROUND,
+            review.map(|(width, panel)| panel.flex_none().h_full().w(px(width - brick::GAP))),
+        ))
 }
 
 impl Thread {
@@ -172,7 +229,7 @@ impl Thread {
 impl CastleApp {
     /// Changes and file previews share the right side. In a smaller window
     /// they take the conversation's place above the composer.
-    pub(super) fn code_review_width(&self, window: &Window) -> Option<f32> {
+    pub(in crate::ui) fn code_review_width(&self, window: &Window) -> Option<f32> {
         match self.page_width(window) {
             ..860. => None,
             ..1100. => Some(440.),
@@ -196,21 +253,9 @@ impl CastleApp {
                 && !matches!(thread.activity, Activity::Resuming | Activity::Archiving)
         });
         let width = self.page_width(window) - inspector.unwrap_or_default();
-        let inset = if width < 580. {
-            NARROW_INSET
-        } else {
-            TEXT_INSET
-        };
-        let place = (inset, inspector.is_none() && !coding.terminal_open());
         let inline_preview = preview.filter(|_| inspector.is_none());
-        let mut body = div()
-            .relative()
-            .size_full()
-            .flex()
-            .flex_col()
-            .when(inline_preview.is_none(), |body| {
-                body.max_w(px(TEXT_WIDTH + 2. * inset)).px(px(inset))
-            });
+        let (mut body, inset) = chat_body(width, inline_preview.is_some());
+        let place = (inset, inspector.is_none() && !coding.terminal_open());
         let mut foot = None;
         if let Some(pending) = &thread.resume {
             let key = thread.key();
@@ -278,67 +323,40 @@ impl CastleApp {
             }
         }
         let notice = coding.active().notice.as_ref().or(thread.notice.as_ref());
-        let talk = div()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .flex_col()
-            .gap(px(brick::GAP))
-            .child(
-                div()
-                    .w_full()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .justify_center()
-                    .child(body),
-            )
-            .children(notice.map(|notice| self.code_notice(notice.clone(), inset, cx)))
-            .children(foot);
-        let conversation =
-            column()
-                .size_full()
-                .gap_0()
-                .debug_selector(|| "code-page".into())
-                .track_focus(&thread.page_focus)
-                .when(visible_approval.is_some(), |page| {
-                    page.key_context("CastleAgentApproval")
-                })
-                .capture_key_down(cx.listener(move |app, event, window, cx| {
-                    app.code_key(event, visible_approval, window, cx);
-                }))
-                .capture_action(cx.listener(|app, _: &input::Search, window, cx| {
+        let stage = chat_stage(
+            body,
+            notice.map(|notice| self.code_notice(notice.clone(), inset, cx)),
+            foot,
+            inspector.map(|width| {
+                let panel = match preview {
+                    Some(preview) => self.chat_preview(preview, cx),
+                    None => self.code_panel(thread, true, window, cx).into_any_element(),
+                };
+                (width, div().flex().child(panel))
+            }),
+        );
+        let conversation = column()
+            .size_full()
+            .gap_0()
+            .debug_selector(|| "code-page".into())
+            .track_focus(&thread.page_focus)
+            .when(visible_approval.is_some(), |page| {
+                page.key_context("CastleAgentApproval")
+            })
+            .capture_key_down(cx.listener(move |app, event, window, cx| {
+                app.code_key(event, visible_approval, window, cx);
+            }))
+            .capture_action(cx.listener(|app, _: &input::Search, window, cx| {
+                cx.stop_propagation();
+                app.search_code(window, cx);
+            }))
+            .capture_action(cx.listener(|app, _: &input::Escape, window, cx| {
+                if app.escape_code(window, cx) {
                     cx.stop_propagation();
-                    app.search_code(window, cx);
-                }))
-                .capture_action(cx.listener(|app, _: &input::Escape, window, cx| {
-                    if app.escape_code(window, cx) {
-                        cx.stop_propagation();
-                    }
-                }))
-                .child(self.code_header(cx))
-                .child(div().w_full().flex_1().min_h_0().flex().child(talk).child(
-                    motion::inspector(
-                        "code-review",
-                        inspector.unwrap_or_default(),
-                        brick::GROUND,
-                        inspector.map(|width| {
-                            let panel = match preview {
-                                Some(preview) => self.chat_preview(preview, cx),
-                                None => {
-                                    self.code_panel(thread, true, window, cx).into_any_element()
-                                }
-                            };
-                            div()
-                                .flex_none()
-                                .h_full()
-                                .w(px(width - brick::GAP))
-                                .flex()
-                                .child(panel)
-                        }),
-                    ),
-                ));
+                }
+            }))
+            .child(self.code_header(cx))
+            .child(stage);
         #[cfg(not(target_os = "ios"))]
         let conversation = self.with_code_terminal(conversation, window, cx);
         conversation
@@ -346,7 +364,7 @@ impl CastleApp {
 
     /// What there is to say before a conversation, beside the castle. The
     /// castle stands on the message box until someone writes there.
-    fn code_sky(&self, width: f32, castle: bool, words: Div) -> Div {
+    pub(in crate::ui) fn code_sky(&self, width: f32, castle: bool, words: Div) -> Div {
         let castle = castle && width >= 560.;
         div()
             .relative()
@@ -370,7 +388,12 @@ impl CastleApp {
     }
 
     /// Something that went wrong or needs to be known, until it is dismissed.
-    fn code_notice(&self, notice: String, inset: f32, cx: &mut Context<Self>) -> Div {
+    pub(in crate::ui) fn code_notice(
+        &self,
+        notice: String,
+        inset: f32,
+        cx: &mut Context<Self>,
+    ) -> Div {
         self.brick
             .slab_of(self.brick.stone(None).base(4.))
             .flex_none()
@@ -400,8 +423,12 @@ impl CastleApp {
                     .child(
                         icon_button("code-dismiss", "small-cross", "Dismiss notice", false)
                             .on_click(cx.listener(|app, _, _, cx| {
-                                app.coding.active_mut().notice = None;
-                                app.coding.current_mut().notice = None;
+                                if app.policy().remote_agents {
+                                    app.remote_agents.notice = None;
+                                } else {
+                                    app.coding.active_mut().notice = None;
+                                    app.coding.current_mut().notice = None;
+                                }
                                 cx.notify();
                             })),
                     ),
@@ -409,7 +436,7 @@ impl CastleApp {
     }
 
     /// Floats over the end of a conversation that goes on further down.
-    fn code_latest(&self, cx: &mut Context<Self>) -> Div {
+    pub(in crate::ui) fn code_latest(&self, cx: &mut Context<Self>) -> Div {
         div()
             .absolute()
             .bottom(px(12.))
@@ -426,14 +453,18 @@ impl CastleApp {
                         .rounded(FLOAT_CORNER)
                         .child(words("Go to the latest").text_color(rgb(QUIET)))
                         .on_click(cx.listener(|app, _, _, cx| {
-                            app.coding.current().transcript.follow();
+                            if app.policy().remote_agents {
+                                app.remote_agents.history.transcript.follow();
+                            } else {
+                                app.coding.current().transcript.follow();
+                            }
                             cx.notify();
                         })),
                 ),
             )
     }
 
-    fn code_title(&self, title: impl Into<SharedString>) -> Div {
+    pub(in crate::ui) fn code_title(&self, title: impl Into<SharedString>) -> Div {
         div()
             .font_family(HEAD_FONT)
             .text_size(px(20.))

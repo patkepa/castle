@@ -1,7 +1,7 @@
 use super::*;
 use std::fmt::Write;
 
-pub(super) const MAX_BYTES: usize = 32_000;
+pub(super) const MAX_BYTES: usize = castle_runtime::agents::Record::MAX_BYTES;
 
 pub(super) fn build(
     library: &AppSnapshot,

@@ -6,13 +6,13 @@ use castle_runtime::{SessionEpoch, is_library_section, normalize_search_text};
 use library::Source;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::ui::coding) enum Category {
+pub(in crate::ui) enum Category {
     Files,
     Library(ContextKind),
 }
 
 impl Category {
-    pub(in crate::ui::coding) const ALL: [Self; 6] = [
+    pub(in crate::ui) const ALL: [Self; 6] = [
         Self::Files,
         Self::Library(ContextKind::Task),
         Self::Library(ContextKind::Canvas),
@@ -21,7 +21,7 @@ impl Category {
         Self::Library(ContextKind::Person),
     ];
 
-    pub(in crate::ui::coding) fn label(self) -> &'static str {
+    pub(in crate::ui) fn label(self) -> &'static str {
         match self {
             Self::Files => "Files",
             Self::Library(ContextKind::Task) => "Tasks",
@@ -32,7 +32,7 @@ impl Category {
         }
     }
 
-    pub(in crate::ui::coding) fn icon(self) -> &'static str {
+    pub(in crate::ui) fn icon(self) -> &'static str {
         match self {
             Self::Files => "folder-open",
             Self::Library(ContextKind::Task) => "tick-circle",
@@ -301,7 +301,48 @@ impl CastleApp {
         {
             return found.choices.clone();
         }
-        let query = normalize_search_text(&query);
+        let choices = self.library_choices(library, kind, &query, cx);
+        // The live selection and Canvas catalog change independently of the library.
+        if kind != ContextKind::Canvas {
+            t.suggestions.matches.replace(Some(Matches {
+                sequence,
+                choices: choices.clone(),
+            }));
+        }
+        choices
+    }
+
+    pub(in crate::ui) fn remote_library_choices(
+        &self,
+        kind: ContextKind,
+        query: &str,
+        cx: &App,
+    ) -> Vec<(String, String, Source)> {
+        let Some(library) = self.library_state.snapshot() else {
+            return vec![];
+        };
+        self.library_choices(library, kind, query, cx)
+            .iter()
+            .filter_map(|row| match row {
+                Choice::Library {
+                    title,
+                    detail,
+                    source,
+                } => Some((title.clone(), detail.clone(), source.clone())),
+                _ => None,
+            })
+            .take(80)
+            .collect()
+    }
+
+    fn library_choices(
+        &self,
+        library: &castle_runtime::AppSnapshot,
+        kind: ContextKind,
+        query: &str,
+        cx: &App,
+    ) -> Rc<[Choice]> {
+        let query = normalize_search_text(query);
         let tokens = query.split_whitespace().collect::<Vec<_>>();
         let mut rows = vec![];
         let mut add = |title: &str, detail: String, source: Source| {
@@ -393,17 +434,6 @@ impl CastleApp {
             }
         }
         rows.sort_by_key(|r| r.0);
-        let choices = rows
-            .into_iter()
-            .map(|(_, choice)| choice)
-            .collect::<Rc<[_]>>();
-        // The live selection and Canvas catalog change independently of the library.
-        if kind != ContextKind::Canvas {
-            t.suggestions.matches.replace(Some(Matches {
-                sequence,
-                choices: choices.clone(),
-            }));
-        }
-        choices
+        rows.into_iter().map(|(_, choice)| choice).collect()
     }
 }

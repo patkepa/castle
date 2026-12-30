@@ -14,15 +14,15 @@ use crate::{
 use gpui::{Div, Image, ImageFormat, SharedString, div, rgb, rgba};
 use std::sync::Arc;
 
-pub(super) struct Preview {
-    index: usize,
+pub(in crate::ui) struct Preview {
+    pub(in crate::ui) index: usize,
     title: SharedString,
     text: SharedString,
     image: Option<Arc<Image>>,
 }
 
 impl Preview {
-    fn new(index: usize, item: &Attachment) -> Self {
+    pub(in crate::ui) fn new(index: usize, item: &Attachment) -> Self {
         let (text, image) = match item {
             Attachment::Castle(context) => (
                 context.text.clone(),
@@ -45,12 +45,40 @@ impl Preview {
 
 impl CastleApp {
     pub(super) fn code_attachments(&self, t: &Thread, cx: &mut Context<Self>) -> Vec<Div> {
+        self.attachment_views(
+            Some(t),
+            Some(&t.review),
+            &t.options.attachments,
+            t.preview.as_ref(),
+            cx,
+        )
+    }
+
+    pub(in crate::ui) fn remote_attachments(
+        &self,
+        review: Option<&Review>,
+        items: &[Attachment],
+        preview: Option<&Preview>,
+        cx: &mut Context<Self>,
+    ) -> Vec<Div> {
+        self.attachment_views(None, review, items, preview, cx)
+    }
+
+    fn attachment_views(
+        &self,
+        t: Option<&Thread>,
+        review: Option<&Review>,
+        items: &[Attachment],
+        preview: Option<&Preview>,
+        cx: &mut Context<Self>,
+    ) -> Vec<Div> {
         let mut views = Vec::new();
-        let key = t.key();
-        if t.loading_context != 0 {
+        let key = t.map(Thread::key);
+        let size = self.metrics().review_action;
+        if t.is_some_and(|t| t.loading_context != 0) {
             views.push(caption("Preparing canvas…"));
         }
-        if !t.options.attachments.is_empty() || !t.review.comments.is_empty() {
+        if !items.is_empty() || review.is_some_and(|r| !r.comments.is_empty()) {
             views.push(
                 div().child(
                     div()
@@ -61,8 +89,12 @@ impl CastleApp {
                         .min_h_0()
                         .max_h(px(96.))
                         .overflow_y_scroll()
-                        .children(self.code_comment_chips(t, cx))
-                        .children(t.options.attachments.iter().enumerate().map(|(i, a)| {
+                        .children(
+                            review
+                                .map(|r| self.code_comment_chips(r, cx))
+                                .unwrap_or_default(),
+                        )
+                        .children(items.iter().enumerate().map(|(i, a)| {
                             let label = attachment_label(a);
                             let (glyph, detail) = match a {
                                 Attachment::Skill { path, .. } => {
@@ -86,6 +118,7 @@ impl CastleApp {
                                             format!("code-preview-attachment-{i}")
                                         })
                                         .min_w_0()
+                                        .h(size)
                                         .accessibility_label(format!("Preview {label}"))
                                         .tooltip(detail)
                                         .child(icon(glyph, 14, MUTED))
@@ -98,6 +131,10 @@ impl CastleApp {
                                                 .child(label.clone()),
                                         )
                                         .on_click(cx.listener(move |app, _, window, cx| {
+                                            let Some(key) = key else {
+                                                app.remote_agents.toggle_preview(i, cx);
+                                                return;
+                                            };
                                             if app.coding.current().key() != key
                                                 || app.preview_chat_attachment(i, window, cx)
                                             {
@@ -121,13 +158,17 @@ impl CastleApp {
                                         .debug_selector(move || {
                                             format!("code-remove-attachment-{i}")
                                         })
-                                        .size(px(24.))
+                                        .size(size)
                                         .p_0()
                                         .flex_none()
                                         .accessibility_label(format!("Remove {label}"))
                                         .tooltip(format!("Remove {label}"))
                                         .child(icon("small-cross", 14, MUTED))
                                         .on_click(cx.listener(move |app, _, window, cx| {
+                                            let Some(key) = key else {
+                                                app.remote_agents.remove_attachment(i, cx);
+                                                return;
+                                            };
                                             let t = app.coding.current_mut();
                                             if t.key() != key || i >= t.options.attachments.len() {
                                                 return;
@@ -148,7 +189,7 @@ impl CastleApp {
                 ),
             );
         }
-        if let Some(preview) = &t.preview {
+        if let Some(preview) = preview {
             views.push(
                 div().child(
                     column()
@@ -171,9 +212,14 @@ impl CastleApp {
                                         "Close preview",
                                         false,
                                     )
+                                    .size(size)
                                     .on_click(cx.listener(
-                                        |app, _, _, cx| {
-                                            app.coding.current_mut().preview = None;
+                                        move |app, _, _, cx| {
+                                            if key.is_some() {
+                                                app.coding.current_mut().preview = None;
+                                            } else {
+                                                app.remote_agents.close_preview();
+                                            }
                                             cx.notify();
                                         },
                                     )),

@@ -118,6 +118,7 @@ impl CastleApp {
                 prompt: "Continue the interrupted task from where you left off. Check the current state before repeating any work.".into(),
                 options: pending.options,
                 command: None,
+                remote: None,
             };
             let key = thread.key();
             self.begin_code(key, msg, window, cx);

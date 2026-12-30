@@ -1,5 +1,7 @@
 mod list;
 mod message;
+mod remote;
+pub(in crate::ui) use remote::RemoteHistory;
 
 pub(super) use list::Transcript;
 pub(in crate::ui) use message::Sender;
@@ -105,6 +107,7 @@ fn reveal_action(button: Button, group: impl Into<SharedString>) -> Button {
 
 /// The newest turn always shows its actions.
 fn turn_action(
+    size: gpui::Pixels,
     id: &'static str,
     index: usize,
     glyph: &'static str,
@@ -113,7 +116,7 @@ fn turn_action(
 ) -> Button {
     toolbar_button((id, index))
         .debug_selector(move || format!("{id}-{index}"))
-        .size(px(28.))
+        .size(size)
         .p_0()
         .accessibility_label(label)
         .tooltip(label)
@@ -126,12 +129,40 @@ fn turn_group(index: usize) -> SharedString {
     format!("code-turn-{index}").into()
 }
 
-impl Thread {
+/// Immutable input to the same turn renderer on a local session and a paired device.
+/// Only the former has a workspace, CLI key or local composer actions.
+struct Chat<'a> {
+    local: Option<&'a Thread>,
+    turns: &'a [Turn],
+    agent: &'a str,
+    transcript: &'a Transcript,
+    started: Option<std::time::Instant>,
+    waiting: bool,
+    stopping: bool,
+    busy: bool,
+}
+
+impl<'a> Chat<'a> {
+    fn local(t: &'a Thread) -> Self {
+        Self {
+            local: Some(t),
+            turns: &t.turns,
+            agent: t.agent.name(),
+            transcript: &t.transcript,
+            started: t.started,
+            waiting: t.waiting(),
+            stopping: t.activity == Activity::Stopping,
+            busy: t.busy(),
+        }
+    }
+
     /// Whether the agent is working on the last turn now.
     fn live(&self) -> bool {
         self.started.is_some()
     }
+}
 
+impl Transcript {
     fn work_open(&self, turn: usize, range: &Range<usize>) -> bool {
         self.folds
             .iter()
@@ -139,7 +170,7 @@ impl Thread {
     }
 
     fn toggle_work(&mut self, turn: usize, range: Range<usize>) {
-        self.transcript.hold();
+        self.hold();
         let open = self.work_open(turn, &range);
         self.folds.retain(
             |(t, fold)| !matches!(fold, Fold::Work(item) if *t == turn && range.contains(item)),
@@ -150,13 +181,21 @@ impl Thread {
     }
 
     /// Opens whatever hides an item, such as one that a search found.
-    pub(super) fn unfold(&mut self, turn: usize, item: usize) {
+    pub(in crate::ui) fn unfold(&mut self, turn: usize, item: usize) {
         self.folds.insert((turn, Fold::Work(item)));
         self.folds.insert((turn, Fold::Step(item)));
     }
 }
 
 impl CastleApp {
+    fn visible_transcript(&mut self) -> &mut Transcript {
+        if self.policy().remote_agents {
+            &mut self.remote_agents.history.transcript
+        } else {
+            &mut self.coding.current_mut().transcript
+        }
+    }
+
     /// A message on its way to the agent, where its turn will appear.
     fn pending(&self, thread: &Thread, text: &str, cx: &Context<Self>) -> Div {
         column()
@@ -193,7 +232,7 @@ impl CastleApp {
 
     fn code_turn(
         &self,
-        thread: &Thread,
+        thread: &Chat<'_>,
         index: usize,
         turn: &Turn,
         cx: &mut Context<Self>,
@@ -218,7 +257,7 @@ impl CastleApp {
                 }
             }
         }
-        if live && !thread.waiting() {
+        if live && !thread.waiting {
             pieces.push(self.code_live(thread, index, turn, cx));
         }
         if !turn.diff.is_empty() {
@@ -286,7 +325,7 @@ impl CastleApp {
         let stone = self
             .brick
             .slab_of(self.brick.stone(None).base(base))
-            .h(px(36.))
+            .h(px(36.).max(self.metrics().message_action))
             .min_w_0()
             .max_w_full()
             .flex()
@@ -308,7 +347,7 @@ impl CastleApp {
     /// Open while the agent follows it, then one stone.
     fn code_plan(
         &self,
-        thread: &Thread,
+        thread: &Chat<'_>,
         index: usize,
         turn: &Turn,
         live: bool,
@@ -317,7 +356,7 @@ impl CastleApp {
         if turn.plan.is_empty() {
             return Vec::new();
         }
-        let open = thread.folds.contains(&(index, Fold::Plan)) != live;
+        let open = thread.transcript.folds.contains(&(index, Fold::Plan)) != live;
         let done = |status: &str| status == "completed";
         let count = turn.plan.iter().filter(|(_, s)| done(s)).count();
         let progress = format!("{count} of {} done", turn.plan.len());
@@ -339,7 +378,11 @@ impl CastleApp {
                 Some(open),
                 contents,
                 cx,
-                |button| button.on_click(self.toggle(index, Fold::Plan, cx)),
+                |button| {
+                    button
+                        .debug_selector(move || format!("code-plan-{index}"))
+                        .on_click(self.toggle(index, Fold::Plan, cx))
+                },
             )
             .w_full();
         let steps = open.then(|| {
@@ -387,10 +430,10 @@ impl CastleApp {
         cx: &Context<Self>,
     ) -> impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static {
         cx.listener(move |app, _, _, cx| {
-            let thread = app.coding.current_mut();
+            let transcript = app.visible_transcript();
             // Opening a long patch should reveal its first lines.
-            thread.transcript.hold();
-            let folds = &mut thread.folds;
+            transcript.hold();
+            let folds = &mut transcript.folds;
             if !folds.remove(&(turn, fold)) {
                 folds.insert((turn, fold));
             }
@@ -400,16 +443,14 @@ impl CastleApp {
 
     fn code_item(
         &self,
-        thread: &Thread,
+        thread: &Chat<'_>,
         turn: usize,
         index: usize,
         cx: &Context<Self>,
     ) -> Vec<Piece> {
         let content = &thread.turns[turn].items[index].content;
         let (sender, text) = match content {
-            Content::Message(text) | Content::Progress(text) => {
-                (Sender::Agent(thread.agent.name()), text)
-            }
+            Content::Message(text) | Content::Progress(text) => (Sender::Agent(thread.agent), text),
             Content::User(text) => (Sender::You, text),
             Content::Inspection { .. } | Content::Activity { .. } => {
                 return self.code_step(thread, (turn, index), None, cx);
@@ -434,14 +475,15 @@ impl CastleApp {
 
     fn code_answer(
         &self,
-        thread: &Thread,
+        thread: &Chat<'_>,
         (turn, index): (usize, usize),
         text: SharedString,
         cx: &Context<Self>,
     ) -> Div {
         // Resolve files and fetch media only when the user follows a link.
         let app = cx.weak_entity();
-        let key = thread.key();
+        let key = thread.local.map(Thread::key);
+        let button_size = self.metrics().message_action;
         let style = TextViewStyle::from_theme(&gpui_kit::base::Theme::global(cx))
             .with_link(rgb(TEXT).into())
             .with_link_hover(rgb(WHITE).into())
@@ -476,13 +518,20 @@ impl CastleApp {
                 .selectable(true)
                 .scrollable(false)
                 .image_source(|_| "16/media".into())
-                .link(|link, _| {
-                    (web_link(&link.url) || file_link(&link.url).is_some()).then(|| link.clone())
+                .link(move |link, _| {
+                    (web_link(&link.url) || (key.is_some() && file_link(&link.url).is_some()))
+                        .then(|| link.clone())
                 })
                 // The text of a link can say anything, so show where it goes.
                 .link_tooltip(|url, window, cx| Tooltip::new(url.clone()).build(window, cx))
                 .on_link_click(move |url, _, window, cx| {
                     let _ = app.update(cx, |app, cx| {
+                        let Some(key) = key else {
+                            if web_link(url) {
+                                cx.open_url(url);
+                            }
+                            return;
+                        };
                         if app
                             .coding
                             .threads
@@ -497,10 +546,10 @@ impl CastleApp {
                         }
                     });
                 })
-                .code_block_actions(|block, _, _| {
+                .code_block_actions(move |block, _, _| {
                     let code = block.code();
                     toolbar_button("copy-block")
-                        .size(px(28.))
+                        .size(button_size)
                         .p_0()
                         .accessibility_label("Copy code")
                         .tooltip("Copy code")
@@ -515,13 +564,13 @@ impl CastleApp {
     /// Finished work behind one stone, such as "Edited 3 files, ran 2 commands".
     fn code_work(
         &self,
-        thread: &Thread,
+        thread: &Chat<'_>,
         turn: usize,
         range: Range<usize>,
         time: Option<String>,
         cx: &Context<Self>,
     ) -> Vec<Piece> {
-        let open = thread.work_open(turn, &range);
+        let open = thread.transcript.work_open(turn, &range);
         let (text, problems) = steps::summary(&thread.turns[turn].items[range.clone()]);
         let start = range.start;
         let label = [text.as_str(), &problems]
@@ -541,7 +590,7 @@ impl CastleApp {
             .chain(time.map(|time| number(time).into_any_element()));
         let items = range.clone();
         let toggle = cx.listener(move |app: &mut Self, _: &gpui::ClickEvent, _, cx| {
-            app.coding.current_mut().toggle_work(turn, range.clone());
+            app.visible_transcript().toggle_work(turn, range.clone());
             cx.notify();
         });
         let stone = self
@@ -569,14 +618,14 @@ impl CastleApp {
 
     /// What the agent is doing now and for how long. The white is there while
     /// nobody writes.
-    fn code_live(&self, thread: &Thread, index: usize, turn: &Turn, cx: &Context<Self>) -> Piece {
+    fn code_live(&self, thread: &Chat<'_>, index: usize, turn: &Turn, cx: &Context<Self>) -> Piece {
         let elapsed = thread.started.map_or(0, |start| start.elapsed().as_secs());
         let time = steps::duration(elapsed);
         let view = div().debug_selector(|| "code-working".into());
         let running: Vec<_> = (0..turn.items.len())
             .filter(|&i| steps::running(&turn.items[i]))
             .collect();
-        let stopping = thread.activity == Activity::Stopping;
+        let stopping = thread.stopping;
         if !stopping && !running.is_empty() {
             let stones = running.into_iter().enumerate().flat_map(|(row, i)| {
                 let time = (row == 0).then(|| time.clone());
@@ -623,12 +672,12 @@ impl CastleApp {
 
     fn code_turn_diff(
         &self,
-        thread: &Thread,
+        thread: &Chat<'_>,
         index: usize,
         turn: &Turn,
         cx: &Context<Self>,
     ) -> Vec<Piece> {
-        let open = thread.folds.contains(&(index, Fold::Diff));
+        let open = thread.transcript.folds.contains(&(index, Fold::Diff));
         let stats = thread.transcript.stats(index, &turn.diff);
         let name = match stats.files.as_slice() {
             [] => verb("Changes"),
@@ -668,7 +717,7 @@ impl CastleApp {
 
     fn code_turn_actions(
         &self,
-        thread: &Thread,
+        thread: &Chat<'_>,
         index: usize,
         turn: &Turn,
         time: Option<String>,
@@ -676,7 +725,7 @@ impl CastleApp {
         cx: &Context<Self>,
     ) -> Div {
         let quiet = !last && self.policy().hover_actions;
-        let busy = thread.busy();
+        let busy = thread.busy;
         let mut actions = row().gap(px(2.)).flex_wrap().pl(px(9.)).pr(px(13.));
         let answer = turn
             .items
@@ -686,9 +735,17 @@ impl CastleApp {
                 Content::Message(text) if !text.is_empty() => Some(text),
                 _ => None,
             });
-        if !busy && thread.id.is_some() {
+        if !busy && thread.local.is_some_and(|t| t.id.is_some()) {
             actions = actions.child(
-                turn_action("code-edit", index, "edit", "Edit in fork", quiet).on_click(
+                turn_action(
+                    self.metrics().message_action,
+                    "code-edit",
+                    index,
+                    "edit",
+                    "Edit in fork",
+                    quiet,
+                )
+                .on_click(
                     cx.listener(move |app, _, window, cx| app.fork_code(Some(index), window, cx)),
                 ),
             );
@@ -698,28 +755,54 @@ impl CastleApp {
             let task = note.clone();
             actions = actions
                 .child(
-                    turn_action("code-note", index, "document", "Save as note", quiet).on_click(
-                        cx.listener(move |app, _, window, cx| {
-                            app.save_code_note(note.to_string(), window, cx)
-                        }),
-                    ),
+                    turn_action(
+                        self.metrics().message_action,
+                        "code-note",
+                        index,
+                        "document",
+                        "Save as note",
+                        quiet,
+                    )
+                    .on_click(cx.listener(move |app, _, window, cx| {
+                        app.save_code_note(note.to_string(), window, cx)
+                    })),
                 )
                 .child(
-                    turn_action("code-task", index, "tick-circle", "New task", quiet).on_click(
+                    turn_action(
+                        self.metrics().message_action,
+                        "code-task",
+                        index,
+                        "tick-circle",
+                        "New task",
+                        quiet,
+                    )
+                    .on_click(
                         cx.listener(move |app, _, window, cx| {
                             app.task_from_code(&task, window, cx)
                         }),
                     ),
                 );
         }
-        if turn.error.is_some() && !busy && thread.draft.read(cx).value().is_empty() {
+        if turn.error.is_some()
+            && !busy
+            && !turn.prompt.is_empty()
+            && let Some(draft) = thread
+                .local
+                .map(|t| &t.draft)
+                .or_else(|| self.remote_agents.message_draft())
+            && draft.read(cx).value().is_empty()
+        {
             let prompt = turn.prompt.clone();
+            let draft = draft.clone();
             actions = actions.child(
                 toolbar_button(("code-restore", index))
+                    .h(self.metrics().message_action)
                     .label("Restore prompt")
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    .on_click(cx.listener(move |_, _, window, cx| {
                         use gpui::Focusable;
-                        let draft = &this.coding.current().draft;
+                        if !draft.read(cx).value().is_empty() {
+                            return;
+                        }
                         draft.update(cx, |draft, cx| {
                             draft.set_value(prompt.clone(), window, cx);
                             draft.set_selected_range(prompt.len()..prompt.len(), cx);
@@ -734,7 +817,7 @@ impl CastleApp {
     /// One step. `clock` is the running turn's time, on the step it is spent on.
     fn code_step(
         &self,
-        thread: &Thread,
+        thread: &Chat<'_>,
         (turn, index): (usize, usize),
         clock: Option<String>,
         cx: &Context<Self>,
@@ -798,7 +881,8 @@ impl CastleApp {
                 mark(true, PROGRESS).into_any_element()
             }
         }));
-        let open = !detail.is_empty() && thread.folds.contains(&(turn, Fold::Step(index)));
+        let open =
+            !detail.is_empty() && thread.transcript.folds.contains(&(turn, Fold::Step(index)));
         let stone = self.code_stone(
             SharedString::from(format!("code-step-{turn}-{index}")),
             &label,

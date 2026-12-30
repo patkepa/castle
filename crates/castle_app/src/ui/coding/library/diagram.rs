@@ -58,6 +58,7 @@ pub(super) fn snapshot(
     board: &str,
     data: JsonCanvas,
     selection: bool,
+    picture: bool,
 ) -> Result<CastleContext> {
     let mut title = board_title(board);
     // Keep the attachment ID used by existing chat drafts.
@@ -143,6 +144,9 @@ pub(super) fn snapshot(
                 text.len() <= snapshot::MAX_BYTES,
                 "This canvas exceeds 32 KB of text. Select fewer cards."
             );
+            if !picture {
+                continue;
+            }
             let fill = if group { "#e1e9f4" } else { "#ffffff" };
             let line = caption(name, width - 58);
             write!(svg, r##"<rect x="{x}" y="{y}" width="{width}" height="{height}" rx="7" fill="{fill}" stroke="#798baa" stroke-width="2"/><text x="{}" y="{}" fill="#192c49">#{num} {line}</text>"##,x+9,y+22.min(height/2+5)).unwrap();
@@ -180,16 +184,27 @@ pub(super) fn snapshot(
             text.len() <= snapshot::MAX_BYTES,
             "This canvas exceeds 32 KB of text. Select fewer cards."
         );
+        if !picture {
+            continue;
+        }
         let (x1, y1) = port(a, value("fromSide"), b);
         let (x2, y2) = port(b, value("toSide"), a);
         let start = if left { "url(#end)" } else { "none" };
         let end = if right { "url(#end)" } else { "none" };
         write!(svg, r##"<path d="M{x1} {y1} L{x2} {y2}" stroke="#354a70" stroke-width="3" marker-start="{start}" marker-end="{end}"/><text x="{}" y="{}" text-anchor="middle" fill="#20375a" stroke="#f3f5f8" stroke-width="5" paint-order="stroke">{}</text>"##, (x1+x2)/2,(y1+y2)/2-5,caption(name,240)).unwrap();
     }
+    let context = snapshot::build(library, &key, ContextKind::Canvas, &title, text);
+    if !picture {
+        ensure!(
+            !data.nodes.is_empty(),
+            "Choose a canvas with cards. Drawings stay on this device."
+        );
+        return Ok(context);
+    }
     for stroke in ink {
         stroke.write_svg(&mut svg);
     }
     svg.push_str("</svg>");
     let picture = svg::diagram_png(&svg)?;
-    Ok(snapshot::build(library, &key, ContextKind::Canvas, &title, text).with_diagram(&picture))
+    Ok(context.with_diagram(&picture))
 }

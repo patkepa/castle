@@ -427,7 +427,7 @@ impl CastleApp {
                                 let t = app.coding.current_mut();
                                 t.panel = Panel::None;
                                 if let Some(item) = item {
-                                    t.unfold(i, item);
+                                    t.transcript.unfold(i, item);
                                 }
                                 t.transcript.reveal_turn(i);
                                 cx.notify();

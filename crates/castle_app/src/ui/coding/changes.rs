@@ -85,8 +85,12 @@ fn summary(status: &git::Status, baseline: Option<&git::Status>) -> Sentence {
 }
 
 /// Draws one part of the diff, unless there is nothing to show there.
-type Draw<'a> =
-    &'a mut dyn FnMut(&CastleApp, &Thread, &mut Context<CastleApp>) -> Option<AnyElement>;
+type Draw<'a> = &'a mut dyn FnMut(
+    &CastleApp,
+    Option<&Thread>,
+    &Review,
+    &mut Context<CastleApp>,
+) -> Option<AnyElement>;
 
 /// A letter for what happened to a file, from Git's two-column status.
 fn mark(status: &str) -> (&'static str, &'static str, u32) {
@@ -101,9 +105,21 @@ fn mark(status: &str) -> (&'static str, &'static str, u32) {
 impl CastleApp {
     /// Folds or opens every file at once. Stands beside the panel's title.
     pub(super) fn code_changes_fold(&self, t: &Thread, cx: &mut Context<Self>) -> Option<Button> {
-        let diff = t.review.diff.read(cx);
-        let mut paths = t.repo.patches.iter().map(|patch| &patch.path);
-        if t.repo.source.is_some() || paths.len() < 2 {
+        if t.repo.source.is_some() {
+            return None;
+        }
+        self.review_fold(&t.review, cx)
+    }
+
+    pub(in crate::ui) fn review_fold(
+        &self,
+        review: &Review,
+        cx: &mut Context<Self>,
+    ) -> Option<Button> {
+        let state = review.diff.clone();
+        let diff = state.read(cx);
+        let mut paths = diff.files().iter().map(|file| file.path());
+        if paths.len() < 2 {
             return None;
         }
         let folded = paths.all(|path| diff.is_file_collapsed(path));
@@ -112,9 +128,9 @@ impl CastleApp {
             tool("code-collapse")
                 .debug_selector(|| "code-collapse".into())
                 .label(label)
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    let diff = app.coding.current().review.diff.clone();
-                    diff.update(cx, |diff, cx| {
+                .h(self.metrics().review_action)
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    state.update(cx, |diff, cx| {
                         diff.set_all_files_collapsed(!folded, cx);
                     });
                     cx.notify();
@@ -198,7 +214,7 @@ impl CastleApp {
         }
         let view = view.when(t.repo.patches.is_empty() && beside, |view| view.pt(px(16.)));
         let Some(status) = &t.repo.status else {
-            let view = view.children(self.outside_comments(t, cx));
+            let view = view.children(self.outside_comments(&t.review, cx));
             let text = if t.repo.loading {
                 "Reading Git status…"
             } else {
@@ -207,7 +223,7 @@ impl CastleApp {
             return view.child(caption(text).px(px(inset)));
         };
         if status.changes.is_empty() {
-            return view.children(self.outside_comments(t, cx)).child(
+            return view.children(self.outside_comments(&t.review, cx)).child(
                 caption(format!(
                     "Nothing has changed yet. Edits on {} will show here.",
                     status.branch
@@ -215,27 +231,41 @@ impl CastleApp {
                 .px(px(inset)),
             );
         }
-        let view = view.children(self.outside_comments(t, cx));
+        let view = view.children(self.outside_comments(&t.review, cx));
         if t.repo.patches.is_empty() {
             return view.child(caption("Reading changes…").px(px(inset)));
         }
-        view.child(self.code_diff(t, ground, cx))
+        view.child(self.code_diff(&t.review, Some(t), ground, cx))
     }
 
     /// Comments whose file is no longer among the changes.
-    fn outside_comments(&self, t: &Thread, cx: &mut Context<Self>) -> Vec<Div> {
-        let placed = self.placed_comments(t).into_iter();
+    pub(in crate::ui) fn outside_comments(
+        &self,
+        review: &Review,
+        cx: &mut Context<Self>,
+    ) -> Vec<Div> {
+        let placed = self.placed_comments(review).into_iter();
         placed
             .filter(|(_, place)| *place == Place::Outside)
-            .filter_map(|(index, _)| self.code_comment(t, index, true, cx))
+            .filter_map(|(index, _)| self.code_comment(review, index, true, cx))
             .collect()
     }
 
-    fn code_diff(&self, t: &Thread, ground: u32, cx: &mut Context<Self>) -> Div {
+    pub(in crate::ui) fn remote_diff(&self, review: &Review, cx: &mut Context<Self>) -> Div {
+        self.code_diff(review, None, PANEL, cx)
+    }
+
+    fn code_diff(
+        &self,
+        review: &Review,
+        local: Option<&Thread>,
+        ground: u32,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let mut annotations = vec![];
         // Comments off their own line say which one they were written on.
         let mut moved = HashSet::new();
-        for (index, place) in self.placed_comments(t) {
+        for (index, place) in self.placed_comments(review) {
             let id = ElementId::from((COMMENT, index.map_or(0, |i| i + 1)));
             annotations.push(match place {
                 Place::Line(line) => DiffAnnotation::line(id, line),
@@ -246,19 +276,36 @@ impl CastleApp {
                 Place::Outside => continue,
             });
         }
-        let key = t.key();
+        let key = local.map(Thread::key);
+        let identity = review.diff.entity_id();
+        let editable = local.is_some() || self.remote_agents.editable_review().is_some();
+        let paths: HashMap<_, _> = review
+            .diff
+            .read(cx)
+            .files()
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (f.path().clone(), i))
+            .collect();
         let app = cx.weak_entity();
         // The diff draws its parts after this view, which it asks for them.
         let part = move |cx: &mut gpui::App, draw: Draw| {
             let app = app.upgrade()?;
             app.update(cx, |app, cx| {
-                let threads = &app.coding.threads;
-                draw(app, threads.iter().find(|t| t.key() == key)?, cx)
+                let thread = key.and_then(|key| app.coding.threads.iter().find(|t| t.key() == key));
+                let review = match thread {
+                    Some(t) => &t.review,
+                    None => app.remote_agents.review()?,
+                };
+                if review.diff.entity_id() != identity {
+                    return None;
+                }
+                draw(app, thread, review, cx)
             })
         };
         let (header, notice, comment) = (part.clone(), part.clone(), part);
         let app = cx.weak_entity();
-        let reveal = t.review.reveal();
+        let reveal = review.reveal();
         div()
             .debug_selector(|| "code-diff".into())
             .flex_1()
@@ -269,7 +316,7 @@ impl CastleApp {
                 }
             })
             .child(
-                Diff::new(&t.review.diff)
+                Diff::new(&review.diff)
                     .border_0()
                     .overflow_hidden()
                     .bg(rgb(ground))
@@ -280,12 +327,14 @@ impl CastleApp {
                     // The line numbers say how much was left out.
                     .hunk_separator(DiffHunkSeparator::Simple)
                     .render_header(move |file, _, cx| {
-                        header(cx, &mut |app, t, cx| Some(app.code_file(t, file, cx)))
-                            .unwrap_or_else(|| div().into_any_element())
+                        header(cx, &mut |app, t, _, cx| {
+                            Some(app.code_file(t, file, paths[file.path()], editable, cx))
+                        })
+                        .unwrap_or_else(|| div().into_any_element())
                     })
                     .notice(move |file, _, cx| {
-                        notice(cx, &mut |_, t, _| {
-                            let mut patches = t.repo.patches.iter();
+                        notice(cx, &mut |_, t, _, _| {
+                            let mut patches = t?.repo.patches.iter();
                             let patch = patches.find(|patch| patch.path == file.path().as_str())?;
                             let error = patch.text.as_ref().err()?;
                             let error = caption(error.clone()).px_3().py_2();
@@ -298,49 +347,60 @@ impl CastleApp {
                             return div().into_any_element();
                         };
                         let index = (*id as usize).checked_sub(1);
-                        comment(cx, &mut |app, t, cx| {
+                        comment(cx, &mut |app, _, review, cx| {
                             let moved = index.is_some_and(|index| moved.contains(&index));
-                            let view = app.code_comment(t, index, moved, cx)?;
+                            let view = app.code_comment(review, index, moved, cx)?;
                             Some(view.into_any_element())
                         })
                         .unwrap_or_else(|| div().into_any_element())
                     })
-                    .on_add_annotation(move |range, window, cx| {
-                        let _ = app.update(cx, |app, cx| {
-                            if app.coding.current().key() == key {
-                                app.comment_on_lines(range, window, cx);
-                            }
-                        });
+                    .when(editable, |diff| {
+                        diff.on_add_annotation(move |range, window, cx| {
+                            let _ = app.update(cx, |app, cx| {
+                                if app
+                                    .editable_review()
+                                    .is_some_and(|r| r.diff.entity_id() == identity)
+                                {
+                                    app.comment_on_lines(range, window, cx);
+                                }
+                            });
+                        })
                     }),
             )
     }
 
     /// The line that names a file. It must not read the diff's state, which is
     /// busy while the topmost name is drawn.
-    fn code_file(&self, t: &Thread, file: &DiffFile, cx: &mut Context<Self>) -> AnyElement {
+    fn code_file(
+        &self,
+        t: Option<&Thread>,
+        file: &DiffFile,
+        index: usize,
+        editable: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let path = file.path().to_string();
-        let changes = t.repo.status.iter().flat_map(|status| &status.changes);
-        let index = changes.clone().position(|change| change.path == path);
-        let index = index.unwrap_or_default();
-        let (letter, what, color) = changes
-            .clone()
-            .nth(index)
-            .map_or(("", "", MUTED), |change| mark(&change.status));
+        let status = t
+            .and_then(|t| t.repo.status.as_ref())
+            .and_then(|status| status.changes.iter().find(|change| change.path == path));
         let (folder, name) = path.rsplit_once('/').unwrap_or(("", &path));
         let header = row()
             .debug_selector(move || format!("code-file-{index}"))
-            .h(px(28.))
+            .h(self.metrics().review_action)
             .font_family(UI_FONT)
-            .child(
-                div()
-                    .id(("code-file-status", index))
-                    .flex_none()
-                    .w(px(14.))
-                    .text_size(px(12.))
-                    .text_color(rgb(color))
-                    .aria_label(what)
-                    .child(letter),
-            )
+            .when_some(status, |r, change| {
+                let (letter, what, color) = mark(&change.status);
+                r.child(
+                    div()
+                        .id(("code-file-status", index))
+                        .flex_none()
+                        .w(px(14.))
+                        .text_size(px(12.))
+                        .text_color(rgb(color))
+                        .aria_label(what)
+                        .child(letter),
+                )
+            })
             .child(
                 row()
                     .flex_1()
@@ -355,7 +415,7 @@ impl CastleApp {
                     )
                     .child(caption(folder.to_owned()).min_w_0().truncate()),
             );
-        if t.repo.undo.as_ref() == Some(&path) {
+        if let Some(t) = t.filter(|t| t.repo.undo.as_ref() == Some(&path)) {
             return header
                 .child(caption("Undo this turn’s edits?").flex_none())
                 .child(
@@ -374,11 +434,9 @@ impl CastleApp {
                 )
                 .into_any_element();
         }
-        let app = cx.weak_entity();
-        let key = t.key();
         let target = Target::file(path.clone());
-        header
-            .when(t.repo.changed_before(&path), |header| {
+        let header = header
+            .when(t.is_some_and(|t| t.repo.changed_before(&path)), |header| {
                 header.child(
                     div()
                         .id(("code-file-earlier", index))
@@ -391,18 +449,26 @@ impl CastleApp {
                 )
             })
             .children(change_counts(file.additions(), file.deletions()))
-            .child(
-                toolbar_button(("code-comment-file", index))
-                    .debug_selector(move || format!("code-comment-file-{index}"))
-                    .size(px(28.))
-                    .p_0()
-                    .accessibility_label(format!("Comment on {name}"))
-                    .tooltip("Comment on file")
-                    .child(icon("chat", 14, MUTED))
-                    .on_click(cx.listener(move |app, _, window, cx| {
-                        app.comment_on(target.clone(), window, cx);
-                    })),
-            )
+            .when(editable, |header| {
+                header.child(
+                    toolbar_button(("code-comment-file", index))
+                        .debug_selector(move || format!("code-comment-file-{index}"))
+                        .size(self.metrics().review_action)
+                        .p_0()
+                        .accessibility_label(format!("Comment on {name}"))
+                        .tooltip("Comment on file")
+                        .child(icon("chat", 14, MUTED))
+                        .on_click(cx.listener(move |app, _, window, cx| {
+                            app.comment_on(target.clone(), window, cx);
+                        })),
+                )
+            });
+        let Some(t) = t else {
+            return header.into_any_element();
+        };
+        let app = cx.weak_entity();
+        let key = t.key();
+        header
             .child(
                 toolbar_button(("code-file-menu", index))
                     .debug_selector(move || format!("code-file-menu-{index}"))

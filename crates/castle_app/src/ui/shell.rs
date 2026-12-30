@@ -131,9 +131,7 @@ impl Render for CastleApp {
             .key_context(self.playlist_key_context())
             .map(|shell| self.task_browse_keys(shell, cx))
             .when(
-                self.route == crate::route::Route::Code
-                    && !self.policy().remote_agents
-                    && self.can_navigate_from_shell(),
+                self.route == crate::route::Route::Code && self.can_navigate_from_shell(),
                 |shell| {
                     // A disappearing control can leave GPUI without a dispatch
                     // path for the Agents shortcuts. Keep typing opt-in.
@@ -147,6 +145,13 @@ impl Render for CastleApp {
                         .detach();
                         self.shell_focus.clone()
                     });
+                    if self.policy().remote_agents {
+                        return shell
+                            .key_context("Castle CastleAgents")
+                            .on_action(cx.listener(Self::cycle_remote_thread))
+                            .on_action(cx.listener(Self::remote_changes_key))
+                            .capture_key_down(cx.listener(Self::remote_key));
+                    }
                     #[cfg(not(target_os = "ios"))]
                     let shell = shell.on_action(cx.listener(Self::toggle_code_terminal));
                     shell

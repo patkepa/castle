@@ -162,7 +162,7 @@ fn work_folds_behind_the_answer_and_opens_again(cx: &mut gpui::TestAppContext) {
     update(&app, cx, vec![Update::Earlier(vec![earlier])]);
     assert!(cx.debug_bounds("code-step-1-2").is_some());
     app.update(cx, |app, _| {
-        let folds = &app.coding.current().folds;
+        let folds = &app.coding.current().transcript.folds;
         assert!(folds.contains(&(1, steps::Fold::Step(2))));
     });
     click(cx, "code-work-1-0");
@@ -184,6 +184,7 @@ fn a_follow_up_shows_at_once_and_stopping_keeps_the_draft_in_reach(cx: &mut gpui
             prompt: "And then?".into(),
             options: Options::default(),
             command: None,
+            remote: None,
         });
         cx.notify();
     });

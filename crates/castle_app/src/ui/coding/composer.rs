@@ -24,12 +24,17 @@ use crate::{
 };
 
 /// A quiet button in the row below the text.
-pub(super) fn tool(id: impl Into<ElementId>) -> Button {
+pub(in crate::ui) fn tool(id: impl Into<ElementId>) -> Button {
     toolbar_button(id).text_size(px(13.)).text_color(rgb(QUIET))
 }
 
 /// The square at the end of the row, which sends a message or stops the agent.
-fn main_tool(id: &'static str, shape: &'static str, label: &'static str, color: u32) -> Button {
+pub(in crate::ui) fn main_tool(
+    id: &'static str,
+    shape: &'static str,
+    label: &'static str,
+    color: u32,
+) -> Button {
     toolbar_button(id)
         .debug_selector(move || id.into())
         .size(px(32.))
@@ -45,7 +50,7 @@ pub(super) const FIELD_INSET: f32 = 10.;
 impl CastleApp {
     /// The stone below a conversation. What is on it lines up with the words
     /// above. It is in the corner of the window unless something is beside it.
-    pub(super) fn code_foot(&self, inset: f32, in_corner: bool, contents: Div) -> Div {
+    pub(in crate::ui) fn code_foot(&self, inset: f32, in_corner: bool, contents: Div) -> Div {
         let corners = Corners {
             bottom_right: if in_corner { OUTER_CORNER } else { CORNER },
             ..Corners::all(CORNER)

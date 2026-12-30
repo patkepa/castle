@@ -1,7 +1,8 @@
 //! Model choices belong to either the active thread or future threads on this
 //! CLI account. Never copy attachments when saving or applying a preference.
 mod commands;
-pub(super) use commands::{Setting, SettingChoice};
+pub(in crate::ui) use commands::Setting;
+pub(super) use commands::SettingChoice;
 
 use super::view::{agent_icon, caption, column, row, thread_item};
 use super::*;
@@ -256,7 +257,7 @@ impl CastleApp {
     }
 }
 
-fn choice_label(value: &str) -> String {
+pub(in crate::ui) fn choice_label(value: &str) -> String {
     match value {
         "xhigh" => "Extra high".into(),
         "" => "Default".into(),

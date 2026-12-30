@@ -1,5 +1,6 @@
 //! Live events and restored history share the same ordered transcript.
 //! Completion snapshots replace deltas by item id, including after a retry.
+pub use crate::agents::StepKind;
 use serde_json::Value;
 
 #[derive(Debug)]
@@ -23,17 +24,6 @@ pub enum Content {
         detail: String,
         diff: bool,
     },
-}
-
-/// What an agent did in one step of a turn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StepKind {
-    Edit,
-    Command,
-    Explore,
-    Web,
-    Agent,
-    Tool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

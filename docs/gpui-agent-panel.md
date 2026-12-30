@@ -12,7 +12,9 @@ models, and the choice also picks the agent. An agent that isn’t ready
 shows its next setup step there instead. After the first message the agent
 stays with the thread. There is no Castle coding daemon or model proxy.
 On iPhone and iPad, [Remote Agents](remote-agents.md) controls these same
-Mac sessions through the embedded Iroh host.
+Mac sessions through the embedded Iroh host. Pairing enables control and
+the ability to answer approval requests. A device can open the Mac’s
+saved default folder even while another tab is active.
 
 The sections below describe Codex. [Claude](#claude) lists what differs.
 

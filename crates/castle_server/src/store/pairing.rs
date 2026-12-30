@@ -7,6 +7,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const GONE: &str = "Pairing unavailable";
 
+pub(super) fn device_kind(kind: &str) -> bool {
+    matches!(kind, "iPhone" | "iPad" | "Computer")
+}
+
 fn now() -> Result<i64> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64)
 }
@@ -62,10 +66,7 @@ pub async fn project(db: &Connection, device: &str, account: &str, id: &str) -> 
 
 pub async fn claim(db: &Connection, secret: &str, id: &str, device: &str) -> Result<Value> {
     ensure!(valid_id(secret, 64) && valid_id(id, 32), GONE);
-    ensure!(
-        matches!(device, "iPhone" | "iPad" | "Computer"),
-        "Invalid device"
-    );
+    ensure!(device_kind(device), "Invalid device");
     // Approval may have committed between polls, even if its response was lost.
     if device_id(db, secret).await?.is_some() {
         return Ok(json!(PairingStatus::Paired));

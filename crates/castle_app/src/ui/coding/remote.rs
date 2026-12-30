@@ -1,13 +1,16 @@
 //! The Mac window owns both local and remote turns. All actions run on its
 //! foreground executor, including validation against the current CLI request.
+mod chat;
 mod snapshot;
+use chat::options;
 
+use super::view::caption;
 use super::*;
+use crate::ui::controls::compact_button;
 use castle_runtime::agents::{self, Access, Action as Command, Pending, Reply, Request};
 use castle_runtime::coding::git;
-use castle_server::{DesktopHost, HostStatus};
+use castle_server::{AgentSession, DesktopHost, HostStatus};
 use gpui::{Div, div};
-use gpui_kit::component::button::Button;
 
 pub(super) fn id() -> String {
     uuid::Uuid::new_v4().simple().to_string()
@@ -16,14 +19,19 @@ pub(super) fn id() -> String {
 pub(super) struct Share {
     device: String,
     host: DesktopHost,
-    path: PathBuf,
+    grant: String,
+    lease: castle_server::AgentLease,
+    folder: Workspace,
+    owners: HashMap<Agent, String>,
     access: Access,
     _task: gpui::Task<()>,
 }
 
 impl Drop for Share {
     fn drop(&mut self) {
-        self.host.unshare_agents(&self.device);
+        if self.lease.active() {
+            self.host.unshare_agents(&self.device);
+        }
     }
 }
 
@@ -36,11 +44,14 @@ struct Grant {
     accepted: Option<(String, String)>,
 }
 
-fn label(access: Access) -> &'static str {
-    match access {
-        Access::View => "View",
-        Access::Control => "Control",
-        Access::Approve => "Control + approve",
+impl Coding {
+    fn shared_folder(&self) -> Option<&Workspace> {
+        // A thread in another worktree still has its original project folder.
+        // Only threads running directly in that folder pass Grant::contains.
+        self.threads
+            .get(self.selected)
+            .and_then(|t| t.folder.as_ref())
+            .filter(|folder| folder.verify().is_ok())
     }
 }
 
@@ -51,92 +62,143 @@ impl CastleApp {
         endpoint: &str,
         cx: &mut Context<Self>,
     ) -> Div {
-        let coding = &self.coding;
-        let mut view = div().flex().flex_col().gap_2().child("Remote Agents");
-        if let Some(share) = coding.shares.get(device) {
-            let device = device.to_owned();
-            view = view
-                .child(format!(
-                    "{} · {}",
-                    label(share.access),
-                    share.path.display()
-                ))
-                .child(
-                    Button::new("agents-unshare")
-                        .label("Turn off access")
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            app.coding.shares.remove(&device);
-                            cx.notify();
-                        })),
-                );
-        }
-        let Some(folder) = coding
-            .threads
-            .get(coding.selected)
-            .filter(|t| t.worktree.is_none())
-            .and_then(|t| t.folder.as_ref())
-            .filter(|folder| folder.verify().is_ok())
-        else {
-            return view.child("Choose a project in Agents on this Mac to share its threads.");
-        };
-        let owners: HashMap<_, _> = Agent::ALL
-            .into_iter()
-            .filter_map(|agent| {
-                let backend = coding.backend(agent);
-                if !backend.ready() {
-                    return None;
-                }
-                Some((agent, backend.owner.clone()?))
-            })
-            .collect();
-        if owners.is_empty() {
-            return view.child("Sign in to an agent on this Mac first.");
-        }
-        let names = Agent::ALL
-            .into_iter()
-            .filter(|a| owners.contains_key(a))
-            .map(Agent::name)
-            .collect::<Vec<_>>()
-            .join(" and ");
-        view = view.child(format!("Share open and new {names} threads in {}", folder.path().display()))
-            .child(div().text_sm().child("View includes messages and changes. Control can run commands and modify files with your agent’s permissions. Approval also lets this device authorize requests. Access ends when this window closes or hosting stops."));
+        let access = self.launcher.host.agent_access(device);
+        let mut view = div().flex().flex_col().gap_2().child("Remote Agents")
+            .child(caption("Paired devices can start work and approve requests on this Mac by default. Change access here to limit this device."));
         let mut row = div().flex().flex_wrap().gap_2();
-        for (i, access) in [Access::View, Access::Control, Access::Approve]
-            .into_iter()
-            .enumerate()
+        for (i, (level, name)) in [
+            (None, "Off"),
+            (Some(Access::View), "View"),
+            (Some(Access::Control), "Control"),
+            (Some(Access::Approve), "Control + approve"),
+        ]
+        .into_iter()
+        .enumerate()
         {
-            let (device, endpoint, folder, owners) = (
-                device.to_owned(),
-                endpoint.to_owned(),
-                folder.clone(),
-                owners.clone(),
-            );
-            row = row.child(Button::new(("agents-access", i)).label(label(access))
-                .on_click(cx.listener(move |app, _, window, cx| {
-                    if !matches!(app.launcher.host.status(), HostStatus::Running(ref active) if active == &endpoint)
-                        || folder.verify().is_err() { return; }
-                    app.share_agents(device.clone(), Grant {
-                        id: id(), folder: folder.clone(), owners: owners.clone(), access,
-                        ticket: id(), accepted: None,
-                    }, window, cx);
+            let device = device.to_owned();
+            let endpoint = endpoint.to_owned();
+            row = row.child(compact_button(("agents-access", i), name, access == level)
+                .debug_selector(move || format!("agents-access-{i}"))
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    let host = &app.launcher.host;
+                    if !matches!(host.status(), HostStatus::Running(ref active) if active == &endpoint)
+                        || host.agent_access(&device) == level { return; }
+                    match host.set_agent_access(&device, level) {
+                        Ok(()) => {
+                            app.coding.shares.remove(&device);
+                            app.coding.retire_remote_queue();
+                        }
+                        Err(error) => {
+                            if let Some(panel) = &mut app.cloud {
+                                panel.message = format!("Couldn’t change Agents access. {error}");
+                            }
+                        }
+                    }
+                    cx.notify();
                 })));
         }
-        view.child(row)
+        view = view.child(row);
+        if access.is_none() {
+            return view.child(caption(
+                "Agents is off for this device. Library sync stays on.",
+            ));
+        }
+        if let Some(share) = self.coding.shares.get(device).filter(|s| s.lease.active()) {
+            view = view.child(caption(format!(
+                "Connected to {}",
+                share.folder.path().display()
+            )));
+            if let Some(folder) = self.coding.shared_folder()
+                && folder.path() != share.folder.path()
+            {
+                let device = device.to_owned();
+                let grant = share.grant.clone();
+                view = view.child(
+                    compact_button("agents-use-folder", "Use current Agents folder", false)
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            if app
+                                .coding
+                                .shares
+                                .get(&device)
+                                .is_some_and(|s| s.grant == grant)
+                            {
+                                app.coding.shares.remove(&device);
+                                app.coding.retire_remote_queue();
+                                cx.notify();
+                            }
+                        })),
+                );
+            }
+        } else {
+            view = view.child(caption(
+                "Opens in the Mac’s current Agents folder when this device connects.",
+            ));
+        }
+        view
     }
 
-    fn share_agents(
+    pub(super) fn listen_for_agents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.coding.agent_listener.is_some() {
+            return;
+        }
+        let mut incoming = self.launcher.host.listen_for_agents();
+        self.coding.agent_listener = Some(cx.spawn_in(window, async move |this, cx| {
+            while let Some(session) = incoming.recv().await {
+                if this
+                    .update_in(cx, |app, window, cx| {
+                        app.open_paired_agents(session, window, cx);
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// The first authenticated watch opens the same clients as the Agents tab.
+    /// Bind the session to this folder so changing tabs or threads on the Mac
+    /// cannot redirect a mobile draft or a queued follow-up.
+    fn open_paired_agents(
         &mut self,
-        device: String,
-        mut grant: Grant,
+        session: AgentSession,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.coding.shares.remove(&device);
+        let AgentSession {
+            device,
+            access,
+            mut calls,
+            lease,
+        } = session;
+        if !lease.active() {
+            return;
+        }
         let host = self.launcher.host.clone();
-        let mut calls = host.share_agents(device.clone());
-        let path = grant.folder.path().to_owned();
-        let access = grant.access;
+        if self.coding.threads.is_empty() {
+            self.load_code_projects();
+            if self.coding.projects.saved.folder.is_some() {
+                self.open_initial_chat(window, cx);
+            }
+        }
+        let Some(folder) = self.coding.shared_folder().cloned() else {
+            host.unshare_agents(&device);
+            return;
+        };
+        let mut grant = Grant {
+            id: id(),
+            ticket: id(),
+            accepted: None,
+            access,
+            folder,
+            owners: HashMap::new(),
+        };
+        grant.include_ready_agents(&self.coding);
+        let folder = grant.folder.clone();
+        let grant_id = grant.id.clone();
+        let owners = grant.owners.clone();
         let key = device.clone();
+        let session_id = grant_id.clone();
         let bg = cx.background_executor().clone();
         let task = cx.spawn_in(window, async move |this, cx| {
             while let Some(call) = calls.recv().await {
@@ -157,27 +219,52 @@ impl CastleApp {
                 } else {
                     None
                 };
+                let mut ended = false;
                 if this
                     .update_in(cx, |app, window, cx| {
                         call.respond(|req, revision| {
-                            grant.handle(app, req, revision, baseline, window, cx)
+                            if matches!(&req, Request::Watch { .. })
+                                && grant.include_ready_agents(&app.coding)
+                                && let Some(share) = app.coding.shares.get_mut(&key)
+                            {
+                                share.owners.clone_from(&grant.owners);
+                            }
+                            let reply = grant.handle(app, req, revision, baseline, window, cx);
+                            ended = matches!(reply, Reply::NoAccess);
+                            reply
                         });
                     })
                     .is_err()
                 {
                     return;
                 }
+                // A moved or removed folder invalidates this binding. The next
+                // watch can open a fresh session in a verified project.
+                if ended {
+                    break;
+                }
             }
             let _ = this.update_in(cx, |app, _, cx| {
-                app.coding.shares.remove(&key);
-                cx.notify();
+                if app
+                    .coding
+                    .shares
+                    .get(&key)
+                    .is_some_and(|s| s.grant == session_id)
+                {
+                    app.coding.shares.remove(&key);
+                    app.coding.retire_remote_queue();
+                    cx.notify();
+                }
             });
         });
         self.coding.shares.insert(
             device.clone(),
             Share {
                 device,
-                path,
+                grant: grant_id,
+                lease,
+                folder,
+                owners,
                 host,
                 access,
                 _task: task,
@@ -188,6 +275,21 @@ impl CastleApp {
 }
 
 impl Grant {
+    // The CLIs may finish connecting after the first watch. Account changes
+    // tear down the whole session in Coding::leave_account.
+    fn include_ready_agents(&mut self, coding: &Coding) -> bool {
+        let before = self.owners.len();
+        for agent in Agent::ALL {
+            let backend = coding.backend(agent);
+            if backend.ready()
+                && let Some(owner) = &backend.owner
+            {
+                self.owners.entry(agent).or_insert_with(|| owner.clone());
+            }
+        }
+        self.owners.len() != before
+    }
+
     fn contains(&self, coding: &Coding, t: &Thread) -> bool {
         !t.archived
             && t.worktree.is_none()
@@ -258,13 +360,20 @@ impl Grant {
         let coding = &mut app.coding;
         let mut created = false;
         let index = match &action {
-            Command::Start { agent, prompt } => {
+            Command::Start {
+                agent,
+                prompt,
+                choice,
+                records,
+            } => {
                 check_text(prompt)?;
                 let agent = Agent::ALL
                     .into_iter()
                     .find(|a| a.name() == agent)
                     .ok_or(STALE)?;
                 let thread = coding.new_thread_for(agent, Some(self.folder.clone()), window, cx);
+                agents::Record::validate(records)?;
+                options(coding, &thread, choice.as_ref())?;
                 if !self.contains(coding, &thread) || !self.can_send(coding, &thread) {
                     return Err(BUSY);
                 }
@@ -273,6 +382,7 @@ impl Grant {
                 coding.threads.len() - 1
             }
             Command::Send { thread, turn, .. }
+            | Command::Chat { thread, turn, .. }
             | Command::Stop { thread, turn }
             | Command::Decide { thread, turn, .. }
             | Command::Answer { thread, turn, .. } => coding
@@ -290,15 +400,27 @@ impl Grant {
         let key = t.key();
         let id = t.remote_id.clone();
         match action {
-            Command::Start { prompt, .. } | Command::Send { prompt, .. } => {
+            Command::Chat { command, .. } => self.chat(coding, index, command, cx)?,
+            Command::Start {
+                prompt,
+                choice,
+                records,
+                ..
+            }
+            | Command::Send {
+                prompt,
+                choice,
+                records,
+                ..
+            } => {
                 check_text(&prompt)?;
                 if !self.can_send(coding, t) {
                     return Err(BUSY);
                 }
                 // Never include the Mac's unsent draft, attachments, slash
                 // commands or review comments. Dispatch while the grant is live.
-                let mut options = t.options.clone();
-                options.attachments.clear();
+                let mut options = options(coding, t, choice.as_ref())?;
+                options.attachments = chat::attachments(records)?;
                 let action = Action::Send {
                     key,
                     folder: self.folder.clone(),
@@ -315,6 +437,12 @@ impl Grant {
                     return Err(BUSY);
                 }
                 let t = &mut coding.threads[index];
+                if let Some(choice) = choice
+                    && !t.has_composer_draft(cx)
+                {
+                    t.options.model = Some(choice.model);
+                    t.options.effort = choice.effort;
+                }
                 t.notice = None;
                 t.started_turn(prompt, baseline);
             }

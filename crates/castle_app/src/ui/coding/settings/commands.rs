@@ -2,7 +2,7 @@
 use super::*;
 
 #[derive(Clone, Copy, PartialEq)]
-pub(in crate::ui::coding) enum Setting {
+pub(in crate::ui) enum Setting {
     Model,
     Effort,
     Permissions,
