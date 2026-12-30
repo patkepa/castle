@@ -162,6 +162,7 @@ impl CastleApp {
                         })),
                 )
                 .child(self.sync_setting(height, cx))
+                .children(self.zoom_controls(cx))
                 .child(
                     setting_row("view-open-settings", "Settings", height, cx)
                         .child(name("Settings"))

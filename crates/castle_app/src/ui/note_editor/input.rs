@@ -292,7 +292,7 @@ impl EntityInputHandler for NoteEditor {
         range: Range<usize>,
         _: Bounds<Pixels>,
         _: &mut Window,
-        _: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let geometry = self.geometry_of(self.state.selection().head)?;
         let start = geometry.position_for_caret(Caret::new(self.utf8(range.start)));
@@ -302,7 +302,8 @@ impl EntityInputHandler for NoteEditor {
         } else {
             px(1.)
         };
-        Some(Bounds::new(start, size(width, geometry.line_height())))
+        let bounds = Bounds::new(start, size(width, geometry.line_height()));
+        Some(crate::ui::zoom::native_bounds(bounds, cx))
     }
 
     fn selection_bounds_for_range(
@@ -348,8 +349,9 @@ impl EntityInputHandler for NoteEditor {
         &mut self,
         at: Point<Pixels>,
         _: &mut Window,
-        _: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Option<usize> {
+        let at = at / crate::ui::zoom::factor(cx);
         let geometry = self.geometry_of(self.state.selection().head)?;
         Some(self.utf16(geometry.index_for_position(at)))
     }

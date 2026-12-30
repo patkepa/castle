@@ -206,6 +206,7 @@ impl Render for CastleApp {
             }))
             .on_action(|_: &Minimize, window, _| window.minimize_window())
             .on_action(|_: &Zoom, window, _| window.zoom_window())
+            .on_action(cx.listener(Self::zoom_ui))
             .on_action(cx.listener(|this, _: &FocusNext, window, cx| {
                 if this.search_palette.is_some() {
                     this.step_search_selection(1, cx);

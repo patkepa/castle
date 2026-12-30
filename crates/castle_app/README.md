@@ -22,6 +22,18 @@ to browse other items at that level. With a menu open, hover over another
 name to switch levels. Choose **Open** to go up to that folder, or
 **Shift-click** its name to go there directly. **Esc** closes the menu.
 
+## Interface size on Mac
+
+Press **⌘+** or **⌘−** to resize the [whole interface](../../DESIGN.md#motion-and-layout).
+**⌘=** also zooms in. Press **⌘0** to return to 100%. While browsing, you
+can use **+** and **−** on their own. Text fields, the terminal, sheet cells
+and the People graph keep their usual keys.
+
+You can also open the project menu and use **−** and **+** beside
+**Interface size**. Sizes range from 80% to 150% in steps of 10 percentage
+points. Click the percentage to reset it. Castle remembers the size on
+this Mac across projects.
+
 ## Dates, times and people
 
 Click or tap a date to open the calendar. Choose the month or year at the top

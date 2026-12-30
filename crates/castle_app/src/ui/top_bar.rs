@@ -129,7 +129,7 @@ impl CastleApp {
     /// The first stone: the window buttons, the project and the sidebar's
     /// toggle. It is as wide as the sidebar below it.
     fn project_stone(&self, named: bool, window: &Window, cx: &mut Context<Self>) -> Div {
-        let inset = top_bar_inset(window, self.on_tablet());
+        let inset = top_bar_inset(window, self.on_tablet(), cx);
         let active = self.library_state.snapshot().is_some();
         let drag = window_drag_area().flex_none().w(px(inset));
         div()
@@ -486,9 +486,9 @@ fn moves_window(bar: Stateful<Div>, press: Entity<Option<Point<Pixels>>>) -> Sta
 }
 
 /// Where the Castle button starts: past the window buttons, when shown.
-fn top_bar_inset(window: &Window, tablet: bool) -> f32 {
+fn top_bar_inset(window: &Window, tablet: bool, cx: &gpui::App) -> f32 {
     if !tablet && cfg!(target_os = "macos") && !window.is_fullscreen() {
-        WINDOW_BUTTONS_WIDTH
+        WINDOW_BUTTONS_WIDTH / super::zoom::factor(cx)
     } else {
         6.
     }
@@ -1300,6 +1300,44 @@ pub(super) mod tests {
         cx.simulate_keystrokes("escape alt-cmd-right");
         cx.run_until_parked();
         assert_eq!(app.read_with(cx, |app, _| app.route.clone()), Route::Tasks);
+        fixture.session.shutdown();
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    #[gpui::test]
+    fn interface_zoom_works_from_the_keyboard_and_project_menu(cx: &mut TestAppContext) {
+        use crate::ui::zoom::{self, UiScale};
+
+        let (app, cx, fixture) = open(cx);
+        let root = app.read_with(cx, |app, _| app.launcher.cache_root().to_owned());
+        cx.update(|_, cx| {
+            cx.set_global(UiScale::load(&root));
+            zoom::bind_keys(cx);
+        });
+        cx.simulate_keystrokes("+ shift-= -");
+        assert_eq!(cx.read(zoom::factor), 1.1);
+        click(cx, "app-tasks");
+        cx.simulate_keystrokes("cmd-f");
+        cx.simulate_input("+-");
+        cx.simulate_keystrokes("secondary-= secondary-+ secondary--");
+        assert_eq!(cx.read(zoom::factor), 1.2);
+        cx.read(|cx| assert_eq!(app.read(cx).task_search_input.read(cx).text(), "+-"));
+        cx.simulate_keystrokes("secondary-0 escape");
+        assert_eq!(cx.read(zoom::factor), 1.);
+
+        click(cx, "castle-settings");
+        for _ in 0..6 {
+            click(cx, "ui-zoom-in");
+        }
+        assert_eq!(cx.read(zoom::factor), 1.5);
+        click(cx, "ui-zoom-reset");
+        assert_eq!(cx.read(zoom::factor), 1.);
+        for _ in 0..3 {
+            click(cx, "ui-zoom-out");
+        }
+        assert_eq!(cx.read(zoom::factor), 0.8);
+        cx.update(|_, cx| cx.set_global(UiScale::load(&root)));
+        assert_eq!(cx.read(zoom::factor), 0.8);
         fixture.session.shutdown();
     }
 

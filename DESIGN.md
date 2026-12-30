@@ -174,6 +174,13 @@ uses the same theme with bottom tabs and per-tab history. Use
 [`self.metrics()` and `self.policy()`](crates/castle_app/src/ui/form_factor.rs)
 for device sizes and behavior.
 
+On desktop, [interface zoom](crates/castle_app/src/ui/zoom.rs) scales the
+whole layout. Keep Brick measurements in logical pixels and use
+`window.viewport_size()` for breakpoints. Convert bounds to native window
+points with `zoom::native_bounds` when positioning an embedded view.
+In the project menu, put the current percentage between the minus and
+plus buttons. Press the percentage to return to 100%.
+
 ## Touch navigation
 
 - On iPhone, put a named Back button or the destination menu in the

@@ -9,6 +9,7 @@ use super::{
     note_editor::session::Leave,
     open_request::view_in_root,
     text_input::{Copy, Cut, Paste, Redo, SelectAll, Undo},
+    zoom::{UiScale, ZoomUi},
 };
 use crate::route::{MARKDOWN_HELP_ID, Route};
 
@@ -59,6 +60,25 @@ pub(crate) fn install(cx: &mut App) {
             super::dictation::ToggleDictation,
         ));
     }
+    let mut view = Menu::new("View").items([
+        MenuItem::action("Search Castle", ToggleSearchPalette),
+        MenuItem::action("Toggle Sidebar", ToggleSidebar),
+    ]);
+    if cx.has_global::<UiScale>() {
+        view.items.extend([
+            MenuItem::separator(),
+            MenuItem::action("Zoom In", ZoomUi::In),
+            MenuItem::action("Zoom Out", ZoomUi::Out),
+            MenuItem::action("Actual Size", ZoomUi::Reset),
+        ]);
+    }
+    view.items.extend([
+        MenuItem::separator(),
+        MenuItem::action("Show Previous Tab", PreviousDocument),
+        MenuItem::action("Show Next Tab", NextDocument),
+        MenuItem::action("Show Previous App", PreviousAppTab),
+        MenuItem::action("Show Next App", NextAppTab),
+    ]);
     cx.set_menus([
         Menu::new("Castle").items([
             MenuItem::action("Settings…", OpenSettings),
@@ -76,15 +96,7 @@ pub(crate) fn install(cx: &mut App) {
             MenuItem::action("Close Tab or Window / Archive Thread", CloseWindow),
         ]),
         edit,
-        Menu::new("View").items([
-            MenuItem::action("Search Castle", ToggleSearchPalette),
-            MenuItem::action("Toggle Sidebar", ToggleSidebar),
-            MenuItem::separator(),
-            MenuItem::action("Show Previous Tab", PreviousDocument),
-            MenuItem::action("Show Next Tab", NextDocument),
-            MenuItem::action("Show Previous App", PreviousAppTab),
-            MenuItem::action("Show Next App", NextAppTab),
-        ]),
+        view,
         Menu::new("History").items([
             MenuItem::action("Back", NavigateBack),
             MenuItem::action("Forward", NavigateForward),

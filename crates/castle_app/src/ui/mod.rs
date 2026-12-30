@@ -61,6 +61,7 @@ mod text_input;
 pub(crate) mod top_bar;
 mod trash;
 mod view_settings;
+pub(crate) mod zoom;
 
 use std::{
     path::PathBuf,
@@ -90,6 +91,7 @@ use text_input::{TextInput, TextInputKind};
 pub(crate) fn bind_keys(cx: &mut gpui::App) {
     dictation::install(cx);
     actions::bind_keys(cx);
+    zoom::bind_keys(cx);
     text_input::bind_keys(cx);
     note_editor::bind_keys(cx);
     #[cfg(not(target_os = "ios"))]

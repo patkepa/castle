@@ -158,6 +158,8 @@ fn courses(width: f32, height: f32) -> Vec<Course> {
     for mut course in std::iter::once(large)
         .chain(std::iter::repeat_n(medium, 1 + extra))
         .chain([small, title, quiet])
+        // A short, zoomed-in window may only have room for compact notes.
+        .skip_while(|course| course.height + GAP > room)
     {
         used += course.height + GAP;
         if used > room {
@@ -502,6 +504,14 @@ mod tests {
         }
         let rows = |height| courses(1_194., height).len();
         assert_eq!([rows(427.), rows(600.), rows(807.)], [2, 5, 6]);
+    }
+
+    #[test]
+    fn short_pages_start_with_the_largest_note_that_fits() {
+        let wall = courses(420., 269.);
+        assert_eq!(wall.len(), 1);
+        assert_eq!(wall[0].kind, Kind::Medium);
+        assert_eq!(wall[0].stones, 2);
     }
 
     #[test]

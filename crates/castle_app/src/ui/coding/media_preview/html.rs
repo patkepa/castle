@@ -190,7 +190,7 @@ impl Page {
         let page = Rc::downgrade(self);
         canvas(
             |_, _, _| (),
-            move |bounds, (), window, _| {
+            move |bounds, (), window, cx| {
                 let Some(page) = page.upgrade() else { return };
                 let visible = bounds.intersect(&window.content_mask().bounds);
                 if covered
@@ -203,6 +203,7 @@ impl Page {
                     page.hide();
                     return;
                 }
+                let visible = crate::ui::zoom::native_bounds(visible, cx);
                 if page.bounds.get() == Some(visible) {
                     return;
                 }

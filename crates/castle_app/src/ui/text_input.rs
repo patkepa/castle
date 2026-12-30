@@ -822,12 +822,12 @@ impl EntityInputHandler for TextInput {
         range: Range<usize>,
         _: Bounds<Pixels>,
         _: &mut Window,
-        _: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let range = self.range_from_utf16(&range);
         let line = self.line_for_offset(range.start);
         let cached = self.line_layouts.get(&line)?;
-        Some(Bounds::from_corners(
+        let bounds = Bounds::from_corners(
             point(
                 cached.bounds.left()
                     + cached
@@ -842,15 +842,17 @@ impl EntityInputHandler for TextInput {
                     ),
                 cached.bounds.bottom(),
             ),
-        ))
+        );
+        Some(super::zoom::native_bounds(bounds, cx))
     }
 
     fn character_index_for_point(
         &mut self,
         point: Point<Pixels>,
         _: &mut Window,
-        _: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Option<usize> {
+        let point = point / super::zoom::factor(cx);
         let cached = self
             .line_layouts
             .values()

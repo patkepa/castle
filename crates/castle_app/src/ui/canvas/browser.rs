@@ -434,12 +434,12 @@ impl Browser {
                 .child(
                     canvas(
                         |_, _, _| (),
-                        move |bounds, (), window, _| {
+                        move |bounds, (), window, cx| {
                             let Some(page) = page.upgrade() else { return };
-                            let area = page.clip.get();
+                            let mask = page.clip.get().intersect(&window.content_mask().bounds);
                             page.place(
-                                bounds,
-                                area.intersect(&window.content_mask().bounds),
+                                crate::ui::zoom::native_bounds(bounds, cx),
+                                crate::ui::zoom::native_bounds(mask, cx),
                                 viewport,
                             );
                             #[cfg(target_os = "macos")]
