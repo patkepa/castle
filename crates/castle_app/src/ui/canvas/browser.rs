@@ -3,7 +3,7 @@ use super::{
     geometry::Rect,
     web_preview::{HEADER_HEIGHT, PreviewKey, page_size},
 };
-use crate::theme::*;
+use crate::{theme::*, ui::media::webview};
 use castle_runtime::CanvasNodeKind;
 use gpui::{
     Bounds, Context, Div, MouseButton, Pixels, SharedString, Window, canvas, div, prelude::*, px,
@@ -13,7 +13,7 @@ use std::{
     cell::{Cell, RefCell},
     rc::Rc,
 };
-use wry::{WebView, WebViewBuilder};
+use wry::WebView;
 
 const LIMIT: usize = 4;
 
@@ -188,20 +188,6 @@ impl Browser {
         cx: &mut Context<CastleApp>,
     ) -> anyhow::Result<Self> {
         let url = &key.url;
-        #[cfg(target_os = "linux")]
-        {
-            // Wry embeds child windows using Xlib. Avoid a Wayland GDK display
-            // when Castle is running under XWayland.
-            if !gtk::is_initialized() {
-                unsafe extern "C" {
-                    fn gdk_set_allowed_backends(backends: *const std::ffi::c_char);
-                }
-                unsafe {
-                    gdk_set_allowed_backends(c"x11".as_ptr());
-                }
-            }
-            gtk::init()?;
-        }
         let location = Rc::new(RefCell::new(url.to_string()));
         let current = location.clone();
         let (tx, rx) = async_channel::bounded(1);
@@ -213,20 +199,13 @@ impl Browser {
         let committed = Rc::new(Cell::new(false));
         #[cfg(target_os = "macos")]
         let loaded = committed.clone();
-        let view = WebViewBuilder::new()
+        let view = webview::builder()?
             .with_bounds(wry::Rect {
                 position: wry::dpi::LogicalPosition::new(0, 0).into(),
                 size: wry::dpi::LogicalSize::new(key.width, key.height).into(),
             })
-            .with_visible(false)
-            .with_focused(false)
-            .with_incognito(true)
-            .with_autoplay(false)
             .with_url(url.as_str())
             .with_navigation_handler(|s| allowed(&s) || s == "about:blank")
-            .with_permission_handler(|_| wry::PermissionResponse::Deny)
-            .with_download_started_handler(|_, _| false)
-            .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
             .with_initialization_script(include_str!("browser/viewport.js"))
             .with_ipc_handler(move |request| {
                 if let Some(frame) = viewport_message(request.body()) {
@@ -248,15 +227,7 @@ impl Browser {
             loop {
                 #[cfg(target_os = "linux")]
                 {
-                    cx.background_executor()
-                        .timer(std::time::Duration::from_millis(16))
-                        .await;
-                    for _ in 0..16 {
-                        if !gtk::events_pending() {
-                            break;
-                        }
-                        gtk::main_iteration_do(false);
-                    }
+                    webview::pump(cx.background_executor()).await;
                     if rx.try_recv().is_err() {
                         continue;
                     }

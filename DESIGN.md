@@ -162,10 +162,12 @@ and return focus to the draft after the decision. In the
 only when they apply. Preview the next queued message while running and
 let the whole list scroll in place when paused.
 
-Open a [chat media preview](crates/castle_app/src/ui/coding/media_preview/view.rs)
-over the conversation. Keep the sidebar available. Show the filename and
-a visible close button above the media. Fit images and video without
-cropping. Let audio controls determine the height of their panel.
+Open [chat file previews](crates/castle_app/src/ui/coding/media_preview/view.rs)
+in the same right panel as Changes. Keep the conversation usable beside
+the preview. At narrow widths, replace the transcript and keep the composer
+below. Show the filename and a visible close button above the preview.
+Fit images and video without cropping. Let audio controls determine the
+height of their panel. Keep HTML inside the panel and below Castle menus.
 
 Mac and iPad share the top bar and sidebar. [iPhone](crates/castle_app/src/ui/phone/mod.rs)
 uses the same theme with bottom tabs and per-tab history. Use

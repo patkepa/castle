@@ -192,16 +192,23 @@ It keeps the draft and removes files attached from the previous project.
 **Search** uses loaded messages and thread titles. Load earlier turns or
 older threads to extend the results.
 
-On Mac, click an image, video or audio link in an agent’s reply to preview
-it over the chat. The [Brick](../DESIGN.md) toolbar lets you switch between
-fitting an image to the chat and viewing it at full size. Videos and audio
-use the Mac player. Press Escape or click **Close preview** to return to
-your draft. Switching threads also closes the preview and stops playback.
+Click a local HTML, image, video or audio link in an agent’s reply to
+preview it in the right panel. The same works for those files attached
+to your draft. At narrow widths the preview takes the transcript’s place
+above the composer. Press Escape or click **Close preview** to dismiss it.
+Switching threads closes the preview and stops playback.
 
-Castle loads media only after a click. Local files must be inside the
-project or its active worktree. Direct HTTPS links to media files also
-work. Other web pages open in the browser, and source links still open
-in **Changes**.
+The [Brick](../DESIGN.md) toolbar lets you fit an image to the panel or
+view it at full size. Videos and audio use the Mac player. For HTML, use
+**Reload preview** after an edit or **View source** to read the file in
+**Changes**. Reports can include inline scripts, styles and images, and
+load local assets from their own folder and its subfolders. External
+resources and navigation to other pages are blocked in the preview.
+
+Castle loads a file only after a click. Local links must point inside the
+project or its active worktree. Direct HTTPS links to supported images,
+audio and video also work. Ordinary web pages open in the browser, and
+source links open in **Changes**.
 
 For a new local thread, Castle shows the first line while the agent works.
 When the first turn succeeds, Castle asks the same signed-in CLI for a

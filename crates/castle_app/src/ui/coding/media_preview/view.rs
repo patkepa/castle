@@ -1,9 +1,6 @@
-use gpui::{
-    AnyElement, Context, ObjectFit, Role, StyledImage, deferred, div, img, prelude::*, px,
-    relative, rgb, rgba,
-};
+use gpui::{AnyElement, Context, ObjectFit, Role, StyledImage, div, img, prelude::*, px, rgb};
 
-use super::{CastleApp, Content, NoteAssetKind, Preview};
+use super::{CastleApp, Content, NoteAssetKind, Preview, Target};
 use crate::{
     theme::*,
     ui::{
@@ -32,15 +29,16 @@ impl CastleApp {
             .px(px(15.))
             .gap(px(10.))
             .child(icon(
-                match preview.kind {
-                    NoteAssetKind::Video => "video",
-                    NoteAssetKind::Audio => "play",
+                match preview.target.media_kind() {
+                    Some(NoteAssetKind::Video) => "video",
+                    Some(NoteAssetKind::Audio) => "play",
+                    None => "globe-network",
                     _ => "media",
                 },
                 16,
                 QUIET,
             ))
-            .child(words(preview.title.clone()).truncate());
+            .child(words(preview.title.clone()).min_w_0().truncate());
         let header = div()
             .flex()
             .flex_none()
@@ -64,24 +62,66 @@ impl CastleApp {
                     )),
                 ))
             })
-            .when_some(preview.web.clone(), |header, url| {
-                header.child(
-                    self.on_stone(
-                        glyph_button(
-                            "chat-media-browser",
-                            "arrow-top-right",
-                            "Open in browser",
-                            false,
-                            cx,
+            .map(|header| match &preview.target {
+                Target::Html(path, _) => {
+                    let target = preview.target.clone();
+                    let source = path.display().to_string();
+                    header
+                        .child(
+                            self.on_stone(
+                                glyph_button(
+                                    "chat-html-reload",
+                                    "refresh",
+                                    "Reload preview",
+                                    false,
+                                    cx,
+                                )
+                                .on_click(cx.listener(
+                                    move |app, _, window, cx| {
+                                        app.preview_media(target.clone(), window, cx);
+                                    },
+                                )),
+                            ),
                         )
-                        .on_click(cx.listener(
-                            move |app, _, window, cx| {
-                                app.close_chat_preview(window, cx);
-                                cx.open_url(url.as_str());
-                            },
-                        )),
-                    ),
-                )
+                        .child(
+                            self.on_stone(
+                                glyph_button(
+                                    "chat-html-source",
+                                    "document",
+                                    "View source",
+                                    false,
+                                    cx,
+                                )
+                                .on_click(cx.listener(
+                                    move |app, _, window, cx| {
+                                        app.close_chat_preview(window, cx);
+                                        app.open_code_source(source.clone(), None, cx);
+                                    },
+                                )),
+                            ),
+                        )
+                }
+                Target::Web(url, _) => {
+                    let url = url.clone();
+                    header.child(
+                        self.on_stone(
+                            glyph_button(
+                                "chat-media-browser",
+                                "arrow-top-right",
+                                "Open in browser",
+                                false,
+                                cx,
+                            )
+                            .on_click(cx.listener(
+                                move |app, _, window, cx| {
+                                    app.close_chat_preview(window, cx);
+                                    cx.open_url(url.as_str());
+                                },
+                            )),
+                        ),
+                    )
+                }
+                _ => header,
             })
             .child(
                 self.on_stone(
@@ -89,7 +129,7 @@ impl CastleApp {
                         .on_click(close),
                 ),
             );
-        let audio = preview.kind == NoteAssetKind::Audio;
+        let audio = preview.target.media_kind() == Some(NoteAssetKind::Audio);
         let surface = self
             .brick
             .slab()
@@ -113,6 +153,10 @@ impl CastleApp {
             Content::Player => surface
                 .debug_selector(|| "chat-media-player".into())
                 .children(self.render_chat_playback(cx)),
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            Content::Html(page) => surface
+                .debug_selector(|| "chat-media-html".into())
+                .child(page.surface(self)),
             Content::Image(image) => {
                 let size = image.first().size(0);
                 let picture = img(image.source())
@@ -131,45 +175,22 @@ impl CastleApp {
                     })
             }
         };
-        let panel = div()
+        div()
             .id("chat-media")
             .debug_selector(|| "chat-media".into())
-            .role(Role::Dialog)
+            .role(Role::Group)
             .aria_label(format!("Preview of {}", preview.title))
             .track_focus(&preview.focus)
             .tab_group()
-            .occlude()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
             .flex()
             .flex_col()
             .gap(px(brick::GAP))
-            .p(px(brick::GAP))
             .bg(rgb(brick::GROUND))
-            .w(relative(0.94))
-            .when(audio, |panel| panel.max_w(px(480.)))
-            .when(!audio, |panel| panel.h(relative(0.92)))
             .child(header)
-            .child(surface);
-        deferred(
-            div()
-                .absolute()
-                .inset_0()
-                .occlude()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    div()
-                        .id("chat-media-backdrop")
-                        .absolute()
-                        .inset_0()
-                        .bg(rgba(DIMMED_PAGE))
-                        .on_click(cx.listener(|app, _, window, cx| {
-                            app.close_chat_preview(window, cx);
-                        })),
-                )
-                .child(panel),
-        )
-        .with_priority(1)
-        .into_any_element()
+            .child(surface)
+            .into_any_element()
     }
 }

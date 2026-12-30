@@ -104,10 +104,10 @@ impl CastleApp {
             return false;
         }
         if self.route == Route::Code
-            && (self.close_chat_preview(window, cx)
-                || self.finish_code_rename(false, window, cx)
+            && (self.finish_code_rename(false, window, cx)
                 || self.dismiss_suggestions(window, cx)
-                || self.escape_comment(window, cx))
+                || self.escape_comment(window, cx)
+                || self.close_chat_preview(window, cx))
         {
             return true;
         }

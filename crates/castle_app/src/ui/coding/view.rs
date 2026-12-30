@@ -170,8 +170,8 @@ impl Thread {
 }
 
 impl CastleApp {
-    /// How wide Changes is when it fits beside the conversation. In a smaller
-    /// window it takes the conversation's place.
+    /// Changes and file previews share the right side. In a smaller window
+    /// they take the conversation's place above the composer.
     pub(super) fn code_review_width(&self, window: &Window) -> Option<f32> {
         match self.page_width(window) {
             ..860. => None,
@@ -189,25 +189,28 @@ impl CastleApp {
         let ready = coding.ready();
         let open = coding.open();
         let blocked = thread.blocked();
-        let review = self.code_review_width(window).filter(|_| {
+        let preview = coding.media.as_ref();
+        let inspector = self.code_review_width(window).filter(|_| {
             open && thread.folder.is_some()
-                && thread.panel == Panel::Changes
+                && (thread.panel == Panel::Changes || preview.is_some())
                 && !matches!(thread.activity, Activity::Resuming | Activity::Archiving)
         });
-        let width = self.page_width(window) - review.unwrap_or_default();
+        let width = self.page_width(window) - inspector.unwrap_or_default();
         let inset = if width < 580. {
             NARROW_INSET
         } else {
             TEXT_INSET
         };
-        let place = (inset, review.is_none() && !coding.terminal_open());
+        let place = (inset, inspector.is_none() && !coding.terminal_open());
+        let inline_preview = preview.filter(|_| inspector.is_none());
         let mut body = div()
             .relative()
             .size_full()
             .flex()
             .flex_col()
-            .max_w(px(TEXT_WIDTH + 2. * inset))
-            .px(px(inset));
+            .when(inline_preview.is_none(), |body| {
+                body.max_w(px(TEXT_WIDTH + 2. * inset)).px(px(inset))
+            });
         let mut foot = None;
         if let Some(pending) = &thread.resume {
             let key = thread.key();
@@ -234,7 +237,9 @@ impl CastleApp {
             };
             body = body.justify_end().pb(px(TEXT_END)).child(progress(text));
         } else {
-            if thread.panel != Panel::None && review.is_none() && !thread.waiting() {
+            if let Some(preview) = inline_preview {
+                body = body.child(self.chat_preview(preview, cx));
+            } else if thread.panel != Panel::None && inspector.is_none() && !thread.waiting() {
                 body = body.child(self.code_panel(thread, false, window, cx).pt(px(PANEL_TOP)));
             } else if let Some(message) = thread.recovered.as_ref().filter(|_| empty) {
                 body = body.child(self.code_sending(thread, &message.prompt, cx));
@@ -316,23 +321,27 @@ impl CastleApp {
                 .child(div().w_full().flex_1().min_h_0().flex().child(talk).child(
                     motion::inspector(
                         "code-review",
-                        review.unwrap_or_default(),
+                        inspector.unwrap_or_default(),
                         brick::GROUND,
-                        review.map(|width| {
-                            self.code_panel(thread, true, window, cx)
+                        inspector.map(|width| {
+                            let panel = match preview {
+                                Some(preview) => self.chat_preview(preview, cx),
+                                None => {
+                                    self.code_panel(thread, true, window, cx).into_any_element()
+                                }
+                            };
+                            div()
                                 .flex_none()
                                 .h_full()
                                 .w(px(width - brick::GAP))
+                                .flex()
+                                .child(panel)
                         }),
                     ),
                 ));
         #[cfg(not(target_os = "ios"))]
         let conversation = self.with_code_terminal(conversation, window, cx);
         conversation
-            .relative()
-            .when_some(coding.media.as_ref(), |chat, preview| {
-                chat.child(self.chat_preview(preview, cx))
-            })
     }
 
     /// What there is to say before a conversation, beside the castle. The

@@ -793,7 +793,7 @@ fn click_answer_link(cx: &mut VisualTestContext) {
 }
 
 #[gpui::test]
-fn an_image_link_previews_over_the_chat_and_keeps_the_draft(cx: &mut gpui::TestAppContext) {
+fn an_image_opens_beside_the_chat_and_keeps_the_draft(cx: &mut gpui::TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let mut cx = native_text(cx);
     let (app, cx, session) = open_example(&mut cx, temp.path(), |root| {
@@ -809,6 +809,16 @@ fn an_image_link_previews_over_the_chat_and_keeps_the_draft(cx: &mut gpui::TestA
     cx.run_until_parked();
     assert!(cx.debug_bounds("chat-media").is_none());
     click_answer_link(cx);
+    for width in [1150., 1600.] {
+        cx.simulate_resize(size(px(width), px(740.)));
+        cx.run_until_parked();
+        let panel = cx.debug_bounds("chat-media").unwrap();
+        assert!(cx.debug_bounds("code-transcript").unwrap().right() <= panel.left());
+        assert!(cx.debug_bounds("code-composer").unwrap().right() <= panel.left());
+        assert!(panel.right() <= cx.debug_bounds("code-page").unwrap().right());
+        assert!(panel.contains(&cx.debug_bounds("chat-media-close").unwrap().center()));
+    }
+    cx.simulate_input(" please");
     let fit = cx.debug_bounds("chat-media-image").unwrap();
     assert!(cx.opened_url().is_none());
     click(cx, "chat-media-zoom");
@@ -821,11 +831,123 @@ fn an_image_link_previews_over_the_chat_and_keeps_the_draft(cx: &mut gpui::TestA
     app.update(cx, |app, cx| {
         assert_eq!(
             app.coding.current().draft.read(cx).value(),
-            "One more change"
+            "One more change please"
         );
     });
     click_answer_link(cx);
     click(cx, "code-new");
+    assert!(cx.debug_bounds("chat-media").is_none());
+    session.shutdown();
+}
+
+#[gpui::test]
+fn a_local_html_link_shares_the_file_inspector_with_changes(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let (app, cx, session) = open_example(&mut cx, temp.path(), |root| {
+        fs::write(
+            root.join("Build results.HTML"),
+            "<h1 id='summary'>Passed</h1>",
+        )
+        .unwrap();
+    });
+    begin(&app, cx);
+    let url = url::Url::from_file_path(temp.path().join("Example/Build results.HTML")).unwrap();
+    let answer = format!("[Build results]({url}?v=2#summary)");
+    update(&app, cx, vec![say("a", &answer), Update::Finished(None)]);
+    click(cx, "code-changes");
+    click_answer_link(cx);
+    assert!(cx.opened_url().is_none());
+    assert!(cx.debug_bounds("code-panel").is_none());
+    let right = cx.debug_bounds("chat-media").unwrap();
+    assert!(right.left() >= cx.debug_bounds("code-transcript").unwrap().right());
+    // Test windows have no native web view. The toolbar remains usable even
+    // when the platform cannot present the HTML.
+    click(cx, "chat-html-reload");
+    click(cx, "chat-html-source");
+    assert!(cx.debug_bounds("chat-media").is_none());
+    assert!(cx.debug_bounds("code-source").is_some());
+    app.read_with(cx, |app, _| {
+        let source = app.coding.current().repo.source.as_ref().unwrap();
+        assert_eq!(source.lines[0], "<h1 id='summary'>Passed</h1>");
+    });
+    click_answer_link(cx);
+    click(cx, "code-changes");
+    assert!(cx.debug_bounds("chat-media").is_none());
+    assert!(cx.debug_bounds("code-panel").is_some());
+    session.shutdown();
+}
+
+#[gpui::test]
+fn a_bare_file_url_opens_a_preview_and_copy_keeps_the_original(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let (app, cx, session) = open_example(&mut cx, temp.path(), |root| {
+        fs::write(root.join("report.htm"), "<h1>Review</h1>").unwrap();
+    });
+    begin(&app, cx);
+    let answer = url::Url::from_file_path(temp.path().join("Example/report.htm"))
+        .unwrap()
+        .to_string();
+    update(&app, cx, vec![say("a", &answer), Update::Finished(None)]);
+    click_answer_link(cx);
+    assert!(cx.debug_bounds("chat-html-reload").is_some());
+    click(cx, "code-message-0-0-copy");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some(answer)
+    );
+    session.shutdown();
+}
+
+#[gpui::test]
+fn a_preview_replaces_only_the_transcript_in_a_narrow_window(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let (app, cx, session) = open_example(&mut cx, temp.path(), |_| {});
+    begin(&app, cx);
+    update(
+        &app,
+        cx,
+        vec![say("a", "[Listen](take.wav)"), Update::Finished(None)],
+    );
+    cx.simulate_resize(size(px(540.), px(650.)));
+    click_answer_link(cx);
+    assert!(cx.debug_bounds("code-transcript").is_none());
+    let preview = cx.debug_bounds("chat-media").unwrap();
+    assert!(preview.bottom() <= cx.debug_bounds("code-composer").unwrap().top());
+    assert!(preview.contains(&cx.debug_bounds("chat-media-close").unwrap().center()));
+    assert!(cx.debug_bounds("chat-media-error").is_some());
+    click(cx, "chat-media-close");
+    assert!(cx.debug_bounds("code-transcript").is_some());
+    session.shutdown();
+}
+
+#[gpui::test]
+fn attached_images_open_in_the_inspector_without_changing_the_message(
+    cx: &mut gpui::TestAppContext,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let (app, cx, session) = open_example(&mut cx, temp.path(), |_| {});
+    let image = temp.path().join("attached.png");
+    image::RgbaImage::new(32, 32).save(&image).unwrap();
+    app.update(cx, |app, cx| {
+        app.attach_code_paths(app.coding.current().key(), vec![image.clone()], cx);
+    });
+    click(cx, "code-preview-attachment-0");
+    assert!(cx.debug_bounds("chat-media-image").is_some());
+    assert!(cx.debug_bounds("code-attachment-preview").is_none());
+    click(cx, "code-preview-attachment-0");
+    assert!(cx.debug_bounds("chat-media").is_none());
+    app.read_with(cx, |app, _| {
+        assert_eq!(
+            app.coding.current().options.attachments,
+            [Attachment::Image(image)]
+        );
+    });
+    click(cx, "code-preview-attachment-0");
+    click(cx, "code-remove-attachment-0");
     assert!(cx.debug_bounds("chat-media").is_none());
     session.shutdown();
 }
