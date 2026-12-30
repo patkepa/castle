@@ -1495,6 +1495,7 @@ dependencies = [
  "unicode-normalization",
  "unicode-segmentation",
  "walkdir",
+ "zstd",
 ]
 
 [[package]]
@@ -1531,7 +1532,6 @@ name = "castle-project"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
  "castle-sync",
  "libc",
  "percent-encoding",
@@ -1545,6 +1545,7 @@ dependencies = [
  "turso",
  "walkdir",
  "windows-sys 0.61.2",
+ "zstd",
 ]
 
 [[package]]
@@ -1573,7 +1574,6 @@ name = "castle-server"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
  "bytes",
  "castle-contracts",
  "castle-core",
@@ -13671,6 +13671,34 @@ dependencies = [
  "tracing",
  "windows-sys 0.61.2",
  "zocket",
+]
+
+[[package]]
+name = "zstd"
+version = "0.13.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e91ee311a569c327171651566e07972200e76fcfe2242a4fa446149a3881c08a"
+dependencies = [
+ "zstd-safe",
+]
+
+[[package]]
+name = "zstd-safe"
+version = "7.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8f49c4d5f0abb602a93fb8736af2a4f4dd9512e36f7f570d66e65ff867ed3b9d"
+dependencies = [
+ "zstd-sys",
+]
+
+[[package]]
+name = "zstd-sys"
+version = "2.2.1+zstd.1.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f2942abde77c8e89708627091e1001f664c8f50e4979ca99d0d30a4ee5f40127"
+dependencies = [
+ "cc",
+ "pkg-config",
 ]
 
 [[package]]

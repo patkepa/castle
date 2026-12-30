@@ -252,7 +252,7 @@ impl CastleApp {
                         .child("This device is no longer paired.")
                         .into_any_element();
                 };
-                let kind = device.kind.as_deref().unwrap_or(&device.label);
+                let kind = &device.kind;
                 let suffix = id.get(id.len().saturating_sub(6)..).unwrap_or(id);
                 view = view
                     .child(
@@ -269,7 +269,7 @@ impl CastleApp {
                             .text_color(rgb(MUTED))
                             .child(format!("{kind}, ending in {suffix}")),
                     );
-                if device.current && device.kind.is_some() {
+                if device.current {
                     view = view
                         .child("Its name appears next to your cursor and in the device list.")
                         .child(
@@ -298,8 +298,6 @@ impl CastleApp {
                                         })),
                                 ),
                         );
-                } else if device.current {
-                    view = view.child("Update Castle on the host to name this device.");
                 }
                 #[cfg(not(target_os = "ios"))]
                 if !device.current

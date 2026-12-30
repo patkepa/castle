@@ -1,4 +1,7 @@
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Weak},
+};
 
 use castle_contracts::{CalendarEvent, PersonNoteSidebar, Task};
 use serde::{Deserialize, Serialize};
@@ -25,7 +28,7 @@ pub struct IndexProjection {
     pub source_fingerprint: String,
     pub stats: CompilationStats,
     pub sections: Vec<SectionSummary>,
-    pub notes: Vec<IndexNote>,
+    pub notes: Vec<Arc<IndexNote>>,
     pub links: Vec<IndexLink>,
     pub domain: IndexDomainData,
 }
@@ -129,128 +132,147 @@ pub struct IndexEntity {
     pub payload: Value,
 }
 
+/// Keep only one generation. Weak keys do not pin retired compilations.
+#[derive(Default)]
+pub struct ProjectionCache {
+    notes: HashMap<String, ProjectedNote>,
+}
+
+struct ProjectedNote {
+    source: Weak<SourceNote>,
+    compiled: Weak<SourceNote>,
+    note: Arc<IndexNote>,
+}
+
 pub fn build_index_projection(compilation: &CastleCompilation) -> IndexProjection {
-    let resources = compilation
-        .note_resources
-        .iter()
-        .map(|resource| (resource.content.id.as_str(), &resource.content))
-        .collect::<HashMap<_, _>>();
-    let sources = compilation
-        .source_notes
-        .iter()
-        .map(|note| (note.id.as_str(), note))
-        .collect::<HashMap<_, _>>();
-    let search = compilation
-        .search_index
-        .entries
-        .iter()
-        .map(|entry| (entry.id.as_str(), entry.text.as_str()))
-        .collect::<HashMap<_, _>>();
+    ProjectionCache::default().project(compilation)
+}
 
-    let notes = compilation
-        .knowledge_base
-        .notes
-        .iter()
-        .zip(&compilation.compiled_notes)
-        .filter_map(|(catalog, compiled)| {
-            let content = resources.get(catalog.id.as_str())?;
-            let source = sources.get(catalog.id.as_str())?;
-            Some(IndexNote {
-                note_id: catalog.id.clone(),
-                record_id: nonempty_frontmatter(source, "id"),
-                record_type: nonempty_frontmatter(source, "type"),
-                section: catalog.section.clone(),
-                section_label: catalog.section_label.clone(),
-                relative_path: catalog.relative_path.clone(),
-                source_file: catalog.source_file.clone(),
-                route: catalog.route.clone(),
-                title: catalog.title.clone(),
-                excerpt: catalog.excerpt.clone(),
-                compiled_markdown: content.content.clone(),
-                search_text: search
-                    .get(catalog.id.as_str())
-                    .copied()
-                    .unwrap_or_default()
-                    .to_owned(),
-                source_revision: source_projection_revision(source),
-                source_line_offset: compiled.content_line_offset,
-                modified_at: catalog.modified_at.clone(),
-                word_count: catalog.word_count,
-                reading_minutes: catalog.reading_minutes,
-                pinned: catalog.pinned,
-                status: catalog.status.clone(),
-                avatar_url: catalog.avatar_url.clone(),
-                content_path: catalog.content_path.clone(),
-                sidebar: catalog.sidebar.clone(),
-                tags: catalog.tags.clone(),
-                aliases: catalog.aliases.clone(),
-                headings: content.headings.clone(),
-                backlinks: content.backlinks.clone(),
-                frontmatter: source.frontmatter.clone(),
+impl ProjectionCache {
+    pub fn project(&mut self, compilation: &CastleCompilation) -> IndexProjection {
+        let mut previous = std::mem::take(&mut self.notes);
+        let notes = compilation
+            .knowledge_base
+            .notes
+            .iter()
+            .enumerate()
+            .map(|(i, catalog)| {
+                // The compiler publishes these arrays in the same catalog order.
+                let source = &compilation.source_notes[i];
+                let compiled = &compilation.compiled_notes[i];
+                let content = &compilation.note_resources[i].content;
+                debug_assert_eq!(source.id, catalog.id);
+                debug_assert_eq!(content.id, catalog.id);
+                if let Some(old) = previous.remove(&catalog.id)
+                    && old.source.as_ptr() == Arc::as_ptr(source)
+                    && old.compiled.as_ptr() == Arc::as_ptr(compiled)
+                {
+                    let note = Arc::clone(&old.note);
+                    self.notes.insert(catalog.id.clone(), old);
+                    return note;
+                }
+                let note = Arc::new(IndexNote {
+                    note_id: catalog.id.clone(),
+                    record_id: nonempty_frontmatter(source, "id"),
+                    record_type: nonempty_frontmatter(source, "type"),
+                    section: catalog.section.clone(),
+                    section_label: catalog.section_label.clone(),
+                    relative_path: catalog.relative_path.clone(),
+                    source_file: catalog.source_file.clone(),
+                    route: catalog.route.clone(),
+                    title: catalog.title.clone(),
+                    excerpt: catalog.excerpt.clone(),
+                    compiled_markdown: content.content.clone(),
+                    search_text: compiled.search_text.clone(),
+                    source_revision: source_projection_revision(source),
+                    source_line_offset: compiled.content_line_offset,
+                    modified_at: catalog.modified_at.clone(),
+                    word_count: catalog.word_count,
+                    reading_minutes: catalog.reading_minutes,
+                    pinned: catalog.pinned,
+                    status: catalog.status.clone(),
+                    avatar_url: catalog.avatar_url.clone(),
+                    content_path: catalog.content_path.clone(),
+                    sidebar: catalog.sidebar.clone(),
+                    tags: catalog.tags.clone(),
+                    aliases: catalog.aliases.clone(),
+                    headings: content.headings.clone(),
+                    backlinks: content.backlinks.clone(),
+                    frontmatter: source.frontmatter.clone(),
+                });
+                self.notes.insert(
+                    catalog.id.clone(),
+                    ProjectedNote {
+                        source: Arc::downgrade(source),
+                        compiled: Arc::downgrade(compiled),
+                        note: Arc::clone(&note),
+                    },
+                );
+                note
             })
-        })
-        .collect::<Vec<_>>();
+            .collect::<Vec<_>>();
 
-    let mut links = compilation
-        .note_resources
-        .iter()
-        .flat_map(|resource| {
-            let source_note_id = &resource.content.id;
-            let outgoing = resource
-                .content
-                .outgoing_note_ids
-                .iter()
-                .map(|target| IndexLink {
-                    source_note_id: source_note_id.clone(),
-                    target_note_id: target.clone(),
-                    kind: IndexLinkKind::Outgoing,
-                    source_line: None,
-                });
-            let related = resource
-                .content
-                .related_note_ids
-                .iter()
-                .map(|target| IndexLink {
-                    source_note_id: source_note_id.clone(),
-                    target_note_id: target.clone(),
-                    kind: IndexLinkKind::Related,
-                    source_line: None,
-                });
-            outgoing.chain(related)
-        })
-        .collect::<Vec<_>>();
-    links.sort_by(|left, right| {
-        left.source_note_id
-            .cmp(&right.source_note_id)
-            .then_with(|| left.target_note_id.cmp(&right.target_note_id))
-            .then_with(|| left.kind.as_str().cmp(right.kind.as_str()))
-    });
-    links.dedup_by(|left, right| {
-        left.source_note_id == right.source_note_id
-            && left.target_note_id == right.target_note_id
-            && left.kind == right.kind
-    });
+        let mut links = compilation
+            .note_resources
+            .iter()
+            .flat_map(|resource| {
+                let source_note_id = &resource.content.id;
+                let outgoing = resource
+                    .content
+                    .outgoing_note_ids
+                    .iter()
+                    .map(|target| IndexLink {
+                        source_note_id: source_note_id.clone(),
+                        target_note_id: target.clone(),
+                        kind: IndexLinkKind::Outgoing,
+                        source_line: None,
+                    });
+                let related = resource
+                    .content
+                    .related_note_ids
+                    .iter()
+                    .map(|target| IndexLink {
+                        source_note_id: source_note_id.clone(),
+                        target_note_id: target.clone(),
+                        kind: IndexLinkKind::Related,
+                        source_line: None,
+                    });
+                outgoing.chain(related)
+            })
+            .collect::<Vec<_>>();
+        links.sort_by(|left, right| {
+            left.source_note_id
+                .cmp(&right.source_note_id)
+                .then_with(|| left.target_note_id.cmp(&right.target_note_id))
+                .then_with(|| left.kind.as_str().cmp(right.kind.as_str()))
+        });
+        links.dedup_by(|left, right| {
+            left.source_note_id == right.source_note_id
+                && left.target_note_id == right.target_note_id
+                && left.kind == right.kind
+        });
 
-    let source_fingerprint = projection_fingerprint(&notes, &links);
-    let entities = build_index_entities(
-        &compilation.knowledge_base.tasks,
-        &compilation.knowledge_base.calendar_events,
-        &compilation.relationship_graph,
-    );
-    IndexProjection {
-        schema_version: INDEX_PROJECTION_SCHEMA_VERSION,
-        generated_at: compilation.knowledge_base.generated_at.clone(),
-        source_fingerprint,
-        stats: compilation.stats.clone(),
-        sections: compilation.knowledge_base.sections.clone(),
-        notes,
-        links,
-        domain: IndexDomainData {
-            relationship_graph: compilation.relationship_graph.as_ref().clone(),
-            tasks: compilation.knowledge_base.tasks.clone(),
-            calendar_events: compilation.knowledge_base.calendar_events.clone(),
-            entities,
-        },
+        let source_fingerprint = projection_fingerprint(&notes, &links);
+        let entities = build_index_entities(
+            &compilation.knowledge_base.tasks,
+            &compilation.knowledge_base.calendar_events,
+            &compilation.relationship_graph,
+        );
+        IndexProjection {
+            schema_version: INDEX_PROJECTION_SCHEMA_VERSION,
+            generated_at: compilation.knowledge_base.generated_at.clone(),
+            source_fingerprint,
+            stats: compilation.stats.clone(),
+            sections: compilation.knowledge_base.sections.clone(),
+            notes,
+            links,
+            domain: IndexDomainData {
+                relationship_graph: compilation.relationship_graph.as_ref().clone(),
+                tasks: compilation.knowledge_base.tasks.clone(),
+                calendar_events: compilation.knowledge_base.calendar_events.clone(),
+                entities,
+            },
+        }
     }
 }
 
@@ -368,7 +390,7 @@ impl IndexProjection {
             generated_at: self.generated_at.clone(),
             sections: self.sections.clone(),
             folders: Vec::new(),
-            notes: self.notes.iter().map(IndexNote::catalog_note).collect(),
+            notes: self.notes.iter().map(|n| n.catalog_note()).collect(),
             calendar_events: self.domain.calendar_events.clone(),
             tasks: self.domain.tasks.clone(),
         }
@@ -487,7 +509,7 @@ fn source_projection_revision(note: &SourceNote) -> String {
     format!("{:x}", digest.finalize())
 }
 
-fn projection_fingerprint(notes: &[IndexNote], links: &[IndexLink]) -> String {
+fn projection_fingerprint(notes: &[Arc<IndexNote>], links: &[IndexLink]) -> String {
     let mut digest = Sha256::new();
     digest.update(INDEX_PROJECTION_SCHEMA_VERSION.to_le_bytes());
     for note in notes {
@@ -535,8 +557,23 @@ mod tests {
         .unwrap();
 
         let compilation = compile_library(&CompileOptions::new(&library, root.path())).unwrap();
-        let first = build_index_projection(&compilation);
-        let second = build_index_projection(&compilation);
+        let mut cache = ProjectionCache::default();
+        let first = cache.project(&compilation);
+        let second = cache.project(&compilation);
+        assert!(Arc::ptr_eq(&first.notes[0], &second.notes[0]));
+        fs::write(
+            library.join("notes/second.md"),
+            "# Żółty second\n\nA revision.\n",
+        )
+        .unwrap();
+        let edited =
+            crate::compile_changed_sources(&compilation, &["notes/second.md".into()]).unwrap();
+        let third = cache.project(&edited);
+        assert_ne!(third.source_fingerprint, first.source_fingerprint);
+        assert_eq!(
+            serde_json::to_value(&third).unwrap(),
+            serde_json::to_value(build_index_projection(&edited)).unwrap()
+        );
 
         assert_eq!(first.schema_version, INDEX_PROJECTION_SCHEMA_VERSION);
         assert_eq!(first.notes.len(), 2);

@@ -11,13 +11,6 @@ pub struct RecoverySummary {
     pub unavailable: usize,
 }
 
-/// Earlier browser replicas exported a JSON object. Only the outbox holds
-/// unsent edits. Discard cached entries, cursor and server-side conflicts.
-#[derive(serde::Deserialize)]
-struct LocalChanges {
-    pending: Vec<Change>,
-}
-
 fn read_changes(archive: &Path, source: &Path) -> Result<HashMap<String, Change>> {
     let mut latest = HashMap::<String, Change>::new();
     let mut operations = HashSet::new();
@@ -46,34 +39,14 @@ fn read_changes(archive: &Path, source: &Path) -> Result<HashMap<String, Change>
         Ok(())
     };
 
-    if archive
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
-    {
-        let file = File::open(archive)?;
-        let export: LocalChanges = serde_json::from_reader(BufReader::new(file))
-            .context("Choose a JSON file created with Export local changes")?;
-        for change in export.pending {
-            ensure!(
-                change
-                    .entry
-                    .as_ref()
-                    .is_some_and(|e| matches!(e.content, Content::Text { .. })),
-                "Expected a pending text edit"
-            );
-            record(change)?;
-        }
-        return Ok(latest);
-    }
-
-    ensure!(
-        is_project(archive),
-        "Choose a .castle recovery archive or JSON export"
-    );
+    ensure!(is_project(archive), "Choose a .castle recovery archive");
     {
         // Do not reclaim, checkpoint, or sync the user's archive.
         let project = Project::connect(archive, false)?;
-        ensure!(!project.sync_enabled, "Choose an exported recovery archive");
+        ensure!(
+            project.sync_endpoint.is_none(),
+            "Choose an exported recovery archive"
+        );
         project.extract(source, false)?;
     }
     let log = File::open(source.join("recovery/changes.ndjson"))

@@ -1,4 +1,4 @@
-pub const INDEX_SCHEMA_VERSION: u32 = 6;
+pub const INDEX_SCHEMA_VERSION: u32 = 7;
 
 pub const INDEX_SCHEMA: &str = r#"
 PRAGMA foreign_keys = ON;
@@ -20,8 +20,6 @@ CREATE TABLE notes (
   title TEXT NOT NULL,
   excerpt TEXT NOT NULL,
   compiled_markdown TEXT NOT NULL,
-  search_text TEXT NOT NULL,
-  normalized_search_text TEXT NOT NULL,
   source_revision TEXT NOT NULL,
   projection_digest TEXT NOT NULL,
   source_line_offset INTEGER NOT NULL,
@@ -33,6 +31,7 @@ CREATE TABLE notes (
   frontmatter_json TEXT NOT NULL
 );
 
+CREATE INDEX notes_digests ON notes(note_id, projection_digest);
 CREATE INDEX notes_record_id ON notes(record_id);
 CREATE INDEX notes_record_type ON notes(record_type);
 CREATE INDEX notes_section ON notes(section);
@@ -76,11 +75,8 @@ CREATE INDEX note_links_target ON note_links(target_note_id, kind);
 
 CREATE TABLE search_documents (
   note_id TEXT PRIMARY KEY REFERENCES notes(note_id) ON DELETE CASCADE,
-  title TEXT NOT NULL,
   aliases TEXT NOT NULL,
   tags TEXT NOT NULL,
-  headings TEXT NOT NULL,
-  body TEXT NOT NULL,
   normalized_text TEXT NOT NULL
 );
 

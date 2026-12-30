@@ -196,18 +196,11 @@ async fn pair_from_loopback_sync_over_iroh_reconnect_and_revoke() -> Result<()> 
                 // can receive another snapshot, even an empty one.
                 assert!(subscription.join().unwrap().is_err());
                 assert!(castle_sync::is_unauthorized(&phone.projects().unwrap_err()));
-                let watch = Rpc::WatchPresence {
-                    project: "a".repeat(32),
-                    after: None,
-                };
+                let project = "a".repeat(32);
                 assert!(castle_sync::is_unauthorized(
-                    &phone.call::<castle_sync::PresencePage>(&watch).unwrap_err()
+                    &first_page(&phone, &project).unwrap_err()
                 ));
-                assert!(
-                    host.call::<castle_sync::PresencePage>(&watch)?
-                        .peers
-                        .is_empty()
-                );
+                assert!(first_page(&host, &project)?.peers.is_empty());
                 Ok(())
             })
             .await??;
@@ -314,61 +307,82 @@ fn stream_pair(host: Arc<Client>, phone: Arc<Client>) -> Result<()> {
         assert_eq!(peers[0].view, drawing(last));
     }
     drop(updates);
-    assert!(writer.join().unwrap()?);
+    writer.join().unwrap()?;
     assert!(next()?.is_empty());
-    assert!(reader.join().unwrap()?);
+    reader.join().unwrap()?;
     Ok(())
 }
 
-/// Exercise the same watch + owner wake loop that drives the two open apps.
+fn first_page(client: &Client, project: &str) -> Result<castle_sync::PresencePage> {
+    let mut snapshot = None;
+    client.subscribe_presence(project, |page| {
+        snapshot = Some(page);
+        false
+    })?;
+    snapshot.context("Missing presence page")
+}
+
+/// Exercise the same stream and owner wake loop that drive the two open apps.
 /// These disposable clients never touch the user's Keychain.
 fn live_pair(host: Arc<Client>, ipad: Arc<Client>) -> Result<()> {
     use castle_project::{CloudPoller, Library, Project, SyncUpdate};
-    use castle_sync::{LiveView, NoteCaret, PresencePage};
+    use castle_sync::{InkKind, LiveStroke, LiveView, NoteCaret};
     use std::{fs, sync::mpsc};
 
     let project = "a".repeat(32);
-    let watch = |after| Rpc::WatchPresence {
-        project: project.clone(),
-        after,
+    let subscribe = |client: Arc<Client>| {
+        let project = project.clone();
+        let (send, receive) = mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            client.subscribe_presence(&project, |page| {
+                let renamed = page.peers.iter().any(|peer| peer.label == "Sam");
+                send.send(page).is_ok() && !renamed
+            })
+        });
+        (reader, receive)
     };
-    let initial: PresencePage = host.call(&watch(None))?;
-    assert!(initial.peers.is_empty());
-    let first = serde_json::json!({"id":"stroke","kind":"pen","points":"10,20 30,40","color":"#55bbff","version":1,"width":2});
+    let publish = |client: Arc<Client>| {
+        let project = project.clone();
+        let (send, mut receive) = tokio::sync::mpsc::unbounded_channel();
+        let writer = std::thread::spawn(move || {
+            client.publish_presence(&project, async || receive.recv().await)
+        });
+        (writer, send)
+    };
+    let (reader, pages) = subscribe(host.clone());
+    let next = || pages.recv_timeout(Duration::from_secs(3));
+    assert!(next()?.peers.is_empty());
     let drawing = LiveView::Canvas {
         path: "test.canvas".into(),
         cursor: Some((30., 40.)),
-        ink: vec![serde_json::from_value(first.clone())?],
+        ink: vec![Arc::new(LiveStroke {
+            id: "stroke".into(),
+            kind: InkKind::Pen,
+            width: 2.,
+            color: 0x55bbff,
+            points: vec![(10., 20.), (30., 40.)],
+            nibs: Vec::new(),
+        })],
     };
-    let present = |session: &str, view| Rpc::Present {
-        project: project.clone(),
-        session: session.repeat(32),
-        view,
-    };
-    // A watch woken by a peer has no dependency on the durable cursor.
-    let pending = watch(Some(initial.version));
-    let reader = host.clone();
-    let (send, receive) = mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = send.send(reader.call::<PresencePage>(&pending));
-    });
-    ipad.call::<bool>(&present("1", Some(drawing.clone())))?;
-    let preview = receive.recv_timeout(Duration::from_secs(2))??;
+    let (writer, updates) = publish(ipad.clone());
+    updates.send(Some(drawing.clone()))?;
+    let preview = next()?;
     assert_eq!(preview.peers.len(), 1);
     assert_eq!(preview.peers[0].view, drawing);
     assert_eq!(preview.peers[0].label, "iPhone");
     let devices: Vec<DeviceInfo> = host.call(&Rpc::Devices)?;
     let phone = devices.iter().find(|d| d.label == "iPhone").unwrap();
-    assert_eq!(phone.online, Some(true));
+    assert!(phone.online);
     assert_eq!(phone.peer_id(&project), preview.peers[0].id);
     ipad.call::<bool>(&Rpc::RenameDevice { name: "Sam".into() })?;
-    ipad.call::<bool>(&present("1", Some(drawing.clone())))?;
-    let renamed: PresencePage = host.call(&watch(None))?;
+    updates.send(Some(drawing))?;
+    let renamed = next()?;
     assert_ne!(renamed.version, preview.version);
     assert_eq!(renamed.peers[0].id, preview.peers[0].id);
     assert_eq!(renamed.peers[0].label, "Sam");
     assert_eq!(renamed.peers[0].device.as_deref(), Some("iPhone"));
-    assert!(ipad.call::<PresencePage>(&watch(None))?.peers.is_empty());
+    reader.join().unwrap()?;
+    assert!(first_page(&ipad, &project)?.peers.is_empty());
     let note = LiveView::Note {
         id: "notes/mobile".into(),
         caret: Some(NoteCaret {
@@ -378,8 +392,17 @@ fn live_pair(host: Arc<Client>, ipad: Arc<Client>) -> Result<()> {
             upstream: false,
         }),
     };
-    host.call::<bool>(&present("2", Some(note.clone())))?;
-    assert_eq!(ipad.call::<PresencePage>(&watch(None))?.peers[0].view, note);
+    let (desktop_writer, notes) = publish(host.clone());
+    notes.send(Some(note.clone()))?;
+    let mut seen = None;
+    ipad.subscribe_presence(&project, |page| {
+        seen = page.peers.into_iter().next();
+        seen.is_none()
+    })?;
+    assert_eq!(seen.context("Missing note")?.view, note);
+    drop((updates, notes));
+    writer.join().unwrap()?;
+    desktop_writer.join().unwrap()?;
     let history: Vec<castle_sync::Revision> = ipad.call(&Rpc::Pull {
         project: project.clone(),
         after: 0,
@@ -430,6 +453,7 @@ fn live_pair(host: Arc<Client>, ipad: Arc<Client>) -> Result<()> {
         pollers[device].tick(&mut libraries[device])?;
         assert!(pollers[device].error.is_none());
     }
+    let first = serde_json::json!({"id":"stroke","kind":"pen","points":"10,20 30,40","color":"#55bbff","version":1,"width":2});
     let board = serde_json::json!({"nodes":[],"edges":[],"castleDrawings":[first]}).to_string();
     for (writer, path, source) in [
         (0, "canvas/fresh.canvas", r#"{"nodes":[],"edges":[]}"#),

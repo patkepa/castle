@@ -2,7 +2,7 @@
 //! upgrade its own streams without blocking uploads or revision watches.
 use std::{sync::OnceLock, time::Duration};
 
-use super::presence_stream::Protocol;
+use super::presence_stream;
 use anyhow::{Context, Result, ensure};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{Request, body::Bytes};
@@ -19,7 +19,9 @@ use tokio::{
     sync::{Mutex, OnceCell},
 };
 
-pub const ALPN: &[u8] = b"castle/sync/1";
+pub const ALPN: &[u8] = b"castle/sync/2";
+pub const SYNC_PATH: &str = "/v2/sync";
+pub const CHUNK_PREFIX: &str = "/v2/chunks/";
 
 /// Phone builds can select dedicated home relays. A server may also
 /// override the build default without changing its ID or any pairing link.
@@ -153,11 +155,17 @@ async fn handshake(
     Ok(client)
 }
 
+pub(super) enum Route {
+    Json,
+    Presence,
+    Chunk { path: String, upload: bool },
+}
+
 async fn request(
     id: EndpointId,
     credential: &str,
     data: Vec<u8>,
-    upgrade: bool,
+    route: Route,
     used: &mut Option<usize>,
 ) -> Result<hyper::Response<hyper::body::Incoming>> {
     let local = LOCAL
@@ -178,17 +186,21 @@ async fn request(
         let (send, recv) = conn.open_bi().await?;
         handshake(tokio::io::join(recv, send)).await?
     };
-    let mut request = Request::post("/v1/sync")
-        .header("host", "castle")
-        .header("content-type", "application/json")
-        .header("authorization", format!("Bearer {credential}"));
-    if upgrade {
-        // V1 hosts inspect only the first Upgrade header. Offer both in a
-        // single handshake so they can still stream without a retry.
+    let mut request = match &route {
+        Route::Chunk { path, upload } => if *upload {
+            Request::put(path.as_str())
+        } else {
+            Request::get(path.as_str())
+        }
+        .header("content-type", "application/octet-stream"),
+        _ => Request::post(SYNC_PATH).header("content-type", "application/json"),
+    }
+    .header("host", "castle")
+    .header("authorization", format!("Bearer {credential}"));
+    if matches!(route, Route::Presence) {
         request = request
             .header("connection", "upgrade")
-            .header("upgrade", Protocol::Json.name())
-            .header("upgrade", Protocol::Protobuf.name());
+            .header("upgrade", presence_stream::PROTOCOL);
     }
     Ok(client
         .send_request(request.body(Full::new(Bytes::from(data)))?)
@@ -206,8 +218,8 @@ fn redial(used: Option<usize>) {
 
 pub(super) async fn upgrade(
     client: &super::Client,
-    hello: super::Request,
-) -> Result<Option<(Protocol, TokioIo<hyper::upgrade::Upgraded>)>> {
+    hello: presence_stream::Handshake,
+) -> Result<TokioIo<hyper::upgrade::Upgraded>> {
     ensure!(
         super::valid_id(&client.credential, 64),
         "Invalid device credential"
@@ -218,23 +230,18 @@ pub(super) async fn upgrade(
             client.peer,
             &client.credential,
             serde_json::to_vec(&hello)?,
-            true,
+            Route::Presence,
             &mut used,
         )
         .await?;
-        match response.status().as_u16() {
-            101 => {
-                let protocol = Protocol::negotiate(response.headers())
-                    .context("Unsupported presence protocol")?;
-                Ok(Some((
-                    protocol,
-                    TokioIo::new(hyper::upgrade::on(response).await?),
-                )))
-            }
-            // Older hosts answer the ordinary Present or WatchPresence RPC.
-            200 => Ok(None),
-            status => Err(super::Refused(status).into()),
+        if response.status() != hyper::StatusCode::SWITCHING_PROTOCOLS {
+            return Err(super::Refused(response.status().as_u16()).into());
         }
+        ensure!(
+            presence_stream::is_upgrade(response.headers()),
+            "Unsupported presence protocol"
+        );
+        Ok(TokioIo::new(hyper::upgrade::on(response).await?))
     })
     .await
     .context("Presence handshake timed out")
@@ -253,6 +260,7 @@ pub(super) fn call(
     data: Vec<u8>,
     deadline: Duration,
     limit: usize,
+    route: Route,
 ) -> Result<Bytes> {
     ensure!(
         super::valid_id(credential, 64),
@@ -263,7 +271,7 @@ pub(super) fn call(
     runtime()?.spawn(async move {
         let mut used = None;
         let result = tokio::time::timeout(deadline, async {
-            let response = request(id, &credential, data, false, &mut used).await?;
+            let response = request(id, &credential, data, route, &mut used).await?;
             let status = response.status().as_u16();
             let data = Limited::new(response.into_body(), limit)
                 .collect()

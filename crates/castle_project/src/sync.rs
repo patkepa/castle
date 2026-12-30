@@ -3,20 +3,8 @@
 use super::*;
 
 impl Project {
-    pub fn sync_endpoint(&self) -> Result<Option<String>> {
-        if !self.sync_enabled {
-            return Ok(None);
-        }
-        self.rt.block_on(async {
-            let row = self
-                .db
-                .query("SELECT endpoint FROM sync_state WHERE singleton=1", ())
-                .await?
-                .next()
-                .await?
-                .context("Missing sync configuration")?;
-            Ok(Some(row.get(0)?))
-        })
+    pub fn sync_endpoint(&self) -> Option<&str> {
+        self.sync_endpoint.as_deref()
     }
 
     pub fn enable_sync(&mut self, endpoint: &str) -> Result<()> {
@@ -24,7 +12,7 @@ impl Project {
             Client::valid_endpoint(endpoint),
             "Pair with an Iroh host first"
         );
-        if let Some(existing) = self.sync_endpoint()? {
+        if let Some(existing) = self.sync_endpoint() {
             ensure!(
                 existing == endpoint,
                 "Project already belongs to another endpoint"
@@ -35,7 +23,7 @@ impl Project {
             self.db.execute("BEGIN IMMEDIATE", ()).await?;
             let result = async {
                 self.db.execute_batch(include_str!("sync.sql")).await?;
-                self.db.execute("INSERT INTO sync_state(singleton,endpoint) VALUES(1,?)", [endpoint]).await?;
+                self.db.execute("UPDATE project SET endpoint=?", [endpoint]).await?;
                 self.db.execute("INSERT INTO sync_entry SELECT path,lower(hex(randomblob(16))),lower(hex(randomblob(16))) FROM entry", ()).await?;
                 let mut rows = self.db.query("SELECT path FROM entry", ()).await?;
                 let mut drawings = Vec::new();
@@ -49,14 +37,13 @@ impl Project {
                 }
                 self.db.execute("INSERT INTO sync_change(operation,identity,path,kind,size,digest,source)
                     SELECT s.head,s.identity,e.path,e.kind,e.size,e.digest,e.source FROM entry e JOIN sync_entry s ON s.path=e.path ORDER BY e.path", ()).await?;
-                self.db.execute("UPDATE project SET version=2", ()).await?;
                 self.db.execute("COMMIT", ()).await?;
                 Ok::<_, anyhow::Error>(())
             }.await;
             if result.is_err() { let _ = self.db.execute("ROLLBACK", ()).await; }
             result
         })?;
-        self.sync_enabled = true;
+        self.sync_endpoint = Some(endpoint.to_owned());
         self.checkpoint()
     }
 
@@ -66,7 +53,7 @@ impl Project {
         previous_path: &str,
         deleted: bool,
     ) -> Result<()> {
-        if !self.sync_enabled {
+        if self.sync_endpoint.is_none() {
             return Ok(());
         }
         let prior = self
@@ -121,7 +108,6 @@ impl Project {
     }
 }
 
-use base64::{Engine, engine::general_purpose::STANDARD};
 use castle_sync::{
     Change, Client, Content, Entry, Request, Revision, drawing_identity, validate_change,
 };
@@ -162,7 +148,7 @@ impl Project {
             );
             boundary = Some(page.through);
             if page.revisions.is_empty() {
-                p.rt.block_on(p.db.execute("UPDATE sync_state SET cursor=?", [page.through]))?;
+                p.rt.block_on(p.db.execute("UPDATE project SET cursor=?", [page.through]))?;
                 break;
             }
             ensure!(
@@ -212,7 +198,7 @@ impl Project {
     }
 
     pub fn publish(&mut self, client: &Client, name: &str) -> Result<()> {
-        if let Some(existing) = self.sync_endpoint()? {
+        if let Some(existing) = self.sync_endpoint() {
             ensure!(
                 existing == client.endpoint(),
                 "Project belongs to another server"
@@ -228,7 +214,7 @@ impl Project {
 
     pub fn upload_pending(&self, client: &Client) -> Result<()> {
         ensure!(
-            self.sync_endpoint()?.as_deref() == Some(client.endpoint()),
+            self.sync_endpoint() == Some(client.endpoint()),
             "Choose the project's sync server"
         );
         let id = self.project_id()?;
@@ -240,7 +226,7 @@ impl Project {
         loop {
             let after = self.rt.block_on(async {
                 self.db
-                    .query("SELECT cursor FROM sync_state", ())
+                    .query("SELECT cursor FROM project", ())
                     .await?
                     .next()
                     .await?
@@ -278,7 +264,7 @@ impl Project {
     async fn apply_page(
         &self,
         page: &[Revision],
-        worktree: Option<(&Path, &Path)>,
+        worktree: Option<(&Library, &Path)>,
     ) -> Result<SyncUpdate> {
         let mut swapped = None;
         self.db.execute("BEGIN IMMEDIATE", ()).await?;
@@ -321,10 +307,7 @@ impl Project {
             }
             let update = self.materialize_confirmed().await?;
             self.db
-                .execute(
-                    "UPDATE sync_state SET cursor=?",
-                    [page.last().unwrap().cursor],
-                )
+                .execute("UPDATE project SET cursor=?", [page.last().unwrap().cursor])
                 .await?;
             // Acknowledgements can release chunks retained by the outbox.
             self.db.execute("UPDATE cleanup SET pending=1", ()).await?;
@@ -332,21 +315,40 @@ impl Project {
                 self.db
                     .execute("UPDATE project SET revision=revision+1", ())
                     .await?;
-                if let Some((current, staging)) = worktree {
+                if let Some((library, staging)) = worktree {
+                    let current = library.root();
                     // A single replacement can use exactly the same atomic
                     // exchange and rollback as a complete tree, at file scope.
                     let only = match &update {
                         SyncUpdate::ReplacedFile(path) => Some(path.as_str()),
                         _ => None,
                     };
-                    self.extract_entries(staging, self.marker.is_some(), only, None)
-                        .await?;
+                    self.extract_entries(
+                        staging,
+                        self.marker.is_some(),
+                        only.map_or(Selection::All, Selection::One),
+                        None,
+                        None,
+                    )
+                    .await?;
                     let paths = match only {
                         Some(path) => (current.join(path), staging.join(path)),
                         None => (current.to_owned(), staging.to_owned()),
                     };
-                    reconcile_worktree::exchange(&paths.0, &paths.1)?;
-                    swapped = Some(paths);
+                    // A previously unopened note has no file to exchange.
+                    // Link the verified staged file without replacing a collision.
+                    let vacant = library.deferred.contains(&paths.0);
+                    if vacant {
+                        let parent = paths.0.parent().context("Missing note parent")?;
+                        ensure!(
+                            parent.canonicalize()? == parent,
+                            "The note directory has changed"
+                        );
+                        fs::hard_link(&paths.1, &paths.0)?;
+                    } else {
+                        reconcile_worktree::exchange(&paths.0, &paths.1)?;
+                    }
+                    swapped = Some((paths, vacant));
                 }
             }
             self.db.execute("COMMIT", ()).await?;
@@ -355,8 +357,12 @@ impl Project {
         .await;
         if result.is_err() {
             let _ = self.db.execute("ROLLBACK", ()).await;
-            if let Some((current, staging)) = swapped {
-                reconcile_worktree::exchange(&current, &staging)?;
+            if let Some(((current, staging), vacant)) = swapped {
+                if vacant {
+                    fs::remove_file(current)?;
+                } else {
+                    reconcile_worktree::exchange(&current, &staging)?;
+                }
             }
         }
         result
@@ -488,12 +494,12 @@ impl Project {
         for revision in changed {
             if let Some(entry) = &revision.result {
                 let (kind, size, hash, source) = match &entry.content {
-                    Content::Directory => ("directory", 0, None, None),
+                    Content::Directory => ("directory", 0, None, turso::Value::Null),
                     Content::Text { source } => (
                         "text",
                         source.len() as i64,
                         Some(castle_sync::digest(source.as_bytes())),
-                        Some(source.as_str()),
+                        storage::encode_text(source.clone())?,
                     ),
                     Content::Binary {
                         size,
@@ -508,7 +514,12 @@ impl Project {
                                 )
                                 .await?;
                         }
-                        ("binary", i64::try_from(*size)?, Some(digest.clone()), None)
+                        (
+                            "binary",
+                            i64::try_from(*size)?,
+                            Some(digest.clone()),
+                            turso::Value::Null,
+                        )
                     }
                 };
                 self.db
@@ -546,9 +557,15 @@ pub(super) async fn pending(db: &Connection, after: i64) -> Result<Option<(i64, 
     let content = match kind.as_str() {
         "deleted" => None,
         "directory" => Some(Content::Directory),
-        "text" => Some(Content::Text {
-            source: row.get(8)?,
-        }),
+        "text" => {
+            let source =
+                storage::decode_text(row.get_value(8)?, u64::try_from(row.get::<i64>(6)?)?)?;
+            ensure!(
+                castle_sync::digest(source.as_bytes()) == row.get::<String>(7)?,
+                "Corrupt pending text"
+            );
+            Some(Content::Text { source })
+        }
         "binary" => {
             let digest = row.get::<String>(7)?;
             let mut rows = db
@@ -594,33 +611,6 @@ fn allow_read_only(upload: Result<()>) -> Result<()> {
         Err(error) if castle_sync::is_forbidden(&error) => Ok(()),
         result => result,
     }
-}
-
-async fn forget_identity(db: &Connection, identity: &str) -> Result<()> {
-    let row = db
-        .query("SELECT lower(hex(randomblob(16)))", ())
-        .await?
-        .next()
-        .await?
-        .context("Missing identity")?;
-    let fresh = row.get::<String>(0)?;
-    db.execute("BEGIN IMMEDIATE", ()).await?;
-    let result = async {
-        for statement in [
-            "UPDATE sync_change SET identity=? WHERE identity=?",
-            "UPDATE sync_entry SET identity=? WHERE identity=?",
-        ] {
-            db.execute(statement, params![fresh.as_str(), identity])
-                .await?;
-        }
-        db.execute("COMMIT", ()).await?;
-        Ok::<_, anyhow::Error>(())
-    }
-    .await;
-    if result.is_err() {
-        let _ = db.execute("ROLLBACK", ()).await;
-    }
-    result
 }
 
 fn upload(
@@ -669,31 +659,14 @@ fn upload(
                             .get::<Vec<u8>>(0)
                             .map_err(anyhow::Error::from)
                     })?;
-                    let _: bool = client.call(&Request::PutChunk {
-                        project: id.to_owned(),
-                        digest: hash,
-                        data: STANDARD.encode(bytes),
-                    })?;
+                    client.put_chunk(id, &hash, bytes)?;
                 }
             }
         }
-        let started = change.entry.as_ref().filter(|_| change.parent.is_none());
-        let shared = started
-            .and_then(|entry| drawing_identity(&entry.path))
-            .filter(|identity| *identity == change.identity);
-        let push = Request::Push {
+        let accepted: Revision = client.call(&Request::Push {
             project: id.to_owned(),
             change,
-        };
-        let accepted: Revision = match (client.call(&push), shared) {
-            // A server from before drawings takes this for a broken history.
-            // As an ordinary new file it can at worst be a conflict to review.
-            (Err(error), Some(identity)) if castle_sync::is_rejected(&error) => {
-                rt.block_on(forget_identity(db, &identity))?;
-                continue;
-            }
-            (accepted, _) => accepted?,
-        };
+        })?;
         *last = Some(accepted.change.operation);
         sequence = next;
     }
@@ -738,20 +711,7 @@ async fn stage(db: &Connection, client: &Client, id: &str, page: &[Revision]) ->
                 {
                     continue;
                 }
-                let encoded: String = client.call(&Request::GetChunk {
-                    project: id.to_owned(),
-                    digest: hash.clone(),
-                })?;
-                let bytes = STANDARD.decode(encoded)?;
-                ensure!(
-                    castle_sync::digest(&bytes) == *hash,
-                    "Downloaded chunk failed integrity check"
-                );
-                db.execute(
-                    "INSERT OR IGNORE INTO chunk VALUES(?,?)",
-                    params![hash.as_str(), bytes],
-                )
-                .await?;
+                download_chunk(db, client, id, hash).await?;
             }
         }
     }
@@ -800,7 +760,7 @@ impl Transfer {
 impl Library {
     pub fn sync_status(&self) -> Result<serde_json::Value> {
         let p = &self.project;
-        let endpoint = p.sync_endpoint()?;
+        let endpoint = p.sync_endpoint();
         let Some(endpoint) = endpoint else {
             return Ok(serde_json::json!({"enabled":false}));
         };
@@ -808,7 +768,7 @@ impl Library {
             let mut rows=p.db.query("SELECT DISTINCT task FROM sync_conflict WHERE task IS NOT NULL",()).await?;
             let mut task_ids=Vec::new();
             while let Some(row)=rows.next().await? {task_ids.push(row.get::<String>(0)?);}
-            let row=p.db.query("SELECT cursor,(SELECT count(*) FROM sync_change),(SELECT count(*) FROM sync_conflict) FROM sync_state",()).await?.next().await?.context("Missing sync state")?;
+            let row=p.db.query("SELECT cursor,(SELECT count(*) FROM sync_change),(SELECT count(*) FROM sync_conflict) FROM project",()).await?.next().await?.context("Missing sync state")?;
             Ok(serde_json::json!({"enabled":true,"error":self.cloud_error,"taskConflicts":task_ids,"endpoint":endpoint,"project":p.header_id().await?,"cursor":row.get::<i64>(0)?,"pending":row.get::<i64>(1)?,"conflicts":row.get::<i64>(2)?}))
         })
     }
@@ -816,7 +776,7 @@ impl Library {
         self.commit()?;
         let p = &mut self.project;
         let client = Client::saved(endpoint)?;
-        if let Some(existing) = p.sync_endpoint()? {
+        if let Some(existing) = p.sync_endpoint() {
             ensure!(
                 existing == client.endpoint(),
                 "Already linked to another server"
@@ -837,31 +797,22 @@ impl Library {
     }
     pub fn transfer(&self) -> Result<Option<Transfer>> {
         let p = &self.project;
-        if !p.sync_enabled {
+        let Some(endpoint) = p.sync_endpoint() else {
             return Ok(None);
-        }
+        };
         p.rt.block_on(async {
             let row =
-                p.db.query(
-                    "SELECT endpoint,uuid,cursor FROM sync_state,project WHERE singleton=1",
-                    (),
-                )
-                .await?
-                .next()
-                .await?
-                .context("Missing sync state")?;
-            let endpoint = row.get::<String>(0)?;
-            // Keep a legacy replica and its outbox readable offline. Never
-            // send either to a different host without the owner's choice.
-            if !Client::valid_endpoint(&endpoint) {
-                return Ok(None);
-            }
+                p.db.query("SELECT uuid,cursor FROM project", ())
+                    .await?
+                    .next()
+                    .await?
+                    .context("Missing sync state")?;
             Ok(Some(Transfer {
                 uploaded: p.uploaded.clone(),
                 database: p.database.clone(),
-                endpoint,
-                project: row.get(1)?,
-                cursor: row.get(2)?,
+                endpoint: endpoint.to_owned(),
+                project: row.get(0)?,
+                cursor: row.get(1)?,
             }))
         })
     }
@@ -875,21 +826,22 @@ impl Library {
             return Ok(SyncUpdate::Unchanged);
         }
         self.commit_changes()?;
-        let p = &mut self.project;
+        let p = &self.project;
         let staging = tempfile::tempdir_in(
             self.root
                 .parent()
                 .context("Missing private worktree parent")?,
         )?;
         let update =
-            p.rt.block_on(p.apply_page(page, Some((&self.root, staging.path()))))?;
+            p.rt.block_on(p.apply_page(page, Some((self, staging.path()))))?;
         match &update {
             SyncUpdate::Unchanged => {}
-            SyncUpdate::ReplacedFile(path) => {
-                self.known
-                    .insert(path.clone(), Stamp::read(&self.root.join(path))?);
+            SyncUpdate::ReplacedFile(path) => self.record_materialized(path)?,
+            SyncUpdate::Rebuilt => {
+                self.deferred.clear();
+                self.deferred_folders.clear();
+                self.known = scan(&self.root)?;
             }
-            SyncUpdate::Rebuilt => self.known = scan(&self.root)?,
         }
         // The cursor and files have already advanced. Publish this update
         // even if an active reader delays checkpointing the journal.
@@ -1090,8 +1042,6 @@ impl CloudPoller {
                     },
                 )?);
             }
-            // The durable outbox is untouched if a legacy address has no
-            // transfer. Consume the wake so the owner can still go idle.
             library.upload_requested = false;
         }
         Ok(SyncUpdate::Unchanged)
@@ -1100,7 +1050,10 @@ impl CloudPoller {
 
 pub(super) async fn fetch_chunk(db: &Connection, hash: &str) -> Result<Vec<u8>> {
     let config = db
-        .query("SELECT endpoint,uuid FROM sync_state,project", ())
+        .query(
+            "SELECT endpoint,uuid FROM project WHERE endpoint IS NOT NULL",
+            (),
+        )
         .await?
         .next()
         .await?
@@ -1119,15 +1072,7 @@ async fn download_chunk(
     project: &str,
     hash: &str,
 ) -> Result<Vec<u8>> {
-    let encoded: String = client.call(&Request::GetChunk {
-        project: project.into(),
-        digest: hash.into(),
-    })?;
-    let bytes = STANDARD.decode(encoded)?;
-    ensure!(
-        bytes.len() <= CHUNK && castle_sync::digest(&bytes) == hash,
-        "Invalid attachment chunk"
-    );
+    let bytes = client.get_chunk(project, hash)?;
     db.execute(
         "INSERT OR IGNORE INTO chunk VALUES(?,?)",
         params![hash, bytes.clone()],
@@ -1137,12 +1082,12 @@ async fn download_chunk(
 }
 impl Project {
     pub fn keep_offline(&self, path: &str) -> Result<()> {
-        let endpoint = self.sync_endpoint()?.context("Enable sync first")?;
-        self.keep_offline_with(&Client::saved(&endpoint)?, path)
+        let endpoint = self.sync_endpoint().context("Enable sync first")?;
+        self.keep_offline_with(&Client::saved(endpoint)?, path)
     }
     pub fn keep_offline_with(&self, client: &Client, path: &str) -> Result<()> {
         ensure!(
-            self.sync_endpoint()?.as_deref() == Some(client.endpoint()),
+            self.sync_endpoint() == Some(client.endpoint()),
             "Choose the project's sync server"
         );
         let project = self.project_id()?;
@@ -1197,7 +1142,7 @@ impl Library {
     /// include. Preserve their manifests and all available edits even offline.
     pub fn export_pending(&self, destination: &Path) -> Result<usize> {
         let p = &self.project;
-        ensure!(p.sync_enabled, "Choose a synced project");
+        ensure!(p.sync_endpoint.is_some(), "Choose a synced project");
         destination_parent(destination)?;
         let dir = tempfile::tempdir()?;
         let root = dir.path();

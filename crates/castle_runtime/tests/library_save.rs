@@ -29,6 +29,244 @@ fn wait_for_snapshot(events: &Receiver<RuntimeEvent>) -> Result<Arc<AppSnapshot>
 }
 
 #[test]
+#[ignore = "generates 50 MiB of binary payloads with image paths"]
+fn measure_image_project_storage() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let source = temp.path().join("source");
+    let assets = source.join("assets");
+    fs::create_dir_all(&assets)?;
+    fs::create_dir_all(source.join("notes"))?;
+    for i in 0..100 {
+        fs::write(
+            source.join(format!("notes/n-{i}.md")),
+            format!("# Note {i}\n"),
+        )?;
+    }
+    // Measure extraction separately from image decoding.
+    for i in 0..128 {
+        fs::write(
+            assets.join(format!("photo-{i}.webp")),
+            vec![i as u8; 400 * 1024],
+        )?;
+    }
+    let project = temp.path().join("images.castle");
+    import_project(&source, &project)?;
+    let start = Instant::now();
+    let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
+        &project,
+        temp.path(),
+        temp.path().join("cache"),
+    ));
+    let snapshot = wait_for_snapshot(&events)?;
+    let open = start.elapsed();
+    let sizes = fs::read_dir(snapshot.library_root().join("assets"))?
+        .map(|entry| Ok(entry?.metadata()?.len()))
+        .collect::<Result<Vec<_>>>()?;
+    assert_eq!(sizes.len(), 128);
+    let markers = sizes.iter().sum::<u64>();
+    assert!(markers < 128 * 256);
+    let start = Instant::now();
+    let photo = snapshot.asset_path("/assets/photo-5.webp").unwrap();
+    assert_eq!(fs::read(photo)?, vec![5; 400 * 1024]);
+    eprintln!(
+        "project {} B, open {open:?}, working image files {markers} B, first image {:?}",
+        project.metadata()?.len(),
+        start.elapsed()
+    );
+    session.shutdown();
+    let mut library = castle_project::Library::open(&project)?;
+    for i in 16..128 {
+        fs::remove_file(library.root().join(format!("assets/photo-{i}.webp")))?;
+    }
+    let copy = temp.path().join("copy.castle");
+    library.save_copy(&copy)?;
+    let report = castle_project::Project::inspect(&copy)?;
+    assert_eq!(report.local_chunk_bytes, 16 * 400 * 1024);
+    eprintln!(
+        "copy after removing 112 of 128 images {} B",
+        report.file_bytes
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "generates about 50 MiB of Markdown and two local search generations"]
+fn measure_large_project_storage() -> Result<()> {
+    fn tree_size(root: &std::path::Path) -> Result<u64> {
+        let mut bytes = 0;
+        for entry in fs::read_dir(root)? {
+            let entry = entry?;
+            bytes += if entry.file_type()?.is_dir() {
+                tree_size(&entry.path())?
+            } else {
+                entry.metadata()?.len()
+            };
+        }
+        Ok(bytes)
+    }
+
+    let temp = tempfile::tempdir()?;
+    let source = temp.path().join("source");
+    let folder = source.join("notes");
+    fs::create_dir_all(&folder)?;
+    let words = include_str!("../../../ARCHITECTURE.md")
+        .split_whitespace()
+        .filter(|s| s.chars().all(char::is_alphanumeric))
+        .collect::<Vec<_>>();
+    for i in 0..10_000 {
+        let mut text = format!("# Note {i}\n\n");
+        for word in words.iter().cycle().skip(i % words.len()) {
+            text.push_str(word);
+            text.push(' ');
+            if text.len() >= 5_240 {
+                break;
+            }
+        }
+        fs::write(folder.join(format!("note-{i}.md")), text)?;
+    }
+    let project = temp.path().join("large.castle");
+    let cache = temp.path().join("cache");
+    import_project(&source, &project)?;
+    eprintln!(
+        "Markdown {} B, project {} B",
+        tree_size(&source)?,
+        project.metadata()?.len()
+    );
+    for warm in [false, true] {
+        let start = Instant::now();
+        let (session, events) =
+            LibrarySession::spawn(LibrarySessionOptions::new(&project, temp.path(), &cache));
+        let snapshot = wait_for_snapshot(&events)?;
+        assert_eq!(snapshot.notes.len(), 10_000);
+        eprintln!(
+            "warm={warm}, open {:?}, working files {} B",
+            start.elapsed(),
+            tree_size(snapshot.library_root())?
+        );
+        if !warm {
+            let client = session.client();
+            let start = Instant::now();
+            client.prepare_search_index(&snapshot)?;
+            let initial = start.elapsed();
+            let mut note = client.read_source("notes/note-0")?;
+            let mut times = Vec::new();
+            let mut snapshot = snapshot;
+            for i in 0..5 {
+                let input = SaveSourceInput {
+                    note_id: note.note_id.clone(),
+                    source_file: note.source_file.clone(),
+                    expected_revision: note.revision,
+                    markdown: format!("# Note 0\n\nUpdated {i}.\n"),
+                };
+                let start = Instant::now();
+                note.revision = client.save_source(input)?.revision;
+                snapshot = wait_for_snapshot(&events)?;
+                times.push(start.elapsed());
+            }
+            times.sort_unstable();
+            let start = Instant::now();
+            client.prepare_search_index(&snapshot)?;
+            eprintln!(
+                "median edit {:?}, index initial {initial:?}, update {:?}, search cache {} B",
+                times[2],
+                start.elapsed(),
+                tree_size(&cache.join("knowledge"))?
+            );
+        }
+        let start = Instant::now();
+        session.shutdown();
+        eprintln!(
+            "shutdown {:?}, derived cache {} B",
+            start.elapsed(),
+            tree_size(&cache.join("compiled"))?
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn large_sessions_extract_only_edited_notes_and_recover_from_a_damaged_cache() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let source = temp.path().join("source");
+    let folder = source.join("notes/group");
+    fs::create_dir_all(&folder)?;
+    for i in 0..520 {
+        fs::write(
+            folder.join(format!("note-{i}.md")),
+            format!("# Note {i}\n\nOriginal content {i}.\n"),
+        )?;
+    }
+    let project = temp.path().join("library.castle");
+    let cache = temp.path().join("cache");
+    import_project(&source, &project)?;
+    let open = || LibrarySession::spawn(LibrarySessionOptions::new(&project, temp.path(), &cache));
+    let (session, events) = open();
+    let first = wait_for_snapshot(&events)?;
+    let group = first.library_root().join("notes/group");
+    let count = |s: &AppSnapshot| {
+        s.folders
+            .iter()
+            .find(|f| f.directory == ["group"])
+            .unwrap()
+            .entry_count
+    };
+    assert_eq!(first.notes.len(), 520);
+    assert_eq!(count(&first), 520);
+    assert_eq!(fs::read_dir(&group)?.count(), 0);
+    let client = session.client();
+    client.prepare_search_index(&first)?;
+    let note = client.read_source("notes/group/note-0")?;
+    assert!(note.markdown.contains("Original content 0"));
+    let input = SaveSourceInput {
+        note_id: note.note_id,
+        source_file: note.source_file,
+        expected_revision: note.revision,
+        markdown: "# Note 0\n\nThe updated text.\n".into(),
+    };
+    client.save_source(input.clone())?;
+    let changed = wait_for_snapshot(&events)?;
+    assert_eq!(count(&changed), 520);
+    assert!(client.save_source(input).is_err());
+    assert_eq!(fs::read_dir(&group)?.count(), 1);
+    let copy = temp.path().join("copy.castle");
+    client.save_project_copy(copy.clone())?;
+    let exported = temp.path().join("exported");
+    castle_project::Project::open(&copy)?.export(&exported)?;
+    assert_eq!(fs::read_dir(exported.join("notes/group"))?.count(), 520);
+    assert_eq!(
+        fs::read(exported.join("notes/group/note-500.md"))?,
+        fs::read(folder.join("note-500.md"))?
+    );
+    session.shutdown();
+    let path = fs::read_dir(cache.join("compiled"))?
+        .next()
+        .unwrap()?
+        .path();
+    for corrupt in [false, true] {
+        if corrupt {
+            fs::write(&path, b"broken cache")?;
+        }
+        let (session, events) = open();
+        let snapshot = wait_for_snapshot(&events)?;
+        assert_eq!(snapshot.notes.len(), 520);
+        assert_eq!(count(&snapshot), 520);
+        assert_eq!(
+            snapshot.fallback_search("updated text", 3)[0].id,
+            "notes/group/note-0"
+        );
+        assert!(
+            session
+                .client()
+                .read_source("notes/group/note-0")?
+                .markdown
+                .contains("updated text")
+        );
+        session.shutdown();
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "generates large portable projects and measures local disk I/O"]
 fn save_one_note_in_a_large_library() -> Result<()> {
     for (count, nested) in [

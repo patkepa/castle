@@ -8,7 +8,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use castle_core::{IndexProjection, normalize_search_text};
+use castle_core::{IndexLink, IndexNote, IndexProjection, normalize_search_text};
 use chrono::{SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -33,6 +33,7 @@ pub struct IndexPublisher {
     options: IndexPublisherOptions,
     publication_lock: Arc<Mutex<()>>,
     resolution_cache: Arc<Mutex<Option<ResolvedIndex>>>,
+    note_cache: Arc<Mutex<HashMap<String, CachedDigest>>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -99,6 +100,7 @@ impl IndexPublisher {
             options,
             publication_lock: Arc::new(Mutex::new(())),
             resolution_cache: Arc::new(Mutex::new(None)),
+            note_cache: Arc::default(),
         })
     }
 
@@ -280,7 +282,13 @@ impl IndexPublisher {
         let started = std::time::Instant::now();
         let directory = self.library_directory();
         create_private_directory(&directory)?;
-        let digests = note_digests(projection)?;
+        let digests = note_digests(
+            projection,
+            &mut *self
+                .note_cache
+                .lock()
+                .map_err(|_| anyhow!("The note digest cache is unavailable"))?,
+        )?;
         // Only copy an already verified immutable generation. Retry staging
         // from scratch for bulk changes, missing files or an unusable base.
         let staged = if let Some(base) = self.cached_current()? {
@@ -392,7 +400,18 @@ async fn stage_generation(
 
 // A source revision alone misses changes in resolved wiki links, metadata
 // and generated text. Include the complete projection and outgoing edges.
-fn note_digests(projection: &IndexProjection) -> Result<HashMap<&str, String>> {
+#[derive(Debug)]
+struct CachedDigest {
+    note: std::sync::Weak<IndexNote>,
+    links: Vec<IndexLink>,
+    digest: String,
+}
+
+fn note_digests<'a>(
+    projection: &'a IndexProjection,
+    cache: &mut HashMap<String, CachedDigest>,
+) -> Result<HashMap<&'a str, String>> {
+    let mut previous = std::mem::take(cache);
     let mut links = HashMap::<_, Vec<_>>::new();
     for link in &projection.links {
         links
@@ -403,12 +422,23 @@ fn note_digests(projection: &IndexProjection) -> Result<HashMap<&str, String>> {
     let mut bytes = Vec::new();
     let mut digests = HashMap::with_capacity(projection.notes.len());
     for note in &projection.notes {
-        bytes.clear();
-        serde_json::to_writer(&mut bytes, &(note, links.get(note.note_id.as_str())))?;
-        digests.insert(
-            note.note_id.as_str(),
-            format!("{:x}", Sha256::digest(&bytes)),
-        );
+        let outgoing = links.get(note.note_id.as_str());
+        let cached = if let Some(old) = previous.remove(&note.note_id)
+            && old.note.as_ptr() == Arc::as_ptr(note)
+            && old.links.iter().eq(outgoing.into_iter().flatten().copied())
+        {
+            old
+        } else {
+            bytes.clear();
+            serde_json::to_writer(&mut bytes, &(note, outgoing))?;
+            CachedDigest {
+                note: Arc::downgrade(note),
+                links: outgoing.into_iter().flatten().copied().cloned().collect(),
+                digest: format!("{:x}", Sha256::digest(&bytes)),
+            }
+        };
+        digests.insert(note.note_id.as_str(), cached.digest.clone());
+        cache.insert(note.note_id.clone(), cached);
     }
     ensure!(
         digests.len() == projection.notes.len(),
@@ -428,7 +458,10 @@ async fn changed_notes(
     let mut unseen = digests.keys().copied().collect::<HashSet<_>>();
     let mut changed = HashSet::new();
     let mut rows = connection
-        .query("SELECT note_id, projection_digest FROM notes", ())
+        .query(
+            "SELECT note_id, projection_digest FROM notes INDEXED BY notes_digests",
+            (),
+        )
         .await?;
     while let Some(row) = rows.next().await? {
         let id = row.get::<String>(0)?;
@@ -525,12 +558,12 @@ async fn import_projection(
             "INSERT INTO notes (
               note_id, record_id, record_type, section, section_label,
               relative_path, source_file, route, title, excerpt,
-              compiled_markdown, search_text, normalized_search_text,
+              compiled_markdown,
               source_revision, source_line_offset, modified_at,
               word_count, reading_minutes, pinned, status, frontmatter_json, projection_digest
             ) VALUES (
               ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
-              ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22
+              ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20
             )",
         )
         .await?;
@@ -550,8 +583,8 @@ async fn import_projection(
     let mut insert_search = transaction
         .prepare(
             "INSERT INTO search_documents
-             (note_id, title, aliases, tags, headings, body, normalized_text)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+             (note_id, aliases, tags, normalized_text)
+             VALUES (?1, ?2, ?3, ?4)",
         )
         .await?;
     let mut insert_chunk = transaction
@@ -582,8 +615,6 @@ async fn import_projection(
                 note.title.clone(),
                 note.excerpt.clone(),
                 note.compiled_markdown.clone(),
-                note.search_text.clone(),
-                normalized_text.clone(),
                 note.source_revision.clone(),
                 note.source_line_offset as i64,
                 note.modified_at.clone(),
@@ -628,15 +659,8 @@ async fn import_projection(
         insert_search
             .execute(params![
                 note.note_id.clone(),
-                note.title.clone(),
                 note.aliases.join(" "),
                 note.tags.join(" "),
-                note.headings
-                    .iter()
-                    .map(|heading| heading.label.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" "),
-                note.compiled_markdown.clone(),
                 normalized_text,
             ])
             .await?;
@@ -1143,11 +1167,12 @@ mod tests {
             .iter_mut()
             .find(|note| note.note_id == "notes/second")
             .unwrap();
+        let note = Arc::make_mut(note);
         note.compiled_markdown = "Newly resolved link".into();
         note.search_text = note.compiled_markdown.clone();
         note.tags = vec!["fresh".into()];
         projection.source_fingerprint = "d".repeat(64);
-        let digests = note_digests(&projection)?;
+        let digests = note_digests(&projection, &mut HashMap::new())?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
@@ -1271,6 +1296,7 @@ mod tests {
             .iter_mut()
             .find(|note| note.note_id == "notes/second")
             .unwrap();
+        let second_note = Arc::make_mut(second_note);
         second_note.title = "Changed title".to_owned();
         second_note.compiled_markdown = "Completely different material.".to_owned();
         second_note.search_text = "Changed title completely different material".to_owned();

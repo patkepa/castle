@@ -1,13 +1,11 @@
 //! Ephemeral project presence. A view is a complete replacement so slow
 //! connections can skip intermediate pointer samples without losing a stroke.
-use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 mod ink;
 pub use ink::{InkKind, LiveStroke};
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum LiveView {
     Canvas {
         path: String,
@@ -29,8 +27,7 @@ pub enum LiveView {
 
 /// Block IDs belong to one editor. Use document order and a UTF-8 byte
 /// offset within the text leaf so different widths and zooms work.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NoteCaret {
     pub block: usize,
     pub cell: Option<(usize, usize)>,
@@ -38,17 +35,16 @@ pub struct NoteCaret {
     pub upstream: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct LivePeer {
     pub id: String,
     pub label: String,
-    /// Hardware type for a named device. Older hosts only send a label.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Hardware type for a named device.
     pub device: Option<String>,
     pub view: LiveView,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PresencePage {
     pub version: u64,
     pub peers: Vec<LivePeer>,
@@ -77,11 +73,10 @@ impl LiveView {
             Self::Canvas { path, cursor, ink } => {
                 name(path)
                     && cursor.is_none_or(|(x, y)| x.abs() <= 9.01e15 && y.abs() <= 9.01e15)
-                    && ink.len() <= LiveStroke::MAX_STROKES
+                    && LiveStroke::fits(ink)
                     && ink.iter().enumerate().all(|(i, stroke)| {
                         stroke.valid() && !ink[..i].iter().any(|other| other.id == stroke.id)
                     })
-                    && LiveStroke::fits(ink)
             }
             Self::Note { id, .. } => name(id),
             _ => true,
