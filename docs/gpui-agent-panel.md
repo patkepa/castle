@@ -193,7 +193,7 @@ It keeps the draft and removes files attached from the previous project.
 older threads to extend the results.
 
 Click a local HTML, image, video or audio link in an agent’s reply to
-preview it in the right panel. The same works for those files attached
+[preview it in the right panel](screenshots/agents-preview.png). The same works for those files attached
 to your draft. At narrow widths the preview takes the transcript’s place
 above the composer. Press Escape or click **Close preview** to dismiss it.
 Switching threads closes the preview and stops playback.

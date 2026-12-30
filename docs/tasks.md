@@ -34,7 +34,7 @@ Use **In review** when work is ready for feedback. The task stays active, keeps 
 
 Choose **Failed** or **Cancelled** to close a task without completing it. Each has its own section in **All tasks** and its own board column. Both stop reminders and leave the due count. Only **Done** counts as completed, satisfies a dependency or advances a repeating task.
 
-On Mac and iPad, open **•••** beside **New task** to toggle **Show completed**. In **Board**, turn off **Show empty categories** to hide columns with no matching tasks. Castle remembers this choice for the project. Empty columns reappear while you drag a card so you can drop it into a new status.
+On Mac and iPad, open **•••** beside **New task** to toggle **Show completed**. In [**Board**](screenshots/task-board.png), turn off **Show empty categories** to hide columns with no matching tasks. Castle remembers this choice for the project. Empty columns reappear while you drag a card so you can drop it into a new status.
 
 ## Dates and Calendar
 

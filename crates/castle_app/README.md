@@ -29,7 +29,7 @@ Press **⌘+** or **⌘−** to resize the [whole interface](../../DESIGN.md#mot
 can use **+** and **−** on their own. Text fields, the terminal, sheet cells
 and the People graph keep their usual keys.
 
-You can also open the project menu and use **−** and **+** beside
+You can also open the [project menu](../../docs/screenshots/zoom-menu.png) and use **−** and **+** beside
 **Interface size**. Sizes range from 80% to 150% in steps of 10 percentage
 points. Click the percentage to reset it. Castle remembers the size on
 this Mac across projects.
@@ -349,7 +349,7 @@ choose one of five widths. Each tool, including each shape, remembers its
 own color and size. These choices follow you between Canvas, notes and
 Calendar and come back when you reopen the project.
 
-Click the color dot to choose a swatch or open **Color wheel**. Drag around
+Click the color dot to [choose a swatch](../../docs/screenshots/canvas-tools.png) or open **Color wheel**. Drag around
 the wheel to change hue, toward the center to soften the color, and along
 the bar below to change brightness. **Save** adds the current color to the
 project's swatches on Canvas, in notes and on the calendar. To remove one,
@@ -457,6 +457,10 @@ your position and zoom for the rest of the session.
 Open an event or choose **New event**. Pick a [color](../../DESIGN.md#calendar-colors)
 and choose **Save event** or **Create event**. The first swatch, **Default**,
 clears the color. A weekly event uses the same color for every occurrence.
+
+See the color picker on [Mac](../../docs/screenshots/calendar-mac.png)
+and [iPhone](../../docs/screenshots/calendar-phone.png).
+
 Castle saves the color in a YAML comment so earlier format 5 clients can open
 the project and show the event in its default color. Removing comments in
 another Markdown editor also clears the color.
