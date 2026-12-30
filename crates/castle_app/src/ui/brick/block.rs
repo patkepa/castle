@@ -1,5 +1,5 @@
-//! Where the white block is. To get to a new place it comes apart into
-//! strips, which travel on springs and close up again when they arrive.
+//! Where the white block is. Its strips can travel on springs or dissolve
+//! in place when a selection appears or clears.
 
 use std::{rc::Rc, time::Instant};
 
@@ -8,6 +8,7 @@ use gpui::{Bounds, Corners, Pixels, Point, SpringConfig, SpringState, point, px}
 use super::{
     CORNER, Glitch, Place,
     castle::{self, Part},
+    dissolve::Dissolve,
 };
 
 /// How high a strip is, roughly, when the block comes apart.
@@ -18,6 +19,24 @@ const CLOSE_ENOUGH: f32 = 1.2;
 const LONGEST_MOVE: f32 = 1.4;
 /// After a slower frame the strips continue from here instead of skipping ahead.
 const SLOWEST_FRAME: f32 = 0.034;
+
+/// Only an item and its page's fallback exchange the white without a flight.
+#[derive(Clone, Copy, Default)]
+pub(super) enum Role {
+    #[default]
+    Normal,
+    Fallback,
+    Item,
+}
+
+impl Role {
+    fn dissolves_to(self, next: Self) -> bool {
+        matches!(
+            (self, next),
+            (Self::Item, Self::Fallback) | (Self::Fallback, Self::Item)
+        )
+    }
+}
 
 /// A piece of the block on its way.
 #[derive(Clone, Debug, PartialEq)]
@@ -34,6 +53,8 @@ pub(super) struct Strip {
 pub(super) struct Block {
     /// The place that has the white, or gets it next, and the part of it in view.
     at: Option<(Place, Bounds<Pixels>)>,
+    role: Role,
+    dissolve: Option<Dissolve>,
     flight: Option<Flight>,
     /// What the castle comes apart into.
     pub(super) castle: Rc<[Part]>,
@@ -45,24 +66,65 @@ impl Block {
     pub(super) fn step(
         &mut self,
         place: Option<(Place, Bounds<Pixels>)>,
+        role: Role,
         now: Instant,
         jump: bool,
     ) -> bool {
         let words = self.words();
-        match (std::mem::replace(&mut self.at, place.clone()), place) {
-            (Some((old, from)), Some((new, to))) if !jump && !to.is_empty() => {
-                if old != new {
-                    self.set_off(old, from, &new, to, now);
-                }
-                if let Some(flight) = &mut self.flight
-                    && flight.arrives(to, now)
-                {
-                    self.flight = None;
-                }
+        let previous = std::mem::replace(&mut self.role, role);
+        let old = self.at.take();
+        let changed = old.as_ref().map(|(p, _)| p) != place.as_ref().map(|(p, _)| p);
+        if jump || place.as_ref().is_some_and(|(_, to)| to.is_empty()) {
+            self.dissolve = None;
+            self.flight = None;
+        } else if changed && previous.dissolves_to(role) {
+            self.dissolve = Some(Dissolve::start(
+                old,
+                place.as_ref(),
+                self.dissolve.take(),
+                now,
+            ));
+        } else if changed {
+            self.dissolve = None;
+            if let (Some((old, from)), Some((new, to))) = (old, &place) {
+                self.set_off(old, from, new, *to, now);
+            } else {
+                self.flight = None;
             }
-            _ => self.flight = None,
         }
-        self.flight.is_some() || self.words() != words
+        self.at = place;
+        if let Some(dissolve) = &mut self.dissolve {
+            // If interrupted mid-flight, let the strips fade exactly where they stopped.
+            let finished = dissolve.advance(now, self.at.is_some());
+            if !dissolve.leaving() {
+                self.flight = None;
+            }
+            if finished {
+                self.dissolve = None;
+            }
+        } else if let Some(flight) = &mut self.flight
+            && let Some((_, to)) = self.at
+            && flight.arrives(to, now)
+        {
+            self.flight = None;
+        }
+        self.dissolve.is_some() || self.flight.is_some() || self.words() != words
+    }
+
+    fn visible(&self) -> Option<&(Place, Bounds<Pixels>)> {
+        match &self.dissolve {
+            Some(dissolve) if dissolve.leaving() => dissolve.from.as_ref(),
+            _ => self.at.as_ref(),
+        }
+    }
+
+    pub(super) fn brightness(&self) -> f32 {
+        self.dissolve.as_ref().map_or(1., Dissolve::shown)
+    }
+
+    pub(super) fn dissolving_at(&self, place: &Place) -> Option<f32> {
+        let dissolve = self.dissolve.as_ref()?;
+        (self.flight.is_none() && self.visible()?.0 == *place).then(|| dissolve.shown())
     }
 
     /// The pieces of a block on its way, or nothing while it rests.
@@ -76,7 +138,7 @@ impl Block {
     pub(super) fn outline(&self) -> Option<Bounds<Pixels>> {
         match &self.flight {
             Some(flight) => Some(flight.outline()),
-            None => self.at.as_ref().map(|(place, bounds)| match place {
+            None => self.visible().map(|(place, bounds)| match place {
                 Place::Castle => castle::lamp(*bounds),
                 _ => *bounds,
             }),
@@ -85,7 +147,9 @@ impl Block {
 
     /// Whether the white rests at this place, in one piece.
     pub(super) fn rests_on(&self, place: &Place) -> bool {
-        self.flight.is_none() && self.at.as_ref().is_some_and(|(at, _)| at == place)
+        self.flight.is_none()
+            && self.dissolve.is_none()
+            && self.at.as_ref().is_some_and(|(at, _)| at == place)
     }
 
     /// Whether the words at this place are on white.
@@ -94,7 +158,10 @@ impl Block {
     }
 
     fn words(&self) -> [Option<Place>; 2] {
-        let at = self.at.as_ref().map(|(place, _)| place.clone());
+        if self.dissolve.as_ref().is_some_and(|d| !d.covers_words()) {
+            return [None, None];
+        }
+        let at = self.visible().map(|(place, _)| place.clone());
         match &self.flight {
             Some(flight) => [at.filter(|_| flight.covers), flight.leaving.clone()],
             None => [at, None],
@@ -455,9 +522,87 @@ mod tests {
         (Place::App(1), rect(180., 10., 62., 28.))
     }
 
+    #[test]
+    fn selection_dissolves_on_each_stone_without_lighting_the_space_between() {
+        let start = Instant::now();
+        let time = |ms| start + Duration::from_millis(ms);
+        let mut block = Block::default();
+        block.step(Some(row(0)), Role::Item, start, true);
+        let clear =
+            |block: &mut Block, ms| block.step(Some(tab()), Role::Fallback, time(ms), false);
+        assert!(clear(&mut block, 0));
+        assert!(block.is_on(&task(0)));
+        assert!(clear(&mut block, 48));
+        assert!(block.strips().is_empty());
+        assert_eq!(block.outline(), Some(row(0).1));
+        assert!((0.5..1.).contains(&block.dissolving_at(&task(0)).unwrap()));
+        assert!(block.dissolving_at(&tab().0).is_none());
+        assert!(clear(&mut block, 120));
+        assert!(block.brightness() < 0.001);
+        assert!(!block.is_on(&task(0)) && !block.is_on(&tab().0));
+        assert!(clear(&mut block, 200));
+        assert!(block.strips().is_empty());
+        assert_eq!(block.outline(), Some(tab().1));
+        assert!(block.is_on(&tab().0) && !block.rests_on(&tab().0));
+        assert!(!clear(&mut block, 260));
+        assert!(block.rests_on(&tab().0));
+    }
+
+    #[test]
+    fn reselecting_reverses_the_dissolve_and_a_different_item_skips_the_fallback() {
+        let start = Instant::now();
+        let mut block = Block::default();
+        block.step(Some(row(0)), Role::Item, start, true);
+        block.step(Some(tab()), Role::Fallback, start, false);
+        let now = start + Duration::from_millis(64);
+        block.step(Some(tab()), Role::Fallback, now, false);
+        let before = block.dissolving_at(&task(0)).unwrap();
+        block.step(Some(row(0)), Role::Item, now, false);
+        assert_eq!(block.dissolving_at(&task(0)), Some(before));
+        let now = now + Duration::from_millis(32);
+        block.step(Some(row(0)), Role::Item, now, false);
+        assert!(block.dissolving_at(&task(0)).unwrap() > before);
+        block.step(Some(tab()), Role::Fallback, now, false);
+        block.step(Some(row(1)), Role::Item, now, false);
+        assert!(block.dissolving_at(&task(0)).is_some());
+        block.step(
+            Some(row(1)),
+            Role::Item,
+            now + Duration::from_millis(130),
+            false,
+        );
+        assert!(block.dissolving_at(&task(1)).is_some());
+        assert!(block.strips().is_empty());
+    }
+
+    #[test]
+    fn clearing_during_a_flight_stops_the_strips_where_they_are() {
+        let start = Instant::now();
+        let mut block = Block::default();
+        block.step(Some(row(0)), Role::Item, start, true);
+        block.step(Some(row(6)), Role::Item, start, false);
+        let now = start + Duration::from_millis(32);
+        block.step(Some(row(6)), Role::Item, now, false);
+        let flying = block.strips();
+        assert!(!flying.is_empty());
+        block.step(None, Role::Fallback, now, false);
+        block.step(None, Role::Fallback, now + Duration::from_millis(64), false);
+        assert_eq!(block.strips(), flying);
+        assert!(block.brightness() < 0.5);
+        let end = now + Duration::from_millis(140);
+        assert!(!block.step(None, Role::Fallback, end, false));
+        assert!(block.outline().is_none() && block.strips().is_empty());
+        block.step(Some(row(7)), Role::Item, end, false);
+        assert_eq!(block.dissolving_at(&task(7)), Some(0.));
+        block.step(Some(row(7)), Role::Item, end, true);
+        assert!(block.rests_on(&task(7)));
+        block.step(Some(tab()), Role::Normal, end, false);
+        assert!(!block.strips().is_empty(), "leaving the page still travels");
+    }
+
     fn resting(place: (Place, Bounds<Pixels>), now: Instant) -> Block {
         let mut block = Block::default();
-        while block.step(Some(place.clone()), now, false) {}
+        while block.step(Some(place.clone()), Role::Normal, now, false) {}
         assert_eq!(block.outline(), Some(place.1));
         block
     }
@@ -472,6 +617,7 @@ mod tests {
         for frame in 0..=frames {
             block.step(
                 Some(place.clone()),
+                Role::Normal,
                 start + Duration::from_millis(16) * frame,
                 false,
             );
@@ -490,6 +636,7 @@ mod tests {
             let time = frame as f32 / rate as f32;
             block.step(
                 Some(to.clone()),
+                Role::Normal,
                 start + Duration::from_secs_f32(time),
                 false,
             );
@@ -522,7 +669,7 @@ mod tests {
     fn it_comes_apart_where_it_was() {
         let start = Instant::now();
         let mut block = resting(row(0), start);
-        assert!(block.step(Some(row(1)), start, false));
+        assert!(block.step(Some(row(1)), Role::Normal, start, false));
         let strips = block.strips();
         assert_eq!(strips.len(), 8);
         let whole = strips
@@ -568,7 +715,7 @@ mod tests {
         let now = fly(&mut block, row(4), start, 5);
         let before = block.strips();
         assert!(!before.is_empty());
-        assert!(block.step(Some(tab()), now, false));
+        assert!(block.step(Some(tab()), Role::Normal, now, false));
         assert_eq!(block.strips(), before);
         fly(&mut block, tab(), now, 30);
         assert_eq!(block.outline(), Some(tab().1));
@@ -593,14 +740,14 @@ mod tests {
     fn a_jump_leaves_no_strips() {
         let start = Instant::now();
         let mut block = resting(row(0), start);
-        block.step(Some(row(5)), start, true);
+        block.step(Some(row(5)), Role::Normal, start, true);
         assert_eq!(block.strips(), []);
         assert_eq!(block.outline(), Some(row(5).1));
         assert!(block.is_on(&task(5)) && !block.is_on(&task(0)));
 
         let now = fly(&mut block, row(0), start, 4);
         assert!(!block.strips().is_empty());
-        block.step(Some(row(0)), now, true);
+        block.step(Some(row(0)), Role::Normal, now, true);
         assert_eq!(block.strips(), []);
         assert_eq!(block.outline(), Some(row(0).1));
     }
@@ -611,7 +758,7 @@ mod tests {
         let mut block = resting(row(3), start);
         let (place, bounds) = row(3);
         let scrolled = bounds - point(px(0.), px(30.));
-        assert!(!block.step(Some((place, scrolled)), start, false));
+        assert!(!block.step(Some((place, scrolled)), Role::Normal, start, false));
         assert_eq!(block.strips(), []);
         assert_eq!(block.outline(), Some(scrolled));
     }
@@ -624,7 +771,12 @@ mod tests {
             let (place, bounds) = row(2);
             let slide = px((16. - frame as f32).max(0.));
             let now = start + Duration::from_millis(16) * frame;
-            block.step(Some((place, bounds + point(slide, px(0.)))), now, false);
+            block.step(
+                Some((place, bounds + point(slide, px(0.)))),
+                Role::Normal,
+                now,
+                false,
+            );
         }
         assert_eq!(block.strips(), []);
         assert_eq!(block.outline(), Some(row(2).1));
@@ -635,17 +787,17 @@ mod tests {
         let start = Instant::now();
         let mut block = resting(row(0), start);
         let hidden = rect(300., 900., 832., 0.);
-        block.step(Some((task(20), hidden)), start, false);
+        block.step(Some((task(20), hidden)), Role::Normal, start, false);
         assert_eq!(block.strips(), []);
         assert_eq!(block.outline(), Some(hidden));
-        block.step(Some((task(20), row(3).1)), start, false);
+        block.step(Some((task(20), row(3).1)), Role::Normal, start, false);
         assert_eq!(block.strips(), []);
         assert_eq!(block.outline(), Some(row(3).1));
 
         // A place that leaves the view on the way there ends the move.
         fly(&mut block, row(9), start, 3);
         assert!(!block.strips().is_empty());
-        block.step(Some((task(9), hidden)), start, false);
+        block.step(Some((task(9), hidden)), Role::Normal, start, false);
         assert_eq!(block.strips(), []);
     }
 
@@ -653,11 +805,14 @@ mod tests {
     fn without_a_place_there_is_no_white() {
         let start = Instant::now();
         let mut block = resting(row(0), start);
-        assert!(block.step(None, start, false), "words have to change back");
-        assert!(!block.step(None, start, false));
+        assert!(
+            block.step(None, Role::Normal, start, false),
+            "words have to change back"
+        );
+        assert!(!block.step(None, Role::Normal, start, false));
         assert_eq!(block.outline(), None);
         assert!(!block.is_on(&task(0)));
-        block.step(Some(row(2)), start, false);
+        block.step(Some(row(2)), Role::Normal, start, false);
         assert_eq!(block.strips(), []);
         assert_eq!(block.outline(), Some(row(2).1));
     }
@@ -669,7 +824,7 @@ mod tests {
         let mut seen = Vec::new();
         for frame in 0..80 {
             let now = start + Duration::from_millis(4) * frame;
-            let another = block.step(Some(row(1)), now, false);
+            let another = block.step(Some(row(1)), Role::Normal, now, false);
             let words = (block.is_on(&task(0)), block.is_on(&task(1)));
             if seen.last().is_some_and(|last| *last != words) {
                 assert!(another, "words change color in the next frame");
@@ -687,11 +842,11 @@ mod tests {
         let mut block = resting(row(0), start);
         let mut now = start;
         while !block.is_on(&task(1)) {
-            block.step(Some(row(1)), now, false);
+            block.step(Some(row(1)), Role::Normal, now, false);
             now += Duration::from_millis(8);
         }
         assert!(!block.strips().is_empty());
-        block.step(Some(row(9)), now, false);
+        block.step(Some(row(9)), Role::Normal, now, false);
         assert!(block.is_on(&task(1)) && !block.is_on(&task(9)));
         fly(&mut block, row(9), now, 40);
         assert!(!block.is_on(&task(1)) && block.is_on(&task(9)));
@@ -705,7 +860,7 @@ mod tests {
         assert!(block.is_on(&task(0)) && !block.strips().is_empty());
         for frame in 0..30 {
             let now = now + Duration::from_millis(8) * frame;
-            block.step(Some(row(0)), now, false);
+            block.step(Some(row(0)), Role::Normal, now, false);
             assert!(block.is_on(&task(0)), "frame {frame}");
         }
         assert_eq!(block.strips(), []);
@@ -715,8 +870,13 @@ mod tests {
     fn a_slow_frame_does_not_skip_the_way() {
         let start = Instant::now();
         let mut block = resting(tab(), start);
-        block.step(Some(row(15)), start, false);
-        block.step(Some(row(15)), start + Duration::from_millis(400), false);
+        block.step(Some(row(15)), Role::Normal, start, false);
+        block.step(
+            Some(row(15)),
+            Role::Normal,
+            start + Duration::from_millis(400),
+            false,
+        );
         assert!(!block.strips().is_empty());
     }
 }

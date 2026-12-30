@@ -60,6 +60,78 @@ fn selecting_and_editing_keep_the_card_content_in_place(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn the_white_only_travels_between_two_selected_cards(cx: &mut TestAppContext) {
+    use crate::ui::brick::tests::white;
+    let (app, cx, _fixture) = canvas_window(cx);
+    cx.update(|window, cx| {
+        window.activate_window();
+        cx.set_reduce_motion(false);
+    });
+    let frames = |cx: &mut gpui::VisualTestContext, n| {
+        for _ in 0..n {
+            advance_frame(cx, 16);
+        }
+    };
+    let shapes = |cx: &mut gpui::VisualTestContext| cx.update(|window, _| white(window));
+    let fragments = |cx: &mut gpui::VisualTestContext, x| {
+        let area =
+            gpui::Bounds::from_corners(position(&app, cx, x, 0), position(&app, cx, x + 200, 120));
+        cx.update(|window, _| {
+            let area = area.scale(window.scale_factor());
+            window
+                .painted_quads()
+                .iter()
+                .filter(|q| {
+                    let visible = q.bounds.intersect(&q.content_mask.bounds);
+                    area.contains(&visible.center())
+                        && !visible.is_empty()
+                        && q.background
+                            .as_solid()
+                            .is_some_and(|c| c.l == 1. && (0.1..1.).contains(&c.a))
+                })
+                .count()
+        })
+    };
+    frames(cx, 32);
+    let fallback = shapes(cx);
+    let first = position(&app, cx, 100, 50);
+    let second = position(&app, cx, 400, 50);
+    cx.simulate_click(first, Modifiers::default());
+    frames(cx, 11);
+    assert!(fragments(cx, 0) > 8);
+    frames(cx, 10);
+    assert!(shapes(cx).iter().any(|b| b.contains(&first)));
+
+    cx.simulate_click(second, Modifiers::default());
+    frames(cx, 4);
+    let between = position(&app, cx, 250, 50);
+    assert!(
+        shapes(cx)
+            .iter()
+            .any(|b| b.left() < between.x && b.right() > between.x)
+    );
+    frames(cx, 32);
+    assert!(shapes(cx).iter().any(|b| b.contains(&second)));
+
+    cx.simulate_keystrokes("escape");
+    frames(cx, 4);
+    assert!(fragments(cx, 300) > 8);
+    frames(cx, 16);
+    assert_eq!(shapes(cx), fallback);
+
+    // Glitch Off fades a single rounded rectangle (up to five GPUI quads).
+    cx.update(|_, cx| cx.set_global(crate::ui::brick::Glitch::Off));
+    cx.simulate_click(first, Modifiers::default());
+    frames(cx, 11);
+    assert!((1..=5).contains(&fragments(cx, 0)));
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    frames(cx, 1);
+    assert!(shapes(cx).iter().any(|b| b.contains(&first)));
+    cx.simulate_click(position(&app, cx, 250, 140), Modifiers::default());
+    assert_eq!(shapes(cx), fallback);
+}
+
+#[gpui::test]
 fn new_cards_open_at_their_final_size_and_position(cx: &mut TestAppContext) {
     let (app, cx, _fixture) = canvas_window(cx);
     cx.update(|_, cx| cx.set_reduce_motion(false));

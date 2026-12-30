@@ -370,6 +370,7 @@ impl CastleApp {
                     .min_h_0()
                     .min_w_0()
                     .overflow_hidden()
+                    .child(self.brick.selection_fallback())
                     .child(self.render_canvas_surface(library, active, &layout.insets, window, cx))
                     .when_some(layout.zoom_bottom, |stage, bottom| {
                         stage.child(
