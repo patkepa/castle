@@ -148,7 +148,26 @@ fn measure_large_project_storage() -> Result<()> {
             let start = Instant::now();
             client.prepare_search_index(&snapshot)?;
             let initial = start.elapsed();
+            for term in ["note-9934", "note-1234", "nowherezz", "castle", "note-9934"] {
+                let start = Instant::now();
+                let response = client.search(
+                    &snapshot,
+                    castle_runtime::SearchRequest {
+                        query: term.to_owned(),
+                        ..Default::default()
+                    },
+                )?;
+                eprintln!(
+                    "search {term:?} {:?}, hits {}",
+                    start.elapsed(),
+                    response.results.len()
+                );
+                if term.starts_with("note-") {
+                    assert_eq!(response.results[0].note_id, format!("notes/{term}"));
+                }
+            }
             let mut note = client.read_source("notes/note-0")?;
+            let original = note.markdown.clone();
             let mut times = Vec::new();
             let mut snapshot = snapshot;
             for i in 0..5 {
@@ -156,7 +175,7 @@ fn measure_large_project_storage() -> Result<()> {
                     note_id: note.note_id.clone(),
                     source_file: note.source_file.clone(),
                     expected_revision: note.revision,
-                    markdown: format!("# Note 0\n\nUpdated {i}.\n"),
+                    markdown: format!("{original}\n\nBenchmarkUpdate {i}.\n"),
                 };
                 let start = Instant::now();
                 note.revision = client.save_source(input)?.revision;
@@ -171,6 +190,24 @@ fn measure_large_project_storage() -> Result<()> {
                 times[2],
                 start.elapsed(),
                 tree_size(&cache.join("knowledge"))?
+            );
+            let start = Instant::now();
+            let response = client.search(
+                &snapshot,
+                castle_runtime::SearchRequest {
+                    query: "BenchmarkUpdate".to_owned(),
+                    ..Default::default()
+                },
+            )?;
+            eprintln!("search after refresh {:?}", start.elapsed());
+            assert_eq!(response.results[0].note_id, note.note_id);
+        } else {
+            assert!(
+                session
+                    .client()
+                    .read_source("notes/note-0")?
+                    .markdown
+                    .ends_with("BenchmarkUpdate 4.\n")
             );
         }
         let start = Instant::now();

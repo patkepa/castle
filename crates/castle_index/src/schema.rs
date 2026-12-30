@@ -1,4 +1,4 @@
-pub const INDEX_SCHEMA_VERSION: u32 = 7;
+pub const INDEX_SCHEMA_VERSION: u32 = 8;
 
 pub const INDEX_SCHEMA: &str = r#"
 PRAGMA foreign_keys = ON;
@@ -8,61 +8,30 @@ CREATE TABLE index_metadata (
   value TEXT NOT NULL
 );
 
+CREATE TABLE search_blocks (
+  block_id INTEGER PRIMARY KEY,
+  documents BLOB NOT NULL,
+  markdown BLOB NOT NULL,
+  checksum BLOB NOT NULL
+);
+
 CREATE TABLE notes (
   note_id TEXT PRIMARY KEY,
+  block_id INTEGER NOT NULL REFERENCES search_blocks(block_id),
   record_id TEXT,
-  record_type TEXT,
-  section TEXT NOT NULL,
-  section_label TEXT NOT NULL,
-  relative_path TEXT NOT NULL,
   source_file TEXT NOT NULL UNIQUE,
   route TEXT NOT NULL,
   title TEXT NOT NULL,
   excerpt TEXT NOT NULL,
-  compiled_markdown TEXT NOT NULL,
   source_revision TEXT NOT NULL,
   projection_digest TEXT NOT NULL,
   source_line_offset INTEGER NOT NULL,
-  modified_at TEXT NOT NULL,
   word_count INTEGER NOT NULL,
   reading_minutes INTEGER NOT NULL,
-  pinned INTEGER NOT NULL CHECK (pinned IN (0, 1)),
-  status TEXT NOT NULL,
-  frontmatter_json TEXT NOT NULL
+  chunk_count INTEGER NOT NULL
 );
 
-CREATE INDEX notes_digests ON notes(note_id, projection_digest);
-CREATE INDEX notes_record_id ON notes(record_id);
-CREATE INDEX notes_record_type ON notes(record_type);
-CREATE INDEX notes_section ON notes(section);
-CREATE INDEX notes_status ON notes(status);
-CREATE INDEX notes_modified_at ON notes(modified_at);
-
-CREATE TABLE note_headings (
-  note_id TEXT NOT NULL REFERENCES notes(note_id) ON DELETE CASCADE,
-  ordinal INTEGER NOT NULL,
-  depth INTEGER NOT NULL,
-  label TEXT NOT NULL,
-  slug TEXT NOT NULL,
-  source_line INTEGER NOT NULL,
-  PRIMARY KEY (note_id, ordinal)
-);
-
-CREATE TABLE note_tags (
-  note_id TEXT NOT NULL REFERENCES notes(note_id) ON DELETE CASCADE,
-  tag TEXT NOT NULL,
-  normalized_tag TEXT NOT NULL,
-  PRIMARY KEY (note_id, tag)
-);
-CREATE INDEX note_tags_normalized ON note_tags(normalized_tag);
-
-CREATE TABLE note_aliases (
-  note_id TEXT NOT NULL REFERENCES notes(note_id) ON DELETE CASCADE,
-  alias TEXT NOT NULL,
-  normalized_alias TEXT NOT NULL,
-  PRIMARY KEY (note_id, alias)
-);
-CREATE INDEX note_aliases_normalized ON note_aliases(normalized_alias);
+CREATE INDEX notes_block ON notes(block_id);
 
 CREATE TABLE note_links (
   source_note_id TEXT NOT NULL REFERENCES notes(note_id) ON DELETE CASCADE,
@@ -72,26 +41,6 @@ CREATE TABLE note_links (
   PRIMARY KEY (source_note_id, target_note_id, kind)
 );
 CREATE INDEX note_links_target ON note_links(target_note_id, kind);
-
-CREATE TABLE search_documents (
-  note_id TEXT PRIMARY KEY REFERENCES notes(note_id) ON DELETE CASCADE,
-  aliases TEXT NOT NULL,
-  tags TEXT NOT NULL,
-  normalized_text TEXT NOT NULL
-);
-
-CREATE TABLE note_chunks (
-  chunk_key TEXT PRIMARY KEY,
-  note_id TEXT NOT NULL REFERENCES notes(note_id) ON DELETE CASCADE,
-  ordinal INTEGER NOT NULL,
-  heading_path TEXT NOT NULL,
-  start_line INTEGER NOT NULL,
-  end_line INTEGER NOT NULL,
-  plain_text TEXT NOT NULL,
-  search_text TEXT NOT NULL,
-  UNIQUE (note_id, ordinal)
-);
-CREATE INDEX note_chunks_note ON note_chunks(note_id, ordinal);
 
 CREATE TABLE domain_entities (
   kind TEXT NOT NULL,

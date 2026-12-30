@@ -187,19 +187,19 @@ impl LibrarySearch {
     }
 
     fn publish(&self, snapshot: &AppSnapshot, cache: &mut ProjectionCache) -> Result<()> {
-        let (publisher, first) = match self
+        let (publisher, previous) = match self
             .generation
             .read()
             .map_err(|_| anyhow!("The search index is unavailable."))?
             .as_ref()
         {
-            Some(published) => (published.publisher.clone(), false),
+            Some(published) => (published.publisher.clone(), Some(published.index.clone())),
             None => (
                 IndexPublisher::new(IndexPublisherOptions {
                     indexes_root: self.cache_root.join("knowledge/indexes"),
                     library_key: create_library_key(&snapshot.project_path)?,
                 })?,
-                true,
+                None,
             ),
         };
         let projection = cache.project(&snapshot.compilation);
@@ -211,6 +211,7 @@ impl LibrarySearch {
             index.metadata().source_fingerprint == projection.source_fingerprint,
             "The library index changed before the snapshot could be queried."
         );
+        index.prepare_search(previous.as_ref())?;
         let published = PublishedIndex {
             sequence: snapshot.sequence,
             publisher,
@@ -222,7 +223,7 @@ impl LibrarySearch {
             .map_err(|_| anyhow!("The search index is unavailable."))? = Some(published);
         // The generation is already queryable. Cache derived fields once,
         // on the background publisher, outside the edit and shutdown paths.
-        if first && !self.retired.load(Ordering::Acquire) {
+        if previous.is_none() && !self.retired.load(Ordering::Acquire) {
             let path = derived_path(&self.cache_root, &snapshot.project_path);
             let _ = snapshot.compilation.cache_derived_fields(&path);
         }

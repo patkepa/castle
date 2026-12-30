@@ -116,9 +116,23 @@ Export always reads original bytes. Attachments use authenticated binary
 PUT and GET requests at `/v2/chunks/{project}/{digest}`. Each chunk is at
 most 1 MiB. Both ends verify the digest.
 
-Search schema 7 keeps two local generations and uses a covering index for
-changed-note detection. The publisher reuses projections and digests for
-unchanged notes. After publishing the first generation, the background
+Search schema 8 keeps two immutable local generations. Castle rebuilds
+older local indexes automatically. A compact SQL catalog tracks links,
+source revisions and projection digests. Each block groups up to 64 notes
+with a target of 512 KiB of Markdown and search text. A single larger note
+gets its own block. The publisher stores search documents and Markdown in
+separate Zstandard frames and verifies a checksum over both. Passages refer
+to spans of normalized text when possible. Code and other text absent
+from the normalized document stay searchable in passage queries.
+
+When a note changes, the publisher rewrites the affected blocks while
+keeping unchanged catalog rows and links. The runtime shares decoded
+blocks with the previous reader when their checksums match. It caches up
+to 96 MiB of decoded search data, measured before deserialization, and
+streams any remaining blocks per query. Only a request for note context
+needs to decompress a Markdown frame.
+
+After publishing the first generation, the background
 worker can cache derived fields for large libraries. The compiler verifies
 the cache checksum, rechecks source integrity, resolves links and keys
 each lookup by the transformed Markdown and its metadata. A missing or
@@ -138,7 +152,8 @@ For a 50 MiB Markdown workload, run
 `cargo test --locked --release -p castle-runtime --test library_save measure_large_project_storage -- --ignored --nocapture`.
 This reports source and project bytes, first and warm opens, temporary
 files, median edit latency, initial and incremental search publication,
-search cache bytes, derived cache bytes and shutdown time.
+indexed query latency, search cache bytes, derived cache bytes and shutdown
+time.
 Use the same command with `measure_image_project_storage` for 128 image
 paths totaling 50 MiB. It measures extraction and copying with synthetic
 bytes and excludes image decoding.

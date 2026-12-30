@@ -1,3 +1,4 @@
+mod blocks;
 mod chunking;
 mod publisher;
 mod queries;
