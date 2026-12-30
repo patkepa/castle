@@ -613,6 +613,8 @@ pub enum RuntimeEvent {
     },
     ContentChanged {
         epoch: SessionEpoch,
+        /// True only when applying content received from another replica.
+        synced: bool,
         snapshot: Arc<AppSnapshot>,
     },
     /// Project files edited outside the Markdown catalog. A tree swap can
@@ -1330,7 +1332,7 @@ fn run_library_session(
                     _ => {}
                 }
                 if service.refresh_after_sync(update)? {
-                    updates.publish_current(&service)?;
+                    updates.publish_current(&service, true)?;
                 }
                 Ok(())
             })
@@ -1368,7 +1370,7 @@ fn run_library_session(
                 let result = service.project_library.add_media(&source).inspect(|_| {
                     if let Err(error) = service
                         .refresh()
-                        .and_then(|()| updates.publish_current(&service))
+                        .and_then(|()| updates.publish_current(&service, false))
                     {
                         let _ =
                             send_status(&events, epoch, RuntimeServiceStatus::unavailable(&error));
@@ -1605,7 +1607,7 @@ fn run_library_session(
             } => {
                 let result = (|| {
                     if service.refresh_if_changed()? {
-                        updates.publish_current(&service)?;
+                        updates.publish_current(&service, false)?;
                     }
                     let compilation = service.publication_compilation();
                     let Some((status, sort_order)) = task_order::resolve_move(
@@ -1682,7 +1684,7 @@ struct SessionUpdates<'a> {
 impl SessionUpdates<'_> {
     fn finish_mutation<T>(&mut self, service: &CastleService, reply: Reply<T>, result: Result<T>) {
         if result.is_ok() {
-            let _ = self.publish_current(service);
+            let _ = self.publish_current(service, false);
         }
         send_reply(reply, result);
     }
@@ -1697,7 +1699,7 @@ impl SessionUpdates<'_> {
         }
     }
 
-    fn publish_current(&mut self, service: &CastleService) -> Result<()> {
+    fn publish_current(&mut self, service: &CastleService, synced: bool) -> Result<()> {
         let snapshot = Arc::new(AppSnapshot::from_service(
             self.epoch,
             service,
@@ -1707,6 +1709,7 @@ impl SessionUpdates<'_> {
         self.events
             .send(RuntimeEvent::ContentChanged {
                 epoch: self.epoch,
+                synced,
                 snapshot,
             })
             .map_err(|_| anyhow!("Castle's runtime event receiver was closed."))
@@ -1802,7 +1805,9 @@ mod tests {
     ) -> Arc<AppSnapshot> {
         loop {
             match events.recv_timeout(Duration::from_secs(30)).unwrap() {
-                RuntimeEvent::ContentChanged { epoch, snapshot } => {
+                RuntimeEvent::ContentChanged {
+                    epoch, snapshot, ..
+                } => {
                     assert_eq!(epoch, session.epoch());
                     assert_eq!(snapshot.epoch(), epoch);
                     return snapshot;

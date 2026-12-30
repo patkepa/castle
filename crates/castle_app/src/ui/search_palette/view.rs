@@ -150,7 +150,9 @@ impl CastleApp {
         let shade = BoxShadow::new(px(0.), px(30.), black())
             .blur_radius(px(70.))
             .spread_radius(px(10.));
-        let view = f32::from(window.viewport_size().width) - 2. * brick::GAP;
+        let view = f32::from(window.viewport_size().width)
+            - 3. * brick::GAP
+            - f32::from(self.metrics().course);
         let surface = div()
             .id("search-palette")
             .overflow_hidden()

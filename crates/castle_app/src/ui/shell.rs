@@ -70,6 +70,7 @@ impl Render for CastleApp {
         } else if castle_runtime::coding::SUPPORTED {
             self.ensure_code(window, cx);
         }
+        self.refresh_inbox(window, cx);
         self.reconcile_playlist_note_panel();
         self.sync_view_settings(window);
         self.animate_sidebar(window, cx);
@@ -92,6 +93,7 @@ impl Render for CastleApp {
         }
         if self.search_palette.is_some()
             || self.library_chooser_visible
+            || self.inbox.open
             || self.view_settings.open
             || self.library_context.is_some()
         {
@@ -104,10 +106,18 @@ impl Render for CastleApp {
             self.brick.update_light(offline, window, cx);
         }
         let search = self.search_layer(has_bar, window, cx);
+        let inbox = self.inbox_layer(window, cx, fullscreen.is_some());
+        let (dialog, preview) = if self.inbox.open {
+            (inbox, None)
+        } else {
+            (None, inbox)
+        };
         // How high the white has to fly when something covers the page.
         // An on-page search palette carries its own flight. Otherwise the
         // phone orders its offers from the dock up through the front layer.
-        let flight = if self.on_phone() && fullscreen.is_none() && search.is_none() {
+        let flight = if dialog.is_some() {
+            None
+        } else if self.on_phone() && fullscreen.is_none() && search.is_none() {
             Some(95)
         } else if !has_bar {
             None
@@ -316,7 +326,7 @@ impl Render for CastleApp {
         };
         #[cfg(target_os = "macos")]
         let shell = shell.children(self.controller_cursor(window));
-        match fullscreen {
+        let shell = match fullscreen {
             Some(player) => shell.child(player),
             None if let Some(phone) = &self.phone => {
                 shell.child(self.render_phone(phone, heading.as_deref(), window, cx))
@@ -343,7 +353,9 @@ impl Render for CastleApp {
                             ))
                             // Over the bar and the page, but under everything
                             // that can cover them.
-                            .when(flight.is_none(), |row| row.child(self.brick.flight()))
+                            .when(flight.is_none() && dialog.is_none(), |row| {
+                                row.child(self.brick.flight())
+                            })
                             .when(self.view_settings.narrow, |row| {
                                 row.children(self.render_sidebar_overlay(cx))
                             })
@@ -353,6 +365,7 @@ impl Render for CastleApp {
                     ),
             ),
         }
+        .children(preview)
         .children(search.map(deferred))
         .when(self.view_settings.open, |shell| {
             // Keep the outside click that dismisses the popover off the page underneath.
@@ -395,6 +408,12 @@ impl Render for CastleApp {
             self.dictation_overlay(window, cx)
                 .map(|view| deferred(view).with_priority(100)),
         )
-        .children(start.map(|start| self.brick.frame_times(start)))
+        .children(start.map(|start| self.brick.frame_times(start)));
+        // A modal has its own focus scope. Shell shortcuts and tab traversal
+        // must not reach the page behind it.
+        match dialog {
+            Some(dialog) => div().size_full().child(shell).child(dialog),
+            None => shell,
+        }
     }
 }

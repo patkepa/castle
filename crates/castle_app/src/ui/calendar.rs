@@ -4,7 +4,7 @@ mod form;
 mod grid;
 pub(super) mod ink;
 mod model;
-pub(in crate::ui) use model::month_days;
+pub(in crate::ui) use model::{event_starts, month_days};
 mod month;
 mod phone;
 mod popover;

@@ -5,6 +5,8 @@ use gpui::{
     px, rgb,
 };
 
+use gpui_kit::base::Dialog;
+
 use super::{CastleApp, brick};
 use crate::theme::*;
 
@@ -14,6 +16,28 @@ pub(super) const PANEL_INSET: f32 = 22.;
 const ROW_INSET: f32 = 8.;
 
 impl CastleApp {
+    /// Window-level modal. Kit confines focus and stacks nested pickers.
+    /// The foreground gets the last offer for the white, even with no caret.
+    pub(super) fn modal(
+        &self,
+        label: &'static str,
+        panel: impl IntoElement,
+        cx: &mut gpui::App,
+    ) -> Dialog {
+        Dialog::new(cx)
+            .accessibility_label(label)
+            .backdrop(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .bg(gpui::rgba(DIMMED_PAGE))
+                    .child(self.brick.cover()),
+            )
+            .popup(panel)
+            .child(self.brick.flight())
+    }
+
     /// A stone that lies back beside the page, in the corner of the window.
     pub(super) fn side_panel(&self) -> Div {
         let corners = Corners {

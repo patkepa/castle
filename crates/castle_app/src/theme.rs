@@ -41,6 +41,8 @@ pub(crate) const BUTTON: u32 = 0x2e2e2e;
 pub(crate) const BUTTON_HOVER: u32 = 0x3a3a3a;
 /// A task waiting on unfinished blockers, and the arrows from its blockers.
 pub(crate) const WAITING: u32 = 0xa8a8a8;
+/// New notifications and requests that need a decision.
+pub(crate) const INBOX_PENDING: u32 = 0xf5bd67;
 pub(crate) const DANGER: u32 = 0xe5707a;
 
 /// Over a page while something on top of it needs an answer.

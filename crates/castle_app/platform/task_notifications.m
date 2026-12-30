@@ -116,7 +116,7 @@ static void reconcile(UNUserNotificationCenter *center, NSDictionary *plan, NSUU
                 }
                 if ([keep containsObject:key]) continue;
                 UNMutableNotificationContent *content = [UNMutableNotificationContent new];
-                content.title = @"Task reminder";
+                content.title = [item[@"calendar"] boolValue] ? @"Calendar reminder" : @"Task reminder";
                 content.body = item[@"title"];
                 content.categoryIdentifier = category;
                 content.userInfo = @{@"at":item[@"at"]};

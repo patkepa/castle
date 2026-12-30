@@ -398,6 +398,47 @@ impl CastleApp {
         page
     }
 
+    /// Load the complete request only after the user asks to review it.
+    /// Use the same permission checks, ticket and actions as the conversation.
+    pub(in crate::ui) fn inbox_remote_request(
+        &self,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let remote = &self.remote_agents;
+        let view = remote.snapshot.as_ref()?;
+        if view.access != Access::Approve {
+            return None;
+        }
+        if remote.inbox_thread.as_deref() != Some(id) {
+            let thread = id.to_owned();
+            return Some(
+                self.remote_button("review", "Review request", false, cx)
+                    .debug_selector(|| "inbox-review-remote".into())
+                    .h(self.metrics().course)
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        let remote = &mut app.remote_agents;
+                        remote.inbox_thread = Some(thread.clone());
+                        remote.watch = None;
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
+        let Some(t) = view.selected.as_ref().filter(|t| t.id == id) else {
+            return Some(caption("Loading request…").into_any_element());
+        };
+        match t.pending.as_ref()? {
+            Pending::Question { .. } => {
+                Some(caption("Open the chat to answer.").into_any_element())
+            }
+            pending => Some(
+                self.remote_request(t, pending, view.access, cx)
+                    .into_any_element(),
+            ),
+        }
+    }
+
     fn remote_request(
         &self,
         t: &Conversation,

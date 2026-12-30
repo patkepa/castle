@@ -46,20 +46,24 @@ pub(super) struct RemoteAgents {
     transport: Transport,
     activation: Option<gpui::Subscription>,
     endpoint: Option<String>,
-    watch: Option<Task<()>>,
+    // Outside Agents, follow summaries only unless the user opens a request.
+    watch: Option<(Option<String>, Task<()>)>,
     command: Option<Task<()>>,
     connection: Connection,
     page: Page,
+    // Reviewing a request never changes the open thread or its draft.
+    inbox_thread: Option<String>,
     grant: Option<String>,
     snapshot: Option<Box<Snapshot>>,
     drafts: HashMap<String, Entity<TextareaState>>,
     scroll: ScrollHandle,
     changes: bool,
-    notice: Option<String>,
+    pub(super) notice: Option<String>,
     uncertain: Option<Submission>,
 }
 
 struct Submission {
+    started: bool,
     ticket: String,
     draft: Option<(String, String)>,
 }
@@ -112,6 +116,7 @@ impl RemoteAgents {
     fn clear(&mut self) {
         self.snapshot = None;
         self.grant = None;
+        self.inbox_thread = None;
         self.drafts.clear();
         self.uncertain = None;
         self.open(Page::List);
@@ -126,7 +131,7 @@ impl RemoteAgents {
         {
             self.drafts.remove(&key);
         }
-        if matches!(self.page, Page::New(_)) {
+        if submission.started && matches!(self.page, Page::New(_)) {
             self.open(Page::Thread(thread));
         }
         self.notice = None;
@@ -140,6 +145,15 @@ impl RemoteAgents {
                     self.clear();
                 }
                 self.grant = Some(view.grant.clone());
+                if self.inbox_thread.as_ref().is_some_and(|id| {
+                    view.access != Access::Approve
+                        || !view
+                            .threads
+                            .iter()
+                            .any(|t| t.id == *id && t.status == "Needs input")
+                }) {
+                    self.inbox_thread = None;
+                }
                 if let Some(submission) = self.uncertain.take() {
                     if let Some((ticket, thread)) = &view.accepted
                         && ticket == &submission.ticket
@@ -157,7 +171,9 @@ impl RemoteAgents {
                     self.open(Page::List);
                     self.notice = Some("That thread is no longer shared.".into());
                 }
-                if view.selected.as_ref().is_some_and(|t| !t.has_changes) {
+                if view.selected.as_ref().is_some_and(|t| {
+                    !t.has_changes && matches!(&self.page, Page::Thread(id) if *id == t.id)
+                }) {
                     self.changes = false;
                 }
                 let near_bottom = self.scroll.max_offset().y + self.scroll.offset().y < px(60.);
@@ -185,6 +201,54 @@ impl RemoteAgents {
     }
 }
 
+impl RemoteAgents {
+    pub(super) fn inbox_ids(&self) -> impl Iterator<Item = super::inbox::ChatId> + '_ {
+        self.snapshot.iter().flat_map(|view| {
+            view.threads
+                .iter()
+                .filter(|t| t.status == "Needs input")
+                .map(|t| super::inbox::ChatId::Remote {
+                    grant: view.grant.clone(),
+                    thread: t.id.clone(),
+                })
+        })
+    }
+
+    pub(super) fn inbox_chats(&self) -> Vec<super::inbox::Chat<'_>> {
+        let Some(view) = self.snapshot.as_ref() else {
+            return vec![];
+        };
+        view.threads
+            .iter()
+            .filter(|t| t.status == "Needs input")
+            .map(|t| super::inbox::Chat {
+                id: super::inbox::ChatId::Remote {
+                    grant: view.grant.clone(),
+                    thread: t.id.clone(),
+                },
+                title: t.title.clone(),
+                context: format!("{} · {}", t.agent, view.folder),
+                status: "Needs input",
+                detail: None,
+                can_decide: false,
+            })
+            .collect()
+    }
+}
+
+impl CastleApp {
+    pub(super) fn open_inbox_remote(&mut self, grant: &str, thread: &str, cx: &mut Context<Self>) {
+        if self
+            .remote_agents
+            .snapshot
+            .as_ref()
+            .is_some_and(|view| view.grant == grant && view.threads.iter().any(|t| t.id == thread))
+        {
+            self.open_remote(Page::Thread(thread.to_owned()), cx);
+        }
+    }
+}
+
 fn exchange(endpoint: &str, request: Request) -> Result<Reply, Connection> {
     let client = CloudClient::saved(endpoint).map_err(|_| Connection::Unpaired)?;
     client
@@ -198,11 +262,20 @@ fn exchange(endpoint: &str, request: Request) -> Result<Reply, Connection> {
 
 impl CastleApp {
     pub(super) fn ensure_remote_agents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.route == Route::Code && self.remote_agents.activation.is_none() {
+        let agents = self.route == Route::Code;
+        let watching = agents
+            || self.inbox.open
+            || (self.remote_agents.grant.is_some()
+                && self.library_state.snapshot().is_some()
+                && !self.library_chooser_visible);
+        if !self.inbox.open {
+            self.remote_agents.inbox_thread = None;
+        }
+        if watching && self.remote_agents.activation.is_none() {
             self.remote_agents.activation =
                 Some(cx.observe_window_activation(window, |_, _, cx| cx.notify()));
         }
-        if self.route != Route::Code || !window.is_window_active() {
+        if !watching || !window.is_window_active() {
             let remote = &mut self.remote_agents;
             remote.watch = None;
             remote.snapshot = None;
@@ -235,22 +308,38 @@ impl CastleApp {
                 .detach();
             remote.drafts.insert(key, input);
         }
-        if remote.watch.is_some() || remote.command.is_some() {
+        let thread = if self.inbox.open {
+            remote.inbox_thread.as_ref()
+        } else if agents && let Page::Thread(id) = &remote.page {
+            Some(id)
+        } else {
+            None
+        };
+        if !agents
+            && thread.is_none()
+            && let Some(view) = &mut remote.snapshot
+        {
+            view.selected = None;
+        }
+        if remote.command.is_some()
+            || remote
+                .watch
+                .as_ref()
+                .is_some_and(|(id, _)| id.as_ref() == thread)
+        {
             return;
         }
-        let thread = match &remote.page {
-            Page::Thread(id) => Some(id.clone()),
-            _ => None,
-        };
-        let changes = remote.changes;
+        let thread = thread.cloned();
+        let changes = agents && !self.inbox.open && remote.changes;
         let after = remote
             .snapshot
             .as_ref()
-            .filter(|_| {
-                thread.is_none()
-                    || remote
-                        .selected()
-                        .is_some_and(|t| !changes || !t.diff.is_empty())
+            .filter(|view| {
+                thread.as_ref().is_none_or(|id| {
+                    view.selected
+                        .as_ref()
+                        .is_some_and(|t| t.id == *id && (!changes || !t.diff.is_empty()))
+                })
             })
             .map(|v| v.revision);
         let delay = match remote.connection {
@@ -262,7 +351,8 @@ impl CastleApp {
         };
         let bg = cx.background_executor().clone();
         let exchange = remote.transport.0;
-        remote.watch = Some(cx.spawn(async move |this, cx| {
+        let watching_thread = thread.clone();
+        let watch = cx.spawn(async move |this, cx| {
             if delay > 0 {
                 bg.timer(Duration::from_millis(delay)).await;
             }
@@ -283,7 +373,8 @@ impl CastleApp {
                 app.remote_agents.receive(result, cx);
                 cx.notify();
             });
-        }));
+        });
+        remote.watch = Some((watching_thread, watch));
     }
 
     fn open_remote(&mut self, page: Page, cx: &mut Context<Self>) {
@@ -364,6 +455,7 @@ impl CastleApp {
         remote.notice = None;
         let ticket = view.ticket.clone();
         let submission = Submission {
+            started: matches!(&action, Action::Start { .. }),
             ticket: ticket.clone(),
             draft,
         };

@@ -94,6 +94,27 @@ fn remote_agents_on_phone_and_tablet_never_start_local_threads(cx: &mut gpui::Te
                 assert_eq!(phone.active, PhoneTab::Agents);
             }
         });
+        app.update(cx, |app, cx| app.navigate(Route::Tasks, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("inbox-badge").is_some());
+        click(cx, "top-bar-inbox");
+        click(cx, "inbox-review-remote");
+        assert!(cx.debug_bounds("remote-allow").is_some());
+        assert!(app.read_with(cx, |app, _| !app.remote_agents.in_thread()));
+        click(cx, "inbox-close");
+        app.read_with(cx, |app, _| {
+            assert!(app.route.is_tasks());
+            assert!(
+                app.remote_agents
+                    .snapshot
+                    .as_ref()
+                    .unwrap()
+                    .selected
+                    .is_none()
+            );
+        });
+        app.update(cx, |app, cx| app.navigate(Route::Code, cx));
+        cx.run_until_parked();
         click(cx, "remote-thread-0");
         for name in [
             "remote-stop",
@@ -159,6 +180,7 @@ fn remote_agents_reconcile_lost_receipts_and_forget_revoked_threads(cx: &mut gpu
         let remote = &mut app.remote_agents;
         remote.page = Page::New("Codex".into());
         remote.uncertain = Some(Submission {
+            started: true,
             ticket: "original".into(),
             draft: None,
         });
