@@ -148,6 +148,7 @@ impl CastleApp {
                         grab,
                     });
                     app.update(cx, |app, cx| {
+                        app.tasks.pending_keyboard_move = None;
                         app.tasks.keyboard_landing = None;
                         if let TaskFace::Card(index) = face {
                             app.tasks.card_drag = Some(CardDrag::new(
@@ -331,6 +332,11 @@ impl CastleApp {
             }
         };
         if let (Some(target), Some(dragged)) = (target, self.task_drag(moved)) {
+            if self.library_state.preferences().task_view_mode == TaskViewMode::Kanban
+                && !cx.reduce_motion()
+            {
+                self.tasks.pending_keyboard_move = Some(dragged.id.clone());
+            }
             self.drop_task(&dragged, target, cx);
         }
     }

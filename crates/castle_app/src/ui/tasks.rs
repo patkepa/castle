@@ -106,7 +106,9 @@ pub(super) struct TasksState {
     /// they were in until they settle into Completed.
     lingering: HashMap<String, presentation::DateGroup>,
     completing: HashMap<String, transitions::Completion>,
-    keyboard_landing: Option<(String, std::time::Instant)>,
+    /// The next move can be waiting for publication while the last one is landing.
+    pending_keyboard_move: Option<String>,
+    keyboard_landing: Option<transitions::CardLanding>,
     card_drag: Option<card_drag::CardDrag>,
     board_horizontal_scroll: ScrollHandle,
     board_scroll: [TaskViewport; TASK_STATUSES.len()],
@@ -161,6 +163,7 @@ impl TasksState {
         self.completing.clear();
         self.swipe = None;
         self.reveal_selection.set(false);
+        self.pending_keyboard_move = None;
         self.keyboard_landing = None;
         self.card_drag = None;
         self.relation_picker = None;
@@ -487,18 +490,12 @@ impl CastleApp {
                 if result.is_err() {
                     this.tasks.completing.remove(&task_id);
                 }
-                if card_drop {
-                    if !matches!(result, Ok(Some(_))) {
+                if moving && !matches!(result, Ok(Some(_))) {
+                    if card_drop {
                         this.return_card(&task_id, cx);
+                    } else if this.tasks.pending_keyboard_move.as_ref() == Some(&task_id) {
+                        this.tasks.pending_keyboard_move = None;
                     }
-                } else if moving
-                    && result.is_ok()
-                    && this.route.is_tasks()
-                    && !cx.reduce_motion()
-                    && this.library_state.preferences().task_view_mode == TaskViewMode::Kanban
-                {
-                    this.tasks.keyboard_landing =
-                        Some((task_id.clone(), cx.background_executor().now()));
                 }
                 if result.is_ok()
                     && let Some(title) = &added_title

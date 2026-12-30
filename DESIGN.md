@@ -85,6 +85,12 @@ Reserve neon green and magenta for moving edges. **Glitch Off** moves one piece.
 **Reduce Motion** skips the trip. Inactive windows outline the selection.
 Offline sync dims the light. Stop requesting frames when movement ends.
 
+When a keyboard shortcut moves a [task card](crates/castle_app/src/ui/tasks/board.rs),
+keep the white, text and focus together. Use a [travel layer](crates/castle_app/src/ui/motion/travel.rs)
+inside the board so the card can cross column edges as its neighbors make
+room. Start a second move from the card's current position. **Reduce Motion**
+places every card in its new slot immediately.
+
 Use [`brick::heading`](crates/castle_app/src/ui/brick/flick.rs) for changing
 inspector titles. Letters change weight briefly while keeping their positions
 and line breaks. When a task becomes unblocked, its crack closes and the title

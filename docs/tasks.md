@@ -17,7 +17,7 @@ These shortcuts follow the current search and filters. Text fields, forms and me
 | ↑ / ↓ | Select the previous or next task in the list or column. |
 | ← / → | Select a card in the previous or next nonempty board column, staying as close as possible to the same row. |
 | Home / End | Select the first or last task in the list or column. |
-| Shift+← / Shift+→ | Move the task to the adjacent board column. In a list or a single-status filter, step through all statuses. |
+| Shift+← / Shift+→ | Move the task to the top of the adjacent board column. In a list or a single-status filter, step through all statuses. |
 | Option+↑ / Option+↓ | Reorder within the same status. |
 | Shift+↑ / Shift+↓ | Open the previous or next visible task, wrapping through the list or across board columns. |
 | Return | Open the selected task's details on a narrow screen. |
@@ -25,6 +25,8 @@ These shortcuts follow the current search and filters. Text fields, forms and me
 | X | Mark the task done or return it to To do. |
 | E | Edit the selected task. |
 | C | Create a task. |
+
+On the board, the [selected card](../DESIGN.md#motion-and-layout) glides into place and keeps keyboard focus. Turn on **Reduce Motion** to move cards instantly.
 
 ## Status
 
