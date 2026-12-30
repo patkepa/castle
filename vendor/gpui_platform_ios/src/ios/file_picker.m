@@ -66,9 +66,13 @@ typedef void (*GPUIPathReply)(void *, const char *const *, size_t, const char *)
         [self finish:nil error:@"Close the current dialog and try again."];
         return;
     }
-    // Both UIKit delegates are weak.
-    objc_setAssociatedObject(controller, @selector(present:), self, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    controller.presentationController.delegate = self;
+    // Both picker delegates are weak. UIAlertController owns its presentation
+    // delegate and asserts if we replace it. Its actions retain the request.
+    if ([controller isKindOfClass:UIDocumentPickerViewController.class]) {
+        objc_setAssociatedObject(controller, @selector(present:), self, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        ((UIDocumentPickerViewController *)controller).delegate = self;
+        controller.presentationController.delegate = self;
+    }
     [root presentViewController:controller animated:YES completion:nil];
 }
 
@@ -109,7 +113,6 @@ void gpui_pick_files(void *context, GPUIPathReply reply, bool files, bool folder
             initForOpeningContentTypes:types asCopy:YES];
         picker.allowsMultipleSelection = multiple;
         picker.title = title;
-        picker.delegate = owner;
         [owner present:picker];
     });
 }
@@ -120,7 +123,6 @@ void gpui_export_file(void *context, GPUIPathReply reply, const char *path) {
         GPUIFileRequest *owner = request(context, reply);
         UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
             initForExportingURLs:@[file] asCopy:YES];
-        picker.delegate = owner;
         [owner present:picker];
     });
 }

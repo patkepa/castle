@@ -859,13 +859,14 @@ pub use castle_project::{RecoverySummary, import_recovery, is_project};
 pub fn install_sample_project(source: &Path, destination: &Path) -> Result<()> {
     open_project_on_thread(|| castle_project::Project::install_sample(source, destination))
 }
-pub fn open_cloud_replica(endpoint: &str, id: &str, destination: &Path) -> Result<()> {
+pub fn open_cloud_replica(endpoint: &str, id: &str) -> Result<PathBuf> {
     open_project_on_thread(|| {
-        castle_project::Project::download(&CloudClient::saved(endpoint)?, id, destination)
+        let client = CloudClient::saved(endpoint)?;
+        castle_project::Project::prepare_replica(&client, id, &client.replica_path(id)?)
     })
 }
 
-fn open_project_on_thread(open: impl FnOnce() -> Result<()> + Send) -> Result<()> {
+fn open_project_on_thread<T: Send>(open: impl FnOnce() -> Result<T> + Send) -> Result<T> {
     // Apple's dispatch workers have a smaller stack than a Rust thread. Initial
     // Turso schema compilation needs additional stack space in debug builds.
     std::thread::scope(|scope| {

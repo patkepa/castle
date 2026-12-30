@@ -94,7 +94,14 @@ impl LibraryRegistry {
         }
 
         let mut document = self.load_document()?;
-        document.libraries.retain(|path| path != &canonical);
+        // A synced project upgraded beside its old file should have one
+        // recent entry. Keep the original file on disk for recovery.
+        document.libraries.retain(|path| {
+            path != &canonical
+                && !(display_name.is_some()
+                    && castle_project::Project::upgraded_replica_path(path).as_ref()
+                        == Some(&canonical))
+        });
         if let Some(name) = display_name.filter(|name| !name.trim().is_empty()) {
             document.display_names.insert(canonical.clone(), name);
         }
@@ -211,6 +218,26 @@ mod tests {
         assert_eq!(reopened.len(), 1);
         assert_eq!(reopened[0].name, "Library · aaaaaaa");
         assert_eq!(reopened[0].path, replica.canonicalize().unwrap());
+    }
+
+    #[test]
+    fn upgraded_replica_replaces_only_its_own_recent_entry() -> Result<()> {
+        let temporary = tempfile::tempdir()?;
+        let registry = LibraryRegistry::new(temporary.path().join("state"));
+        let old = temporary.path().join("first/project.castle");
+        let other = temporary.path().join("second/project.castle");
+        let updated = castle_project::Project::upgraded_replica_path(&old).unwrap();
+        for path in [&old, &other, &updated] {
+            fs::create_dir_all(path.parent().unwrap())?;
+            castle_project::Project::create(path)?;
+            registry.remember_as(path, Some("Fieldwork".into()))?;
+        }
+        let recents = registry.recent_libraries()?;
+        assert_eq!(recents.len(), 2);
+        assert_eq!(recents[0].path, updated.canonicalize()?);
+        assert_eq!(recents[1].path, other.canonicalize()?);
+        assert!(old.is_file());
+        Ok(())
     }
 
     #[test]

@@ -301,6 +301,41 @@ fn keep_import(file: &Path, documents: &Path) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    async fn saving_a_new_project_returns_an_openable_file_without_overwriting(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use castle_runtime::{LibrarySession, LibrarySessionOptions, RuntimeEvent};
+        let documents = tempfile::tempdir().unwrap();
+        let name = documents.path().join("Trip");
+        let create = cx.update(|cx| ProjectSave::Create.start(None, cx));
+        assert!(cx.did_prompt_for_new_path());
+        cx.simulate_new_path_selection(|_| Some(name.clone()));
+        let Some(Saved::Open(path)) = create.await.unwrap() else {
+            panic!("Expected a project to open");
+        };
+        assert_eq!(path, name.with_extension("castle"));
+        let before = std::fs::read(&path).unwrap();
+        assert!(ProjectSave::Create.write(path.clone(), None).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
+            &path,
+            documents.path(),
+            documents.path().join("cache"),
+        ));
+        loop {
+            if let RuntimeEvent::LibraryReady { snapshot, .. } = events
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .unwrap()
+            {
+                assert!(same_file(&snapshot.project_path, &path));
+                break;
+            }
+        }
+        session.shutdown();
+    }
+
     #[test]
     fn imported_project_outlives_the_picker_without_replacing_an_existing_file() -> Result<()> {
         let documents = tempfile::tempdir()?;

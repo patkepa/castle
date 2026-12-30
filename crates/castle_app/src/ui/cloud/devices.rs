@@ -230,6 +230,7 @@ impl CastleApp {
                     .child(
                         compact_button("cloud-pair-device", "Pair device", true)
                             .debug_selector(|| "cloud-pair-device".into())
+                            .h(self.metrics().menu_row)
                             .disabled(panel.busy)
                             .on_click(cx.listener(|app, _, _, cx| app.begin_pairing(cx))),
                     ),
@@ -421,6 +422,11 @@ mod tests {
                             .into(),
                     );
                     panel.connection = Connection::Online;
+                    panel.projects.push(CloudProjectInfo {
+                        id: "a".repeat(32),
+                        name: "Fieldwork".into(),
+                        role: "owner".into(),
+                    });
                     panel.devices = [
                         ("Offline phone", "iPhone", false, false),
                         ("Drawing tablet", "iPad", true, false),
@@ -458,6 +464,7 @@ mod tests {
                 "sync-device-2",
                 "sync-device-3",
                 "cloud-pair-device",
+                "cloud-open-0",
             ] {
                 let row = cx
                     .debug_bounds(id)
@@ -466,6 +473,9 @@ mod tests {
                     row.left() >= px(0.) && row.right() <= px(width) && row.bottom() <= px(810.),
                     "{id}: {row:?}"
                 );
+                if layout != FormFactor::Desktop {
+                    assert!(row.size.height >= px(44.), "{id}: {row:?}");
+                }
             }
             assert!(cx.debug_bounds("cloud-join").is_none());
             assert!(cx.debug_bounds("cloud-connect").is_none());

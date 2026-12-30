@@ -362,16 +362,18 @@ impl CastleApp {
         }
         if connected {
             view = view.child(self.project_controls(panel, cx));
-            if self.client.is_some() && self.project_cloud.label().is_none() {
-                let name = self
+            if self.client.is_some()
+                && self.project_cloud.label().is_none()
+                && let Some(name) = self
                     .library_state
                     .snapshot()
                     .and_then(|lib| lib.project_path.file_stem())
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_default();
+            {
+                let name = name.to_string_lossy();
                 view = view.child(
                     actions().child(
                         compact_button("cloud-enable", format!("Sync “{name}”"), true)
+                            .h(self.metrics().menu_row)
                             .disabled(panel.busy)
                             .on_click(cx.listener(|app, _, _, cx| app.cloud_enable(cx))),
                     ),
@@ -544,6 +546,8 @@ impl CastleApp {
             return;
         }
         panel.busy = true;
+        panel.message = "Starting sync…".into();
+        cx.notify();
         let bg = cx.background_executor().clone();
         panel.job = Some(cx.spawn(async move |this, cx| {
             let result = bg
@@ -581,17 +585,11 @@ impl CastleApp {
         let title = panel.project_title(project);
         panel.busy = true;
         panel.message = format!("Opening “{title}”…");
+        cx.notify();
         let bg = cx.background_executor().clone();
         panel.job = Some(cx.spawn(async move |this, cx| {
             let result = bg
-                .spawn(async move {
-                    let client = CloudClient::saved(&endpoint)?;
-                    let dest = client.replica_path(&id)?;
-                    if !dest.try_exists()? {
-                        castle_runtime::open_cloud_replica(&endpoint, &id, &dest)?;
-                    }
-                    Ok::<_, anyhow::Error>(dest)
-                })
+                .spawn(async move { castle_runtime::open_cloud_replica(&endpoint, &id) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 match result {

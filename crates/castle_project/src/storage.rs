@@ -5,6 +5,12 @@ use turso::Value;
 
 const MIN_COMPRESS: usize = 512;
 
+enum CopyMode {
+    Independent,
+    Compact,
+    UpgradeReplica,
+}
+
 pub(super) fn decode_text(value: Value, size: u64) -> Result<String> {
     ensure!(size <= MAX_TEXT, "Oversized text entry");
     let source = match value {
@@ -132,12 +138,74 @@ impl Project {
         if self.sync_endpoint.is_some() {
             self.hydrate_all()?;
         }
-        self.rebuild(dest, false)
+        self.rebuild(dest, CopyMode::Independent)
     }
 
     /// Offline maintenance keeps the project ID and all sync/recovery state.
     pub fn compact_into(&self, dest: &Path) -> Result<()> {
-        self.rebuild(dest, true)
+        self.rebuild(dest, CopyMode::Compact)
+    }
+
+    /// Keep the project ID as the filename so the app can recover its display
+    /// name, and keep the original file and its journal together.
+    pub fn upgraded_replica_path(path: &Path) -> Option<PathBuf> {
+        Some(
+            path.parent()?
+                .join(format!("v{PROJECT_VERSION}"))
+                .join(path.file_name()?),
+        )
+    }
+
+    /// Resolve the local copy before switching away from the current project.
+    /// Older synced files keep their cursor in sync_state. Rebuild them once
+    /// beside the original, including any edits that haven't reached the host.
+    pub fn prepare_replica(client: &CloudClient, id: &str, path: &Path) -> Result<PathBuf> {
+        ensure!(castle_sync::valid_id(id, 32), "Invalid project ID");
+        let upgraded = Self::upgraded_replica_path(path).context("Invalid replica path")?;
+        let cached = if upgraded.try_exists()? {
+            upgraded.as_path()
+        } else if path.try_exists()? {
+            path
+        } else {
+            Self::download(client, id, path)?;
+            return Ok(path.to_owned());
+        };
+        let (mut source, version) = Self::read_database(cached, false)?;
+        ensure!(
+            source.project_id()? == id,
+            "The cached project ID does not match"
+        );
+        if version == PROJECT_VERSION {
+            ensure!(
+                source.sync_endpoint() == Some(client.endpoint()),
+                "The cached project belongs to a different host"
+            );
+            return Ok(cached.to_owned());
+        }
+        ensure!(
+            cached == path && matches!(version, 2 | 4),
+            "Unsupported Castle replica version {version}. Expected {PROJECT_VERSION}."
+        );
+        let endpoint = source.rt.block_on(async {
+            Ok::<_, anyhow::Error>(
+                source
+                    .db
+                    .query("SELECT endpoint FROM sync_state WHERE singleton=1", ())
+                    .await?
+                    .next()
+                    .await?
+                    .context("Missing sync configuration")?
+                    .get::<String>(0)?,
+            )
+        })?;
+        ensure!(
+            endpoint == client.endpoint(),
+            "The cached project belongs to a different host"
+        );
+        source.sync_endpoint = Some(endpoint);
+        fs::create_dir_all(upgraded.parent().context("Missing replica directory")?)?;
+        source.rebuild(&upgraded, CopyMode::UpgradeReplica)?;
+        Ok(upgraded)
     }
 
     /// A bundled database is read-only. Only create a journal by the staged copy.
@@ -153,21 +221,29 @@ impl Project {
         sample.publish_copy(dest)
     }
 
-    fn rebuild(&self, dest: &Path, preserve_identity: bool) -> Result<()> {
+    fn rebuild(&self, dest: &Path, mode: CopyMode) -> Result<()> {
         let parent = destination_parent(dest)?;
-        self.reclaim()?;
-        self.checkpoint()?;
+        if !matches!(mode, CopyMode::UpgradeReplica) {
+            self.reclaim()?;
+            self.checkpoint()?;
+        }
+        let preserve_identity = !matches!(mode, CopyMode::Independent);
+        let cursor = match mode {
+            CopyMode::Independent => None,
+            CopyMode::Compact if self.sync_endpoint.is_none() => None,
+            CopyMode::Compact => Some("SELECT cursor FROM project"),
+            CopyMode::UpgradeReplica => Some("SELECT cursor FROM sync_state WHERE singleton=1"),
+        };
         let header = self.header()?;
         let staging = tempfile::tempdir_in(&parent)?;
         let output = tempfile::NamedTempFile::new_in(staging.path())?;
         let target = Self::connect(output.path(), true)?;
-        let replica = preserve_identity && self.sync_endpoint.is_some();
         // The output is private until publication, so batch large copies
         // without keeping a movie-sized transaction or rollback log.
         let identity = preserve_identity.then_some(header.0.as_str());
         if let Err(error) = self
             .rt
-            .block_on(self.populate(&target, header.1, identity, replica))
+            .block_on(self.populate(&target, header.1, identity, cursor))
         {
             let _ = self.rt.block_on(target.db.execute("ROLLBACK", ()));
             return Err(error);
@@ -198,9 +274,10 @@ impl Project {
         target: &Self,
         revision: i64,
         identity: Option<&str>,
-        replica: bool,
+        cursor_query: Option<&str>,
     ) -> Result<()> {
         let db = &target.db;
+        let replica = cursor_query.is_some();
         if replica {
             db.execute_batch(include_str!("sync.sql")).await?;
         }
@@ -217,10 +294,10 @@ impl Project {
             "",
         )
         .await?;
-        if replica {
+        if let Some(query) = cursor_query {
             let cursor = self
                 .db
-                .query("SELECT cursor FROM project", ())
+                .query(query, ())
                 .await?
                 .next()
                 .await?
