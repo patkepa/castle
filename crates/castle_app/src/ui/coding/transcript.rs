@@ -480,9 +480,24 @@ impl CastleApp {
         text: SharedString,
         cx: &Context<Self>,
     ) -> Div {
+        let view = TextView::markdown(
+            SharedString::from(format!("answer-{turn}-{index}")),
+            super::media_preview::answer_links(text),
+        );
+        div()
+            .debug_selector(move || format!("code-answer-{turn}-{index}"))
+            .child(self.chat_markdown(view, thread.local.map(Thread::key), None, cx))
+    }
+
+    pub(super) fn chat_markdown(
+        &self,
+        view: TextView,
+        key: Option<super::Key>,
+        directory: Option<std::path::PathBuf>,
+        cx: &Context<Self>,
+    ) -> TextView {
         // Resolve files and fetch media only when the user follows a link.
         let app = cx.weak_entity();
-        let key = thread.local.map(Thread::key);
         let button_size = self.metrics().message_action;
         let style = TextViewStyle::from_theme(&gpui_kit::base::Theme::global(cx))
             .with_link(rgb(TEXT).into())
@@ -506,59 +521,54 @@ impl CastleApp {
                     .border_0()
                     .rounded(px(4.)),
             );
-        div()
-            .debug_selector(move || format!("code-answer-{turn}-{index}"))
-            .child(
-                TextView::markdown(
-                    SharedString::from(format!("answer-{turn}-{index}")),
-                    super::media_preview::answer_links(text),
-                )
-                .shared_code_block_highlighter(HIGHLIGHTER.clone())
-                .style(style)
-                .selectable(true)
-                .scrollable(false)
-                .image_source(|_| "16/media".into())
-                .link(move |link, _| {
-                    (web_link(&link.url) || (key.is_some() && file_link(&link.url).is_some()))
-                        .then(|| link.clone())
-                })
-                // The text of a link can say anything, so show where it goes.
-                .link_tooltip(|url, window, cx| Tooltip::new(url.clone()).build(window, cx))
-                .on_link_click(move |url, _, window, cx| {
-                    let _ = app.update(cx, |app, cx| {
-                        let Some(key) = key else {
-                            if web_link(url) {
-                                cx.open_url(url);
-                            }
-                            return;
-                        };
-                        if app
-                            .coding
-                            .threads
-                            .get(app.coding.selected)
-                            .is_some_and(|t| t.key() == key)
-                        {
-                            if web_link(url) {
-                                app.open_chat_url(url, window, cx);
-                            } else if let Some((path, line, suffix)) = file_link(url) {
-                                app.open_chat_file(path, line, suffix, window, cx);
-                            }
+        view.shared_code_block_highlighter(HIGHLIGHTER.clone())
+            .style(style)
+            .selectable(true)
+            .image_source(|_| "16/media".into())
+            .link(move |link, _| {
+                (web_link(&link.url) || (key.is_some() && file_link(&link.url).is_some()))
+                    .then(|| link.clone())
+            })
+            // The text of a link can say anything, so show where it goes.
+            .link_tooltip(|url, window, cx| Tooltip::new(url.clone()).build(window, cx))
+            .on_link_click(move |url, _, window, cx| {
+                let _ = app.update(cx, |app, cx| {
+                    let Some(key) = key else {
+                        if web_link(url) {
+                            cx.open_url(url);
                         }
-                    });
-                })
-                .code_block_actions(move |block, _, _| {
-                    let code = block.code();
-                    toolbar_button("copy-block")
-                        .size(button_size)
-                        .p_0()
-                        .accessibility_label("Copy code")
-                        .tooltip("Copy code")
-                        .child(icon("duplicate", 14, MUTED))
-                        .on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(code.to_string()));
-                        })
-                }),
-            )
+                        return;
+                    };
+                    if app
+                        .coding
+                        .threads
+                        .get(app.coding.selected)
+                        .is_some_and(|t| t.key() == key)
+                    {
+                        if web_link(url) {
+                            app.open_chat_url(url, window, cx);
+                        } else if let Some((path, line, suffix)) = file_link(url) {
+                            let path = match &directory {
+                                Some(dir) => dir.join(path).to_string_lossy().into_owned(),
+                                None => path,
+                            };
+                            app.open_chat_file(path, line, suffix, window, cx);
+                        }
+                    }
+                });
+            })
+            .code_block_actions(move |block, _, _| {
+                let code = block.code();
+                toolbar_button("copy-block")
+                    .size(button_size)
+                    .p_0()
+                    .accessibility_label("Copy code")
+                    .tooltip("Copy code")
+                    .child(icon("duplicate", 14, MUTED))
+                    .on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(code.to_string()));
+                    })
+            })
     }
 
     /// Finished work behind one stone, such as "Edited 3 files, ran 2 commands".

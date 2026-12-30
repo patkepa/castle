@@ -868,9 +868,12 @@ fn a_local_html_link_shares_the_file_inspector_with_changes(cx: &mut gpui::TestA
     click(cx, "chat-html-source");
     assert!(cx.debug_bounds("chat-media").is_none());
     assert!(cx.debug_bounds("code-source").is_some());
-    app.read_with(cx, |app, _| {
+    app.read_with(cx, |app, cx| {
         let source = app.coding.current().repo.source.as_ref().unwrap();
-        assert_eq!(source.lines[0], "<h1 id='summary'>Passed</h1>");
+        assert_eq!(
+            source.editor.read(cx).value(),
+            "<h1 id='summary'>Passed</h1>"
+        );
     });
     click_answer_link(cx);
     click(cx, "code-changes");
@@ -987,5 +990,132 @@ fn web_links_in_an_answer_open_in_the_browser(cx: &mut gpui::TestAppContext) {
         cx.opened_url().as_deref(),
         Some("https://doc.rust-lang.org/reference/tokens.html")
     );
+    session.shutdown();
+}
+
+#[gpui::test]
+fn markdown_links_offer_a_selectable_preview_and_exact_source(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let raw = "# Plan\n\nOne **small** step.\n\n\tlet café = 1;\n";
+    let (app, cx, session) = open_example(&mut cx, temp.path(), |root| {
+        fs::write(root.join("notes/Next.MARKDOWN"), raw).unwrap();
+    });
+    begin(&app, cx);
+    update(
+        &app,
+        cx,
+        vec![
+            say("answer", "[Read the plan](notes/Next.MARKDOWN)"),
+            Update::Finished(None),
+        ],
+    );
+    cx.simulate_input("Keep this");
+    click_answer_link(cx);
+    assert!(cx.debug_bounds("code-markdown").is_some());
+    click(cx, "code-show-source");
+    assert!(cx.debug_bounds("code-markdown").is_none());
+    cx.simulate_keystrokes("cmd-a cmd-c");
+    assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), raw);
+    cx.simulate_resize(size(px(640.), px(720.)));
+    click(cx, "code-show-preview");
+    assert!(cx.debug_bounds("code-transcript").is_none());
+    cx.simulate_keystrokes("cmd-a cmd-c");
+    let copied = cx.read_from_clipboard().unwrap().text().unwrap();
+    assert!(copied.contains("One small step."), "{copied:?}");
+    assert!(!copied.contains("# Plan"));
+    assert_eq!(draft(&app, cx), "Keep this");
+    click(cx, "code-back-files");
+    assert!(cx.debug_bounds("code-show-preview").is_none());
+    session.shutdown();
+}
+
+#[gpui::test]
+fn attached_markdown_toggles_and_links_to_its_neighbors(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let (app, cx, session) = open_example(&mut cx, temp.path(), |root| {
+        fs::write(root.join("notes/index.md"), "[Read the plan](plan.md#L2)").unwrap();
+    });
+    let path = temp
+        .path()
+        .join("Example/notes/index.md")
+        .canonicalize()
+        .unwrap();
+    app.update(cx, |app, cx| {
+        app.attach_code_paths(app.coding.current().key(), vec![path], cx);
+    });
+    click(cx, "code-preview-attachment-0");
+    assert!(cx.debug_bounds("code-markdown").is_some());
+    click(cx, "code-preview-attachment-0");
+    assert!(cx.debug_bounds("code-panel").is_none());
+    click(cx, "code-preview-attachment-0");
+    let panel = cx.debug_bounds("code-markdown").unwrap();
+    cx.simulate_click(
+        panel.origin + gpui::point(px(44.), px(22.)),
+        Modifiers::default(),
+    );
+    cx.run_until_parked();
+    app.read_with(cx, |app, cx| {
+        let source = app.coding.current().repo.source.as_ref().unwrap();
+        assert!(source.path.ends_with("notes/plan.md"), "{}", source.path);
+        assert_eq!(source.editor.read(cx).selected_range(), 7..7);
+    });
+    click(cx, "code-preview-attachment-0");
+    click(cx, "code-remove-attachment-0");
+    assert!(cx.debug_bounds("code-panel").is_none());
+    session.shutdown();
+}
+
+#[gpui::test]
+fn a_markdown_line_link_starts_in_source(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let (app, cx, session) = open_example(&mut cx, temp.path(), |_| {});
+    begin(&app, cx);
+    update(
+        &app,
+        cx,
+        vec![
+            say("answer", "[Second line](notes/plan.md#L2)"),
+            Update::Finished(None),
+        ],
+    );
+    click_answer_link(cx);
+    assert!(cx.debug_bounds("code-source").is_some());
+    assert!(cx.debug_bounds("code-markdown").is_none());
+    app.read_with(cx, |app, cx| {
+        let source = app.coding.current().repo.source.as_ref().unwrap();
+        assert_eq!(source.editor.read(cx).selected_range(), 7..7);
+    });
+    click(cx, "code-show-preview");
+    assert!(cx.debug_bounds("code-markdown").is_some());
+    session.shutdown();
+}
+
+#[gpui::test]
+fn inline_patch_text_can_be_selected_across_lines(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let (app, cx, session) = open_example(&mut cx, temp.path(), |_| {});
+    begin(&app, cx);
+    update(
+        &app,
+        cx,
+        vec![
+            say("answer", "Done."),
+            Update::Diff("add main.rs\nfirst value\nsecond value\n".into()),
+            Update::Finished(None),
+        ],
+    );
+    click(cx, "code-diff-0");
+    let first = cx.debug_bounds("code-patch-line-0").unwrap();
+    let second = cx.debug_bounds("code-patch-line-1").unwrap();
+    let copied = drag_copy(
+        cx,
+        gpui::point(first.left() + px(44.), first.center().y),
+        gpui::point(second.right() - px(5.), second.center().y),
+    );
+    assert_eq!(copied, "first value\nsecond value");
     session.shutdown();
 }

@@ -95,7 +95,7 @@ impl CastleApp {
                                 .on_click(cx.listener(
                                     move |app, _, window, cx| {
                                         app.close_chat_preview(window, cx);
-                                        app.open_code_source(source.clone(), None, cx);
+                                        app.open_code_source(source.clone(), None, window, cx);
                                     },
                                 )),
                             ),

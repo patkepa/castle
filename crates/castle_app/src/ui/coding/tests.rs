@@ -1194,3 +1194,20 @@ fn canceling_auto_resume_keeps_the_chat_idle(cx: &mut gpui::TestAppContext) {
     });
     session.shutdown();
 }
+
+fn drag_copy(
+    cx: &mut VisualTestContext,
+    start: gpui::Point<gpui::Pixels>,
+    end: gpui::Point<gpui::Pixels>,
+) -> String {
+    use gpui::MouseButton::Left;
+    cx.simulate_mouse_move(start, None, Modifiers::default());
+    cx.simulate_mouse_down(start, Left, Modifiers::default());
+    cx.simulate_mouse_move(end, Left, Modifiers::default());
+    cx.simulate_mouse_up(end, Left, Modifiers::default());
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-c");
+    cx.read_from_clipboard()
+        .and_then(|item| item.text())
+        .unwrap_or_default()
+}

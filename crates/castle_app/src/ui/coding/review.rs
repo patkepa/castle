@@ -15,6 +15,7 @@ use crate::{
     },
 };
 use gpui::{App, Bounds, Div, FocusHandle, Pixels, SharedString, div, rgb, rgba};
+use gpui_kit::base::{ElementExt, SelectableText};
 use gpui_kit::component::{
     button::Button,
     diff::{DiffFile, DiffLinePosition, DiffLineRange, DiffSide, DiffState},
@@ -170,6 +171,8 @@ impl Thread {
     /// Brings the diff up to date and keeps its place.
     pub(super) fn show_patches(&mut self, patches: Vec<Arc<Patch>>, cx: &mut Context<CastleApp>) {
         if patches == self.repo.patches {
+            // A thumbnail can change without changing any source lines.
+            self.repo.patches = patches;
             return;
         }
         let files = patches.iter().map(|patch| patch.file.clone()).collect();
@@ -476,7 +479,7 @@ impl CastleApp {
         } else if t.repo.source.as_ref().map(|source| source.path.as_ref())
             != Some(target.path.as_str())
         {
-            self.open_code_source(target.path.clone(), None, cx);
+            self.open_code_source(target.path.clone(), None, window, cx);
         }
         self.open_comment(target, Some(index), window, cx);
     }
@@ -643,7 +646,9 @@ impl CastleApp {
                             div()
                                 .text_size(px(14.))
                                 .line_height(px(21.))
-                                .child(comment.text.clone()),
+                                .cursor_text()
+                                .child(SelectableText::new("comment", comment.text.clone()))
+                                .contain_text_selection(("review-comment", i)),
                         ),
                 )
                 .child(
@@ -671,6 +676,8 @@ impl CastleApp {
         };
         Some(
             column()
+                // Keep the editor compact even when the diff widens its gutter.
+                .gap(px(6.))
                 .on_children_prepainted(reveal)
                 .debug_selector(|| "code-comment-editor".into())
                 .mx(px(8.))

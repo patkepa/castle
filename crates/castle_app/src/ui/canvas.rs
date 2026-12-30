@@ -11,7 +11,6 @@ pub(super) use text::CanvasText;
 mod arrows;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 mod browser;
-mod card_scale;
 mod card_view;
 mod cards;
 mod collaboration;

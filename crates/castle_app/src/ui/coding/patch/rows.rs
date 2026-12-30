@@ -216,7 +216,7 @@ impl Element for Rows {
         (start..end)
             .map(|i| {
                 let (line, extension) = &patch.lines[i];
-                let mut element = row(line, extension, patch.gutter, i == 0)
+                let mut element = row(line, extension, patch.gutter, i)
                     .debug_selector(move || format!("code-patch-line-{i}"))
                     .w_full()
                     .into_any_element();

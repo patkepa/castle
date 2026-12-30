@@ -3,7 +3,8 @@
 //! a new file given whole, and a proposal that has no line numbers yet.
 mod rows;
 
-use gpui::{Div, ElementId, Pixels, SharedString, StyledText, div, prelude::*, px, rgb};
+use gpui::{Div, ElementId, Pixels, SharedString, div, prelude::*, px, rgb};
+use gpui_kit::base::{ElementExt, SelectableText};
 use std::collections::HashSet;
 
 use super::{transcript::highlight_code, view::caption};
@@ -193,34 +194,6 @@ fn line_number(number: Option<usize>, width: Pixels) -> Div {
         .children(number.map(|number| number.to_string()))
 }
 
-fn highlighted(text: &SharedString, language: &str) -> StyledText {
-    StyledText::new(text.clone()).with_highlights(highlight_code(text, language))
-}
-
-/// One line of a file `count` lines long. It never wraps.
-pub(super) fn source_line(
-    path: &str,
-    text: &SharedString,
-    number: usize,
-    count: usize,
-    marked: bool,
-) -> Div {
-    div()
-        .flex()
-        .min_w_full()
-        .h(LINE_HEIGHT)
-        .whitespace_nowrap()
-        .text_color(rgb(QUIET))
-        .when(marked, |line| line.bg(rgb(ACTIVE)))
-        .child(line_number(Some(number), gutter(count)))
-        .child(
-            div()
-                .flex_none()
-                .px_3()
-                .child(highlighted(text, language(path))),
-        )
-}
-
 /// `named` shows a lone file's path. Several files are always named.
 pub(in crate::ui) fn view(id: impl Into<ElementId>, patch: &str, named: bool) -> Div {
     div()
@@ -230,14 +203,18 @@ pub(in crate::ui) fn view(id: impl Into<ElementId>, patch: &str, named: bool) ->
         .rounded(px(4.))
         .bg(rgb(PANEL))
         .overflow_hidden()
-        .child(rows::Rows::new(id.into(), patch, named))
+        .child(
+            div()
+                .child(rows::Rows::new("patch-rows".into(), patch, named))
+                .contain_text_selection(id),
+        )
 }
 
-fn row(line: &Line<SharedString>, extension: &str, gutter: Option<Pixels>, first: bool) -> Div {
+fn row(line: &Line<SharedString>, extension: &str, gutter: Option<Pixels>, index: usize) -> Div {
     match line {
         Line::File(path) => caption(path.to_owned())
             .px_3()
-            .pt(FILE_INSET + if first { px(0.) } else { FILE_GAP })
+            .pt(FILE_INSET + if index == 0 { px(0.) } else { FILE_GAP })
             .pb(FILE_INSET)
             .font_family(UI_FONT)
             .text_color(rgb(QUIET)),
@@ -249,10 +226,11 @@ fn row(line: &Line<SharedString>, extension: &str, gutter: Option<Pixels>, first
                 Change::None => (" ", QUIET),
             };
             // Keep syntax highlighting on the code that remains.
+            let code = SelectableText::new(("patch-text", index), text.clone()).in_paint_order();
             let code = if *change == Change::Removed {
-                StyledText::new(text.clone())
+                code
             } else {
-                highlighted(text, extension)
+                code.highlights(highlight_code(text, extension))
             };
             div()
                 .flex()
@@ -272,7 +250,7 @@ fn row(line: &Line<SharedString>, extension: &str, gutter: Option<Pixels>, first
                         .text_color(rgb(ink))
                         .child(sign),
                 )
-                .child(div().flex_1().min_w_0().pr_3().child(code))
+                .child(div().flex_1().min_w_0().pr_3().cursor_text().child(code))
         }
     }
 }

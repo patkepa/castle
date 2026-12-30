@@ -44,6 +44,7 @@ mod preferences;
 mod preview;
 mod project_chooser;
 mod reading;
+mod rem_size;
 mod remote_agents;
 mod route_history;
 mod search_palette;

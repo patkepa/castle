@@ -1,8 +1,8 @@
 //! The checkout behind a thread: what changed in it, and the few ways Castle
 //! touches it.
+use super::source::{Source, SourceText};
 use super::*;
 use castle_runtime::coding::git;
-use gpui::{ScrollStrategy, SharedString, UniformListScrollHandle};
 use gpui_kit::component::diff::DiffFile;
 use std::sync::Arc;
 
@@ -26,36 +26,12 @@ pub(super) struct Patch {
     /// Exactly as Git gives it, since undo compares it. Or why there is none.
     pub text: Result<String, String>,
     pub file: DiffFile,
+    pub image: Option<gpui::SharedString>,
 }
 
 impl PartialEq for Patch {
     fn eq(&self, other: &Self) -> bool {
         std::ptr::eq(self, other) || (self.path == other.path && self.text == other.text)
-    }
-}
-
-pub(super) struct Source {
-    pub path: SharedString,
-    pub lines: Arc<[SharedString]>,
-    pub widest: Option<usize>,
-    /// The line a link named, from 1.
-    pub line: Option<usize>,
-    pub scroll: UniformListScrollHandle,
-}
-
-impl Source {
-    fn new(path: String, lines: Arc<[SharedString]>, line: Option<usize>) -> Self {
-        let scroll = UniformListScrollHandle::new();
-        if let Some(line) = line {
-            scroll.scroll_to_item(line.saturating_sub(1), ScrollStrategy::Center);
-        }
-        Self {
-            path: path.into(),
-            widest: (0..lines.len()).max_by_key(|&i| lines[i].len()),
-            lines,
-            line,
-            scroll,
-        }
     }
 }
 
@@ -106,8 +82,10 @@ fn read_patches(
         .filter_map(|(change, text)| {
             let path = change.path.as_str();
             let text = text.map_err(|error| error.to_string());
+            let image = media_preview::image_key(folder, path);
             if let Some(old) = previous.get(path)
                 && old.text == text
+                && old.image == image
             {
                 return Some(Arc::clone(old));
             }
@@ -129,6 +107,7 @@ fn read_patches(
                 path: path.to_owned(),
                 text,
                 file,
+                image,
             }))
         })
         .collect()
@@ -273,6 +252,7 @@ impl CastleApp {
         &mut self,
         path: String,
         line: Option<usize>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let t = self.coding.current_mut();
@@ -288,18 +268,18 @@ impl CastleApp {
         }
         t.repo.source = None;
         let background = cx.background_executor().clone();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let (path, result) = background
                 .spawn(async move {
                     // The conversation names files by their path in the folder.
                     let file = std::path::Path::new(&path);
                     let result = git::source(&place, file)
                         .or_else(|error| git::source(&folder, file).map_err(|_| error))
-                        .map(|text| text.lines().map(|line| line.to_owned().into()).collect());
+                        .map(|text| SourceText::new(file, text));
                     (path, result)
                 })
                 .await;
-            let _ = this.update(cx, |app, cx| {
+            let _ = this.update_in(cx, |app, window, cx| {
                 if let Some(t) = app
                     .coding
                     .threads
@@ -307,7 +287,7 @@ impl CastleApp {
                     .find(|t| t.key() == key && t.repo.revision == revision)
                 {
                     match result {
-                        Ok(lines) => t.repo.source = Some(Source::new(path, lines, line)),
+                        Ok(text) => t.repo.source = Some(Source::new(path, text, line, window, cx)),
                         Err(e) => t.notice = Some(format!("Couldn’t load file. {e}")),
                     }
                     cx.notify();

@@ -79,7 +79,11 @@ impl CastleApp {
                     .child(title),
             )
             .when(t.panel == Panel::Changes, |r| {
-                r.children(self.code_changes_fold(t, cx))
+                if let Some(source) = &t.repo.source {
+                    r.children(self.source_modes(source, cx))
+                } else {
+                    r.children(self.review_fold(&t.review, cx))
+                }
             })
             .when(t.panel == Panel::Settings && t.busy(), |r| {
                 r.child(self.code_stop(t, cx))

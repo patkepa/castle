@@ -29,6 +29,7 @@ mod review;
 pub(super) use review::Review;
 pub(super) mod settings;
 mod sidebar;
+mod source;
 mod steps;
 mod suggestions;
 pub(super) use suggestions::Category;
