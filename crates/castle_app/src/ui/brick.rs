@@ -8,6 +8,7 @@ mod block;
 mod castle;
 mod course;
 mod cursor;
+mod dissolve;
 mod flick;
 mod frames;
 mod glitch;
@@ -31,7 +32,7 @@ use gpui_kit::base::StyledExt;
 
 use super::motion;
 use crate::theme::{LINE, MUTED, QUIET, StatusTone, TEXT};
-use block::Block;
+use block::{Block, Role};
 pub(super) use course::aside;
 pub(super) use flick::heading;
 use frames::FrameTimes;
@@ -136,6 +137,7 @@ pub(super) struct Brick(Rc<RefCell<State>>);
 pub(super) struct Stone {
     brick: Brick,
     place: Option<Place>,
+    offer: Option<Role>,
     face: Face,
 }
 
@@ -201,19 +203,28 @@ impl IntoElement for Stone {
     type Element = Canvas<()>;
 
     fn into_element(self) -> Self::Element {
-        let Self { brick, place, face } = self;
-        let (measured, offered) = (brick.clone(), place.clone());
+        let Self {
+            brick,
+            place,
+            offer,
+            face,
+        } = self;
+        let measured = brick.clone();
+        let offered = offer.zip(place.clone());
         canvas(
             move |bounds, window, _| {
-                if let Some(place) = offered {
-                    measured.offer(place, bounds, window);
+                if let Some((role, place)) = offered {
+                    measured.offer_in(place, bounds, window.content_mask().bounds, role);
                 }
             },
             move |bounds, _, window, _| {
-                if place.is_some_and(|place| brick.rests_on(&place)) {
+                if place.as_ref().is_some_and(|place| brick.rests_on(place)) {
                     brick.paint_white(bounds, face.corners, window);
                 } else {
                     brick.paint_stone(face, bounds, window);
+                    if let Some(place) = place {
+                        brick.paint_dissolve(&place, bounds, face.corners, window);
+                    }
                 }
             },
         )
@@ -228,6 +239,7 @@ struct State {
     passive: bool,
     /// Where the white belongs in this frame, and the part of it in view.
     offer: Option<(Place, Bounds<Pixels>)>,
+    role: Role,
     /// Whether the block needs another frame after this one.
     moving: bool,
     /// Whether another app is in front. The white is only an outline then.
@@ -240,7 +252,7 @@ struct State {
 impl State {
     /// How much of the light there is, from 0 to 1.
     fn strength(&self) -> f32 {
-        (1. - self.dimmed) * if self.away { 0.5 } else { 1. }
+        (1. - self.dimmed) * self.block.brightness() * if self.away { 0.5 } else { 1. }
     }
 }
 
@@ -250,7 +262,32 @@ impl Brick {
         Stone {
             brick: self.clone(),
             place,
+            offer: Some(Role::Normal),
             face: Face::default(),
+        }
+    }
+
+    /// Mark the current offer (or none) as the fallback for a selection.
+    /// Only changes between this and a selectable stone dissolve in place.
+    pub(super) fn selection_fallback(&self) -> impl IntoElement + use<> {
+        let brick = self.clone();
+        canvas(
+            move |_, _, _| {
+                let mut state = brick.0.borrow_mut();
+                if !state.passive {
+                    state.role = Role::Fallback;
+                }
+            },
+            |_, _, _, _| (),
+        )
+        .absolute()
+    }
+
+    /// Keep a deselected stone's identity so the white can dissolve under its content.
+    pub(super) fn selectable(&self, place: Place, selected: bool) -> Stone {
+        Stone {
+            offer: selected.then_some(Role::Item),
+            ..self.stone(Some(place))
         }
     }
 
@@ -288,7 +325,7 @@ impl Brick {
         let (measured, painted, offered) = (self.clone(), self.clone(), place.clone());
         canvas(
             move |bounds, window, _| match view {
-                Some(view) => measured.offer_in(offered, bounds, view),
+                Some(view) => measured.offer_in(offered, bounds, view, Role::Normal),
                 None => measured.offer(offered, bounds, window),
             },
             move |bounds, _, window, _| painted.paint_at(&place, bounds, corner, window),
@@ -346,10 +383,8 @@ impl Brick {
                     }
                     painted.paint_stone(face, stone, window);
                 }
-                if let (Some(index), Some(white)) = (selected, white)
-                    && painted.rests_on(&Place::App(index))
-                {
-                    painted.paint_white(white, Corners::all(CORNER), window);
+                if let (Some(index), Some(white)) = (selected, white) {
+                    painted.paint_at(&Place::App(index), white, CORNER, window);
                 }
             },
         );
@@ -376,7 +411,11 @@ impl Brick {
     pub(super) fn cover(&self) -> impl IntoElement + use<> {
         let brick = self.clone();
         canvas(
-            move |_, _, _| brick.0.borrow_mut().offer = None,
+            move |_, _, _| {
+                let mut state = brick.0.borrow_mut();
+                state.offer = None;
+                state.role = Role::Normal;
+            },
             |_, _, _, _| (),
         )
         .absolute()
@@ -384,11 +423,12 @@ impl Brick {
 
     /// Asks for the white. The last offer in a frame gets it.
     pub(super) fn offer(&self, place: Place, bounds: Bounds<Pixels>, window: &Window) {
-        self.offer_in(place, bounds, window.content_mask().bounds);
+        self.offer_in(place, bounds, window.content_mask().bounds, Role::Normal);
     }
 
-    fn offer_in(&self, place: Place, bounds: Bounds<Pixels>, view: Bounds<Pixels>) {
-        if self.0.borrow().passive {
+    fn offer_in(&self, place: Place, bounds: Bounds<Pixels>, view: Bounds<Pixels>, role: Role) {
+        let mut state = self.0.borrow_mut();
+        if state.passive {
             return;
         }
         // Out of view, the nearest edge of the view stands in for the place.
@@ -399,7 +439,8 @@ impl Brick {
             )
         };
         let seen = Bounds::from_corners(nearest(bounds.origin), nearest(bounds.bottom_right()));
-        self.0.borrow_mut().offer = Some((place, seen));
+        state.offer = Some((place, seen));
+        state.role = role;
     }
 
     /// Moves the block on and paints it on its way. This has to come after
@@ -411,10 +452,12 @@ impl Brick {
                 let state = &mut *measured.0.borrow_mut();
                 let now = cx.background_executor().now();
                 state.block.glitch = Glitch::current(cx);
-                state.moving =
-                    state
-                        .block
-                        .step(state.offer.take(), now, cx.reduce_motion() || state.away);
+                state.moving = state.block.step(
+                    state.offer.take(),
+                    std::mem::take(&mut state.role),
+                    now,
+                    cx.reduce_motion() || state.away,
+                );
                 if state.moving {
                     window.request_animation_frame();
                 }
@@ -493,6 +536,31 @@ impl Brick {
     ) {
         if self.rests_on(place) {
             self.paint_white(bounds, Corners::all(corner), window);
+        } else {
+            self.paint_dissolve(place, bounds, Corners::all(corner), window);
+        }
+    }
+
+    fn paint_dissolve(
+        &self,
+        place: &Place,
+        bounds: Bounds<Pixels>,
+        corners: Corners<Pixels>,
+        window: &mut Window,
+    ) {
+        let state = self.0.borrow();
+        if !state.passive
+            && let Some(shown) = state.block.dissolving_at(place)
+        {
+            let color = if self.failing() { 0x1c1c1c } else { WHITE };
+            dissolve::paint(
+                bounds,
+                corners,
+                rgb(color),
+                shown,
+                state.block.glitch,
+                window,
+            );
         }
     }
 
@@ -555,10 +623,15 @@ impl Brick {
     }
 
     fn paint_strips(&self, window: &mut Window, cx: &App) {
-        let strips = self.0.borrow().block.strips();
+        let state = self.0.borrow();
+        let strips = state.block.strips();
+        let shown = state.block.brightness();
         for (color, side) in [(MAGENTA, -1.), (GREEN, 1.)] {
             for strip in strips.iter().filter(|strip| strip.edge != Point::default()) {
-                window.paint_quad(fill(strip.bounds + strip.edge * side, rgb(color)));
+                window.paint_quad(fill(
+                    strip.bounds + strip.edge * side,
+                    rgb(color).opacity(shown),
+                ));
             }
         }
         for strip in strips {
@@ -571,7 +644,14 @@ impl Brick {
                 });
                 castle::paint(whole, clip, WHITE, window, cx);
             } else {
-                window.paint_quad(fill(strip.bounds, rgb(WHITE)).corner_radii(strip.corners));
+                dissolve::paint(
+                    strip.bounds,
+                    strip.corners,
+                    rgb(WHITE),
+                    shown,
+                    state.block.glitch,
+                    window,
+                );
             }
         }
     }

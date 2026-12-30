@@ -294,6 +294,13 @@ arrow keys to highlight a result and **Return** to add it. **Esc** clears
 the selection and returns focus to the board. It also cancels placement
 or reverts an unapplied inspector edit.
 
+The [white highlight](../../DESIGN.md#motion-and-layout) dissolves in place
+when you select the first card or clear the selection. Select a different
+card directly and the highlight moves across the board to it.
+See the dissolve on [Mac](../../docs/screenshots/canvas-dissolve.png),
+in a [narrow window](../../docs/screenshots/canvas-dissolve-narrow.png)
+and on [iPad](../../docs/screenshots/canvas-dissolve-tablet.png).
+
 Double-click a text card to edit it in place. Markdown turns into formatting as
 you type, just as it does in Notes. In **Card properties**, choose **Apply** to
 commit a draft or **Revert field** to restore the card.

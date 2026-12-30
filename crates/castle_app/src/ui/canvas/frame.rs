@@ -59,12 +59,14 @@ impl CastleApp {
         if node.kind == CanvasNodeKind::Group {
             return self.brick.stone(None).base(-2.).share(0.).tint(tint);
         }
-        let place = (choice == Choice::White).then(|| Place::Card(node.id.clone().into()));
         let base = match choice {
             Choice::None | Choice::White => CARD_BASE,
             Choice::Outlined | Choice::Written => CARD_BASE + SELECTED / 2.,
         };
-        self.brick.stone(place).base(base).tint(tint)
+        self.brick
+            .selectable(Place::Card(node.id.clone().into()), choice == Choice::White)
+            .base(base)
+            .tint(tint)
     }
 }
 

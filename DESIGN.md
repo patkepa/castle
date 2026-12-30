@@ -85,6 +85,15 @@ Reserve neon green and magenta for moving edges. **Glitch Off** moves one piece.
 **Reduce Motion** skips the trip. Inactive windows outline the selection.
 Offline sync dims the light. Stop requesting frames when movement ends.
 
+On Canvas, [dissolve the white in place](crates/castle_app/src/ui/brick/dissolve.rs)
+when the first card is selected or the selection clears. Let the strips
+break into short fragments and fade before they reappear at the card,
+sidebar row or tab. Keep the fragments behind the words. Switching directly
+between cards still sends the strips across the board. With **Glitch Off**,
+fade in one piece. With **Reduce Motion**, change the highlight immediately.
+Place `brick.selection_fallback()` before the collection and give each
+`brick.selectable(place, selected)` a stable identity even after deselection.
+
 When a keyboard shortcut moves a [task card](crates/castle_app/src/ui/tasks/board.rs),
 keep the white, text and focus together. Use a [travel layer](crates/castle_app/src/ui/motion/travel.rs)
 inside the board so the card can cross column edges as its neighbors make
