@@ -10,7 +10,7 @@ use gpui::{
     Bounds, Context, Div, FocusHandle, Pixels, Point, SharedString, Window, div, point, prelude::*,
     px,
 };
-use gpui_kit::base::text::editor_host::CaretAffinity;
+use gpui_kit::base::text::editor_host::{Caret, CaretAffinity};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
@@ -194,6 +194,7 @@ impl NoteEditor {
 
     /// Shows the ink that the note's file has, in place of any other.
     pub(super) fn show_ink(&mut self, file: &DrawingFile, cx: &mut Context<Self>) {
+        self.ink.tools.deselect();
         self.ink.layer.forget_steps();
         self.ink.filed = self.read_ink(|layer, pin| layer.load(|_| true, file, pin));
         cx.notify();
@@ -201,6 +202,7 @@ impl NoteEditor {
 
     /// Takes in what another device or program did to the file.
     pub(super) fn merge_ink(&mut self, file: &DrawingFile, cx: &mut Context<Self>) {
+        self.ink.tools.deselect();
         let known = std::mem::take(&mut self.ink.filed);
         self.ink.filed = self.read_ink(|layer, pin| layer.merge(file, &known, pin));
         cx.notify();
@@ -277,9 +279,9 @@ impl NoteEditor {
             page.left() + (page.size.width - width) / 2. + self.horizontal_inset(window);
     }
 
-    pub(super) fn paint_ink(&self, window: &mut Window) {
-        let picture = self.ink.layer.picture(|_| true);
-        picture.paint(|pin| self.ink_frame(pin), window);
+    pub(super) fn paint_ink(&self, window: &mut Window, cx: &gpui::App) {
+        let picture = self.ink.layer.picture(&self.ink.tools, |_| true);
+        picture.paint(|pin| self.ink_frame(pin), window, cx);
     }
 
     /// Where a pin is on the screen, if its row is laid out.
@@ -387,6 +389,37 @@ impl NoteEditor {
         self.ink_pin_near(at)
     }
 
+    /// One pin per word keeps a highlight on its text when lines reflow.
+    fn highlight_words(&self, trace: &ink::Trace) -> Vec<(Pin, ink::Mark)> {
+        let at = |(x, y): (f64, f64)| point(px(x as f32), px(y as f32));
+        let Some((start, geometry)) = self.leaf_near(at(trace.start)) else {
+            return Vec::new();
+        };
+        let index = |p| geometry.caret_for_position(at(p)).index;
+        let (a, b) = (index(trace.start), index(trace.tip));
+        let mut result = Vec::new();
+        for (offset, word) in self.state.text_of(start).unicode_word_indices() {
+            if offset > a.max(b) || offset + word.len() <= a.min(b) {
+                continue;
+            }
+            let left = geometry.position_for_index(offset);
+            let right = geometry.position_for_caret(Caret::upstream(offset + word.len()));
+            if left.y != right.y {
+                continue;
+            }
+            let y = f64::from(f32::from(geometry.line_height())) * 0.52;
+            let mut mark = self.ink.tools.mark(Kind::Highlighter, 1., (0., y), None);
+            mark.extend_scaled(
+                (f64::from(f32::from(right.x - left.x)), y),
+                (1., 1.),
+                true,
+                None,
+            );
+            result.push((Pin::Text(Position { offset, ..start }), mark));
+        }
+        result
+    }
+
     pub(super) fn draw(
         &mut self,
         pointer: Pointer,
@@ -412,8 +445,23 @@ impl NoteEditor {
             Pointer::Move(nib) => layer.extend(at, false, nib, frame_of),
             #[cfg(any(target_os = "ios", test))]
             Pointer::Correct(nib) => layer.correct(nib),
+            Pointer::Up if self.ink.tools.tool == Some(Tool::Smart) => {
+                if let Some(trace) = layer.take_trace(at) {
+                    is_changed = layer.add_group(self.highlight_words(&trace)).is_some();
+                }
+            }
+            Pointer::Up if self.ink.tools.tool == Some(Tool::Laser) => {
+                layer.release_laser(at, &self.ink.tools, cx);
+            }
             Pointer::Up => {
-                let change = layer.finish(at, frame_of, |stroke| self.ink_pin_for(stroke));
+                let mut tools = std::mem::take(&mut self.ink.tools);
+                let change = layer.finish(
+                    at,
+                    |pin| self.ink_frame(pin),
+                    |stroke| self.ink_pin_for(stroke),
+                    &mut tools,
+                );
+                self.ink.tools = tools;
                 is_changed = change.is_some();
             }
             Pointer::Cancel => {
@@ -430,6 +478,7 @@ impl NoteEditor {
 
     fn step_ink(&mut self, forward: bool, cx: &mut Context<Self>) {
         self.ink.layer.cancel();
+        self.ink.tools.deselect();
         if self.ink.layer.step(forward).is_some() {
             cx.emit(NoteEvent::Drew);
         }
@@ -438,7 +487,18 @@ impl NoteEditor {
 
     fn use_ink_tools(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         self.ink.layer.cancel();
-        self.ink.tools.apply(action);
+        if let Action::Edit(edit) = action {
+            let mut layer = std::mem::take(&mut self.ink.layer);
+            let mut tools = std::mem::take(&mut self.ink.tools);
+            let change = layer.edit(&mut tools, edit, |pin| self.ink_frame(pin));
+            self.ink.tools = tools;
+            self.ink.layer = layer;
+            if change.is_some() {
+                cx.emit(NoteEvent::Drew);
+            }
+        } else {
+            self.ink.tools.apply(action);
+        }
         self.ink.focus.focus(window, cx);
         cx.notify();
     }
@@ -571,6 +631,7 @@ impl CastleApp {
             if was_on {
                 editor.stop_drawing(cx);
             } else {
+                editor.ink.tools.styles = self.ink_styles();
                 editor.start_drawing(window, cx);
             }
         });

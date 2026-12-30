@@ -1,10 +1,12 @@
 use std::collections::HashSet;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use castle_contracts::{
-    CalendarEvent, CalendarEventKind, CalendarEventPerson, CalendarEventRecurrence,
+    CalendarEvent, CalendarEventColor, CalendarEventKind, CalendarEventPerson,
+    CalendarEventRecurrence,
 };
 use chrono::{Duration, NaiveDate};
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::{
@@ -94,6 +96,13 @@ pub(crate) fn build_calendar_events(
             "social" => CalendarEventKind::Social,
             _ => bail!("{context}: kind must be one of work, social"),
         };
+        // Also read the explicit field used by early color-enabled builds.
+        let color = frontmatter
+            .get("color")
+            .map(CalendarEventColor::deserialize)
+            .transpose()
+            .with_context(|| format!("{context}: invalid event color"))?
+            .or(note.calendar_color);
         let people = resolve_many(
             frontmatter.get("people"),
             person_notes,
@@ -120,6 +129,7 @@ pub(crate) fn build_calendar_events(
             title,
             description,
             kind,
+            color,
             people: people
                 .into_iter()
                 .map(|person| CalendarEventPerson {

@@ -45,7 +45,12 @@ enum Task {
         command: GenerateTask,
     },
     /// Install the release app in /Applications (macOS only).
-    Install,
+    Install {
+        /// Signing identity name or fingerprint. Defaults to the only valid Apple Development identity.
+        /// Pass `-` for ad-hoc signing.
+        #[arg(long)]
+        identity: Option<String>,
+    },
     /// Build and install Castle on an iPhone or iPad.
     Ios {
         #[command(subcommand)]
@@ -194,7 +199,7 @@ impl Xtask {
                 IosDevice::Tablet { command } => self.flash("tablet", command),
             },
             Task::Lint { target } => self.lint(target),
-            Task::Install => gpui_bundle::install(self),
+            Task::Install { identity } => gpui_bundle::install(self, identity),
             Task::Package(args) => gpui_bundle::package(self, args),
             Task::SyncPersonLocations { check } => locations::run(&self.root, check),
             Task::Test { target } => self.test(target),
@@ -281,6 +286,23 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn install_auto_selects_by_default_and_accepts_explicit_signing_identities() {
+        let parse = |args: &[&str]| {
+            let Task::Install { identity } = Cli::try_parse_from(args).unwrap().command else {
+                panic!("expected install");
+            };
+            identity
+        };
+        assert_eq!(parse(&["xtask", "install"]), None);
+        for value in ["Apple Development: Example (TEAM1)", "-"] {
+            assert_eq!(
+                parse(&["xtask", "install", "--identity", value]).as_deref(),
+                Some(value)
+            );
+        }
+    }
 
     #[test]
     fn defaults_to_gpui_and_forwards_only_arguments_after_the_separator() {

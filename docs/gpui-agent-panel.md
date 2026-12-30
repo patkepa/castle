@@ -177,11 +177,40 @@ project and shows waiting, working and unread states. While an agent works,
 its row shows the current action and, when available, the file it’s reading
 or editing. Click **Agents** in
 the top bar to jump to a thread needing input or an unread result.
+
+When you return to **Agents** after reopening Castle, each agent restores its
+open chats as it connects to the same account. Castle keeps the sidebar order
+and selects the chat you were reading. Drafts return to their composers and
+queues stay paused. Quitting stops running work. Reopening a chat loads its
+history without sending a message.
+
+Choose **Close thread** to leave a conversation in **Recent** for its
+project. Archived threads stay under **Archived**. A chat needs its original
+folder and the agent’s stored history to reopen.
+
 Click **+** beside **Search** at the top of the sidebar to start a thread.
 The composer’s project menu lets you change projects until the first message.
 It keeps the draft and removes files attached from the previous project.
 **Search** uses loaded messages and thread titles. Load earlier turns or
 older threads to extend the results.
+
+Click a local HTML, image, video or audio link in an agent’s reply to
+[preview it in the right panel](screenshots/agents-preview.png). The same works for those files attached
+to your draft. At narrow widths the preview takes the transcript’s place
+above the composer. Press Escape or click **Close preview** to dismiss it.
+Switching threads closes the preview and stops playback.
+
+The [Brick](../DESIGN.md) toolbar lets you fit an image to the panel or
+view it at full size. Videos and audio use the Mac player. For HTML, use
+**Reload preview** after an edit or **View source** to read the file in
+**Changes**. Reports can include inline scripts, styles and images, and
+load local assets from their own folder and its subfolders. External
+resources and navigation to other pages are blocked in the preview.
+
+Castle loads a file only after a click. Local links must point inside the
+project or its active worktree. Direct HTTPS links to supported images,
+audio and video also work. Ordinary web pages open in the browser, and
+source links open in **Changes**.
 
 For a new local thread, Castle shows the first line while the agent works.
 When the first turn succeeds, Castle asks the same signed-in CLI for a
@@ -198,12 +227,12 @@ on the right of the header or right-click the header to fork, compact
 or close the thread. Closing releases it without deleting Codex history.
 On a reconnect, Castle reads the stored turns before sending a follow-up.
 
-Castle keeps agent settings, thread model choices, pinned items, project
-context, drafts and queued messages in a local JSON cache for each
-CLI account, outside Castle libraries and sync. The cache may contain
-source, attached library text and Canvas diagrams.
-To restore a draft, start a new thread, right-click its header and choose
-**Projects…**. Review the draft before sending.
+Castle keeps open chat IDs and folders, agent settings, thread model
+choices, pinned items, project context, drafts and queued messages in a
+local JSON cache for each CLI account, outside Castle libraries and sync.
+The cache may contain source, attached library text and Canvas diagrams.
+To find a draft that didn’t reopen, start a new thread, right-click its
+header and choose **Projects…**. Review the draft before sending.
 Clipboard images expire on close. Optional notifications in the packaged
 Mac app report a status without including project or conversation text.
 

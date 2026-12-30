@@ -121,7 +121,7 @@ impl CastleApp {
                         })
                         .hover(|day| day.bg(rgb(if date == today { TODAY } else { LINK_POINTED })))
                         .focus_visible(|day| day.shadow(focus_ring()))
-                        .child(small_day(date, busy.contains(&date), color))
+                        .child(small_day(date, busy.get(&date).map(Vec::as_slice), color))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.calendar.browse(date, this.calendar.view);
                             this.calendar.browsed = None;
@@ -205,7 +205,11 @@ impl CastleApp {
                         .font_family(HEAD_FONT)
                         .text_size(px(18.))
                         .line_height(px(24.))
-                        .child(event.title.clone())
+                        .flex()
+                        .items_start()
+                        .gap(px(8.))
+                        .children(item.color.map(|c| color::mark(c).mt(px(7.))))
+                        .child(div().min_w_0().flex_1().child(event.title.clone()))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_upcoming(note_id.clone(), true, date, window, cx);
                         })),
@@ -284,7 +288,8 @@ impl CastleApp {
         let id = SharedString::from(format!("upcoming-{date}-{note_id}"));
         let mark = item
             .task
-            .map(|task| task_mark(task, false).into_any_element());
+            .map(|task| task_mark(task, false).into_any_element())
+            .or_else(|| item.color.map(|c| color::mark(c).into_any_element()));
         self.sidebar_row(id, mark, item.title.to_owned(), false)
             .aria_label(item.label(date))
             .child(

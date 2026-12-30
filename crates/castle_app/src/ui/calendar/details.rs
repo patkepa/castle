@@ -100,16 +100,10 @@ impl CastleApp {
     ) -> Stateful<Div> {
         let today = Local::now().date_naive();
         let about = describe_event(event, self.day_of(event, today), today);
-        let (form_id, note_id) = (event.note_id.clone(), event.note_id.clone());
+        let note_id = event.note_id.clone();
         let edit = panel_button("calendar-edit-event", "edit", "Edit event", cx).on_click(
             cx.listener(move |this, _, window, cx| {
-                this.edit_calendar_event(form_id.clone(), this.calendar.popover.day, window, cx);
-            }),
-        );
-        let open = panel_button("calendar-event-note", "document", "Open note", cx).on_click(
-            cx.listener(move |this, _, window, cx| {
-                this.navigate(Route::Note(note_id.clone()), cx);
-                this.focus_shell(window, cx);
+                this.edit_calendar_event(note_id.clone(), this.calendar.popover.day, window, cx);
             }),
         );
         // On iPhone the top bar's back button closes the details.
@@ -125,6 +119,7 @@ impl CastleApp {
             .items_start()
             .gap(px(12.))
             .mr(px(10. - PANEL_INSET))
+            .children(event.color.map(|c| color::mark(c).mt(px(9.))))
             .child(
                 div()
                     .flex_1()
@@ -134,14 +129,7 @@ impl CastleApp {
                     .line_height(px(27.))
                     .child(crate::ui::brick::heading(event.title.clone())),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .child(edit)
-                    .child(open)
-                    .children(close),
-            );
+            .child(div().flex_none().flex().child(edit).children(close));
         let words = div()
             .id("calendar-event-words")
             .flex_1()
@@ -187,6 +175,7 @@ mod tests {
             title: "Research roundtable".into(),
             description: String::new(),
             kind: CalendarEventKind::Work,
+            color: None,
             people: Vec::new(),
         }
     }

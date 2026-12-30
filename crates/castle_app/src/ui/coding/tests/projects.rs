@@ -94,6 +94,46 @@ pub(super) fn notice(app: &Entity<CastleApp>, cx: &mut VisualTestContext) -> Str
 }
 
 #[gpui::test]
+fn agent_status_distinguishes_requests_work_and_unread_results(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let (app, cx, session) = open_example(cx, temp.path(), |_| {});
+    app.update(cx, |app, cx| {
+        let thread = app.coding.current_mut();
+        thread.activity = Activity::Working;
+        thread.update(Update::Approval(Approval {
+            request: 1,
+            title: "Allow this command?",
+            detail: "make".into(),
+            diff: false,
+        }));
+        assert_eq!(thread.status(cx), ("Approve", StatusTone::Waiting));
+        assert_eq!(thread.going_on(cx).as_deref(), Some("Needs your approval"));
+        assert_eq!(
+            app.code_activity(),
+            Some(("Input needed", StatusTone::Waiting))
+        );
+        app.coding.current_mut().update(Update::Resolved(1));
+        assert_eq!(app.code_activity(), Some(("Working", StatusTone::Progress)));
+        for (error, tone, label) in [
+            (
+                Some("Error".into()),
+                StatusTone::Danger,
+                "Failed, not read yet",
+            ),
+            (None, StatusTone::Success, "Finished, not read yet"),
+        ] {
+            let thread = app.coding.current_mut();
+            thread.update(Update::Finished(error));
+            thread.unread = true;
+            assert_eq!(thread.status(cx), ("Unread", tone));
+            assert_eq!(thread.going_on(cx).as_deref(), Some(label));
+            assert_eq!(app.code_activity(), Some(("New result", tone)));
+        }
+    });
+    session.shutdown();
+}
+
+#[gpui::test]
 fn worktrees_and_their_agents_share_one_project_that_collapses(cx: &mut gpui::TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let cx = &mut native_text(cx);
@@ -632,33 +672,5 @@ fn settings_choose_the_default_folder_and_list_its_projects(cx: &mut gpui::TestA
     click(cx, "code-clear-default-folder");
     assert!(!listed(&app, cx).contains(&folder.join("repo")));
     assert!(cx.debug_bounds("code-project-other").is_some());
-    session.shutdown();
-}
-
-#[gpui::test]
-fn remote_agents_never_relaunch_queued_work_as_a_mac_draft(cx: &mut gpui::TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let (app, cx, session, work) = open_work(cx, temp.path());
-    open_chat(cx, &app, &work.join("repo"));
-    finish_turn(cx, &app, "shared");
-    app.update(cx, |app, cx| {
-        let message = |prompt: &str, remote| Message {
-            prompt: prompt.into(),
-            options: Options::default(),
-            command: None,
-            remote,
-        };
-        let t = app.coding.current_mut();
-        t.queue.push_back(message(
-            "Device follow-up",
-            Some(("grant".into(), "item".into())),
-        ));
-        t.queue.push_back(message("Mac follow-up", None));
-        // Flush while both entries still exist, before checking for revoked grants.
-        app.flush_code(cx);
-        let saved = fs::read_to_string(app.coding.codex.cache.as_ref().unwrap()).unwrap();
-        assert!(saved.contains("Mac follow-up"));
-        assert!(!saved.contains("Device follow-up"));
-    });
     session.shutdown();
 }

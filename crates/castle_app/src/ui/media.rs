@@ -6,6 +6,8 @@ pub(super) mod svg;
 mod svg_animation;
 #[cfg(target_os = "macos")]
 pub(super) mod web_snapshot;
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+pub(super) mod webview;
 
 use std::{collections::HashMap, path::Path, sync::LazyLock};
 

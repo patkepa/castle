@@ -1,4 +1,4 @@
-use crate::ui::motion::FADE;
+use crate::ui::motion::TravelLayer;
 use castle_runtime::{Task, TaskStatus};
 use chrono::NaiveDate;
 use gpui::{
@@ -56,7 +56,6 @@ impl CastleApp {
             // pointer. GPUI otherwise maps it to horizontal travel as well.
             .restrict_scroll_to_axis()
             .overflow_x_scroll();
-        let board = self.task_order_keys(board, cx);
         let mut columns = self.task_board_columns(tasks).peekable();
         if columns.peek().is_none() {
             return board.child(self.empty_tasks(cx).w_full());
@@ -65,13 +64,23 @@ impl CastleApp {
             .library_state
             .snapshot()
             .expect("task board has a library");
-        board.children(
+        let travel = self
+            .tasks
+            .keyboard_landing
+            .as_ref()
+            .map(|_| TravelLayer::default());
+        let board = board.children(
             columns
                 .enumerate()
                 .map(|(index, (status, scroll, column))| {
                     let selected = column.iter().position(|task| self.task_selected(&task.id));
-                    if (reveal || narrowing) && selected.is_some() {
-                        self.tasks.board_horizontal_scroll.scroll_to_item(index);
+                    if selected.is_some() {
+                        let board = &self.tasks.board_horizontal_scroll;
+                        if let Some(landing) = &self.tasks.keyboard_landing {
+                            landing.reveal_column(board, index);
+                        } else if reveal || narrowing {
+                            board.scroll_to_item(index);
+                        }
                     }
                     scroll.prepare(column.len(), 96., selected, &self.task_list_focus, reveal);
                     let cards = column
@@ -93,9 +102,10 @@ impl CastleApp {
                             }
                         })
                         .collect();
-                    self.task_column(status, &scroll.state, cards, today, cx)
+                    self.task_column(status, scroll, cards, today, travel.clone(), cx)
                 }),
-        )
+        );
+        board.children(travel.map(TravelLayer::overlay))
     }
 
     /// Rendering and keyboard browsing need the same column order and scroll handles.
@@ -126,9 +136,10 @@ impl CastleApp {
     fn task_column(
         &self,
         status: TaskStatus,
-        scroll: &gpui::ListState,
+        scroll: &TaskViewport,
         cards: Vec<Option<usize>>,
         today: NaiveDate,
+        travel: Option<TravelLayer>,
         cx: &mut Context<Self>,
     ) -> Div {
         let library = self
@@ -137,12 +148,30 @@ impl CastleApp {
             .expect("task board has a library")
             .clone();
         let count = cards.len();
+        let selected = scroll.focused.get();
+        let column_id = SharedString::from(format!("task-column-{}", status.as_str()));
+        let parent = column_id.clone();
         let items = gpui::list(
-            scroll.clone(),
+            scroll.state.clone(),
             cx.processor(move |this, index: usize, _, cx| {
                 let card = if let Some(task) = cards[index] {
-                    this.task_card(&library.tasks[task], index, today, cx)
-                        .into_any_element()
+                    let card = this.task_card(&library.tasks[task], index, today, cx);
+                    match (&this.tasks.keyboard_landing, &travel) {
+                        (Some(landing), Some(layer)) if selected == Some(index) => layer
+                            .slot(
+                                card.into_any_element(),
+                                parent.clone().into(),
+                                landing.origin(&this.tasks.board_horizontal_scroll),
+                                landing.remaining,
+                                landing.position.clone(),
+                            )
+                            .into_any_element(),
+                        (Some(landing), _) => card
+                            .relative()
+                            .top(landing.neighbor_offset(status, index, selected))
+                            .into_any_element(),
+                        _ => card.into_any_element(),
+                    }
                 } else if let Some(drag) = &this.tasks.card_drag {
                     this.card_destination(drag, today, cx).into_any_element()
                 } else {
@@ -153,10 +182,7 @@ impl CastleApp {
         );
         let list = div()
             .debug_selector(|| format!("task-column-{}", status.as_str()))
-            .id(SharedString::from(format!(
-                "task-column-{}",
-                status.as_str()
-            )))
+            .id(column_id)
             .min_h_0()
             .flex_1()
             .child(items.size_full().pb_3());
@@ -182,7 +208,7 @@ impl CastleApp {
                     .text_size(px(13.))
                     .line_height(px(18.))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(QUIET))
+                    .text_color(rgb(stone::status_tone(status).ink(false)))
                     .child(task_mark(
                         &Task {
                             status,
@@ -198,7 +224,7 @@ impl CastleApp {
                             .child(count.to_string()),
                     ),
             )
-            .child(self.card_drop_target(list, status, scroll, count, cx))
+            .child(self.card_drop_target(list, status, &scroll.state, count, cx))
     }
 
     fn task_card(
@@ -207,31 +233,13 @@ impl CastleApp {
         index: usize,
         today: NaiveDate,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> Stateful<Div> {
         let id = task.id.clone();
         let card_id = SharedString::from(format!("task-card-{id}"));
-        let landing = self
-            .tasks
-            .keyboard_landing
-            .as_ref()
-            .filter(|(moved, _)| moved == &id)
-            .map(|(_, start)| {
-                let t = cx
-                    .background_executor()
-                    .now()
-                    .duration_since(*start)
-                    .as_secs_f32()
-                    / FADE.as_secs_f32();
-                gpui::ease_out_quint()(t.min(1.))
-            });
         let place = Place::Task(id.clone().into());
         let on_white = self.brick.is_on(&place);
         let selected = self.task_selected(&id);
-        let composing = self.tasks.form.as_ref().is_some_and(|form| form.is_entry());
-        let stone = self
-            .brick
-            .stone((selected && !composing).then_some(place))
-            .base(CARD);
+        let stone = self.brick.stone(selected.then_some(place)).base(CARD);
         let card = self
             .task_card_face(task, today, Some(stone), on_white)
             .id(card_id.clone())
@@ -256,11 +264,6 @@ impl CastleApp {
         };
         let slot = div()
             .id(SharedString::from(format!("task-slot-{}", task.id)))
-            .when_some(landing, |slot, t| {
-                slot.relative()
-                    .top(px(-8. * (1. - t)))
-                    .opacity(0.65 + 0.35 * t)
-            })
             .child(face);
         self.task_reorderable(slot, task, TaskFace::Card(index), cx)
     }
@@ -324,7 +327,8 @@ impl CastleApp {
                         .line_height(px(18.))
                         .text_color(rgb(quiet))
                         .when(waiting.is_some(), |line| {
-                            line.child(task_mark(task, on_white))
+                            line.text_color(rgb(StatusTone::Waiting.ink(on_white)))
+                                .child(task_mark(task, on_white))
                         })
                         .child(div().min_w_0().truncate().child(below)),
                 )

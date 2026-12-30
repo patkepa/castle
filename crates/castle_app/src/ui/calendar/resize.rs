@@ -327,6 +327,7 @@ mod tests {
             title: "Dinner".into(),
             description: String::new(),
             kind: CalendarEventKind::Social,
+            color: Some(CalendarEventColor::Green),
             people: Vec::new(),
         }
     }
@@ -366,6 +367,7 @@ mod tests {
         assert_eq!(drag.preview.end_time.as_deref(), Some("00:30"));
         assert_eq!(drag.preview.recurrence, event.recurrence);
         assert_eq!(drag.preview.repeat_until, event.repeat_until);
+        assert_eq!(CalendarEventFields::from(&drag.preview).color, event.color);
     }
 
     #[test]

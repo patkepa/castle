@@ -15,6 +15,39 @@ impl Page<'_> {
 }
 
 #[gpui::test]
+fn tablet_year_ink_scrolls_with_its_month(cx: &mut TestAppContext) {
+    Project::new().open(cx, FormFactor::Tablet, 820., 680., |page| {
+        page.choose(View::Year);
+        page.click("calendar-draw");
+        let area = page.cx.debug_bounds("calendar-ink-area").unwrap();
+        let grid = page.cx.debug_bounds("calendar-year-grid").unwrap();
+        let tools = page.cx.debug_bounds("calendar-ink").unwrap();
+        assert!(grid.right() <= tools.left());
+        let scroll = |dy| gpui::ScrollEvent {
+            position: area.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+            ..Default::default()
+        };
+        page.cx.simulate_event(scroll(-2000.));
+        let start = page.year_day("2026-12-09");
+        let end = page.year_day("2026-12-10");
+        assert!(area.contains(&start));
+        page.touch(Started, start);
+        page.touch(Moved, end);
+        page.touch(Ended, end);
+        let strokes = page.strokes();
+        assert_eq!(strokes.len(), 1);
+        assert_eq!(strokes[0]["pin"]["date"], "2026-12-09");
+
+        page.cx.simulate_event(scroll(52.));
+        let moved = page.year_day("2026-12-09");
+        assert!(moved.y > start.y);
+        assert!(!page.erases(start));
+        assert!(page.erases(moved));
+    });
+}
+
+#[gpui::test]
 fn tablet_hold_draws_a_calendar_range_and_respects_cancellation(cx: &mut TestAppContext) {
     Project::new().open(cx, FormFactor::Tablet, 1240., 1700., |page| {
         let start = page.slot(23, 780, 0.5);

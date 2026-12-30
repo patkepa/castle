@@ -54,6 +54,7 @@ pub(super) enum Click {
 
 pub(super) enum SurfaceGesture {
     Drawing(super::drawing::Draft),
+    Placement(super::toolbars::Placement),
     Pan {
         previous: Point<Pixels>,
         button: MouseButton,
@@ -68,6 +69,9 @@ pub(super) enum SurfaceGesture {
 
 impl SurfaceGesture {
     pub fn bounds(&self) -> Option<Rect> {
+        if let Self::Placement(drag) = self {
+            return drag.preview;
+        }
         let &Self::Box { start, end, kind } = self else {
             return None;
         };
@@ -596,6 +600,7 @@ pub(super) fn capture_pointer(
     let presses = app.clone();
     let exits = app.clone();
     let pressed_board = board.clone();
+    let drop_board = board.clone();
     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
         if phase != gpui::DispatchPhase::Capture {
             return;
@@ -605,7 +610,20 @@ pub(super) fn capture_pointer(
             let Some(active) = &this.canvas.active else {
                 return;
             };
-            if active.drag.is_some() {
+            if matches!(active.gesture, Some(SurfaceGesture::Placement(_))) {
+                let phase = if event.pressed_button == Some(MouseButton::Left) {
+                    gpui::TouchPhase::Moved
+                } else {
+                    gpui::TouchPhase::Cancelled
+                };
+                this.update_placement(
+                    phase,
+                    event.position,
+                    |window| board.should_handle_scroll(window),
+                    window,
+                    cx,
+                );
+            } else if active.drag.is_some() {
                 this.drag_canvas_node(event, window, cx);
             } else if active.connection.dragging() {
                 this.move_wire(event, window, cx);
@@ -644,7 +662,17 @@ pub(super) fn capture_pointer(
             let Some(active) = &mut this.canvas.active else {
                 return;
             };
-            if let Some(drag) = &mut active.drag
+            if matches!(active.gesture, Some(SurfaceGesture::Placement(_))) {
+                if event.button == MouseButton::Left {
+                    this.update_placement(
+                        gpui::TouchPhase::Ended,
+                        event.position,
+                        |window| drop_board.should_handle_scroll(window),
+                        window,
+                        cx,
+                    );
+                }
+            } else if let Some(drag) = &mut active.drag
                 && event.button == MouseButton::Left
             {
                 if let Some(content) = &mut drag.content {

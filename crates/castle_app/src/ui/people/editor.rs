@@ -13,7 +13,7 @@ use crate::{
     theme::*,
     ui::{
         Navigation,
-        controls::compact_button,
+        controls::{Picker, compact_button},
         note_editor::FieldInput,
         panel::PANEL_INSET,
         text_input::{TextInput, TextInputKind},
@@ -71,7 +71,7 @@ impl Field {
     const META: [(&'static str, &'static str, &'static str); 14] = [
         ("person-name", "Name", "Name"),
         ("person-nickname", "Nickname", ""),
-        ("person-birthday", "Birthday", "YYYY-MM-DD"),
+        ("person-birthday", "Birthday", "Set date"),
         ("person-birthplace", "Birthplace", ""),
         ("person-nationality", "Nationality", ""),
         ("person-known-from", "Known from", "Family, work"),
@@ -558,6 +558,14 @@ impl CastleApp {
     fn render_person_fields(&self, draft: &Draft, cx: &mut Context<Self>) -> Div {
         use Field::*;
         let row = || div().flex().gap(px(12.));
+        let birthday = &draft.inputs[Birthday as usize];
+        let (id, label, _) = Field::META[Birthday as usize];
+        let date = Picker::date(id, label, birthday.text(cx))
+            .focus(birthday.focus_handle(cx))
+            .on_pick(self.metrics(), {
+                let birthday = birthday.clone();
+                move |date, _, cx| birthday.set_text(date, cx)
+            });
         let choices = || div().flex().flex_wrap().gap(px(4.));
         div()
             .flex()
@@ -592,7 +600,17 @@ impl CastleApp {
                     )
                     .child(
                         row()
-                            .child(draft.field(Birthday))
+                            .items_end()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(muted(label))
+                                    .child(date),
+                            )
                             .child(draft.field(Birthplace)),
                     )
                     .child(draft.field(Nationality)),

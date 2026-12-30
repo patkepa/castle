@@ -22,7 +22,7 @@ use super::{
 use crate::{
     theme::*,
     ui::{
-        controls::{stone_button, words},
+        controls::{Picker, stone_button, words},
         icons::motion,
         sentence::ASIDE,
     },
@@ -530,16 +530,93 @@ impl Fields {
                 )
                 .into_any_element()
             }
-            _ => self.text(
-                Slot {
-                    key: name,
-                    item: None,
-                },
-                &displayed(value, None),
-                window,
-                cx,
-            ),
+            _ => self.scalar(key, value, window, cx),
         }
+    }
+
+    /// Keep direct entry for arbitrary Markdown properties, including partially
+    /// typed values. A picker commits a single, complete property edit.
+    fn scalar(
+        &mut self,
+        key: &str,
+        value: &PropertyValue,
+        window: &mut Window,
+        cx: &mut Context<NoteEditor>,
+    ) -> AnyElement {
+        let slot = Slot {
+            key: key.to_owned(),
+            item: None,
+        };
+        let text = self.text(slot.clone(), &displayed(value, None), window, cx);
+        let id = format!("note-pick-{key}");
+        let metrics = FormFactor::current().metrics();
+        let size = metrics.task_relation_row;
+        let row = |text| {
+            div()
+                .flex()
+                .gap_1()
+                .items_center()
+                .child(div().flex_1().min_w_0().child(text))
+        };
+        let input = self.inputs[&slot].clone();
+        let picker = match value {
+            PropertyValue::Date(date) => Picker::date(id, key.to_owned(), date).required(),
+            PropertyValue::Text(time)
+                if time.len() == 5 && chrono::NaiveTime::parse_from_str(time, "%H:%M").is_ok() =>
+            {
+                Picker::time(id, key.to_owned(), time)
+            }
+            PropertyValue::Number(number) if let Ok(number) = number.parse::<i64>() => {
+                let buttons = [("Decrease", "−", -1), ("Increase", "+", 1)]
+                    .into_iter()
+                    .filter_map(|(action, glyph, delta)| {
+                        let next = number.checked_add(delta)?.to_string();
+                        let key = key.to_owned();
+                        let input = input.clone();
+                        let id = format!("note-{}-{key}", action.to_ascii_lowercase());
+                        Some(
+                            control(id.clone(), glyph, format!("{action} {key}"), cx)
+                                .debug_selector(move || id.clone())
+                                .w(size)
+                                .h(size)
+                                .on_click(cx.listener(move |view, _, window, cx| {
+                                    if view.change_property(
+                                        &key,
+                                        Some(PropertyValue::Number(next.clone())),
+                                        cx,
+                                    ) {
+                                        input.update(cx, |input, cx| {
+                                            input.set_value(next.clone(), window, cx)
+                                        });
+                                    }
+                                })),
+                        )
+                    });
+                return row(text).children(buttons).into_any_element();
+            }
+            _ => return text,
+        };
+        let update = cx.listener(move |view, choice: &str, window, cx| {
+            let Some(header) = &view.header else { return };
+            let value = match header.fields.value(&slot.key) {
+                Some(PropertyValue::Date(_)) => PropertyValue::Date(choice.to_owned()),
+                Some(PropertyValue::Text(_)) => PropertyValue::Text(choice.to_owned()),
+                _ => return,
+            };
+            if view.change_property(&slot.key, Some(value), cx) {
+                input.update(cx, |input, cx| {
+                    input.set_value(choice.to_owned(), window, cx)
+                });
+            }
+        });
+        row(text)
+            .child(
+                div()
+                    .flex_none()
+                    .w(size)
+                    .child(picker.icon_only().on_pick(metrics, update)),
+            )
+            .into_any_element()
     }
 
     fn text(

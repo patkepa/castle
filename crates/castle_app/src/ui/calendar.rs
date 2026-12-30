@@ -1,3 +1,4 @@
+mod color;
 mod details;
 mod entry;
 mod form;
@@ -16,7 +17,7 @@ mod year;
 
 use std::time::Duration;
 
-use castle_runtime::{AppSnapshot, CalendarEvent, CalendarEventKind};
+use castle_runtime::{AppSnapshot, CalendarEvent, CalendarEventColor, CalendarEventKind};
 use chrono::{Datelike, Local, NaiveDate, Timelike};
 use gpui::{
     AnyElement, Context, Div, FontWeight, MouseButton, Pixels, ScrollHandle, SharedString,
@@ -543,16 +544,11 @@ impl CastleApp {
                 }),
             ))
             .child(self.on_stone(self.calendar_create_button(cx)))
-            .when(view != View::Year, |bar| {
-                bar.child(
-                    self.on_stone(
-                        glyph_button("calendar-actions", "more", "Calendar actions", false, cx)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.show_page_actions(window, cx)
-                            })),
-                    ),
-                )
-            })
+            .child(self.on_stone(
+                glyph_button("calendar-actions", "more", "Calendar actions", false, cx).on_click(
+                    cx.listener(|this, _, window, cx| this.show_page_actions(window, cx)),
+                ),
+            ))
     }
 
     fn step_calendar(&mut self, forward: bool, cx: &mut Context<Self>) {
@@ -612,8 +608,8 @@ fn calendar_button(
         .px(px(11.))
 }
 
-/// A day in a small month: its number, above a dash when it has entries.
-fn small_day(date: NaiveDate, busy: bool, color: u32) -> Div {
+/// Split a busy day's dash between its event colors.
+fn small_day(date: NaiveDate, busy: Option<&[CalendarEventColor]>, color: u32) -> Div {
     div()
         .relative()
         .size_full()
@@ -623,7 +619,11 @@ fn small_day(date: NaiveDate, busy: bool, color: u32) -> Div {
         .figures()
         .text_color(rgb(color))
         .child(date.day().to_string())
-        .when(busy, |day| {
+        .when_some(busy, |day, colors| {
+            let dash = |ink| {
+                let width = (15. / colors.len().max(1) as f32).min(9.);
+                div().w(px(width)).h(px(2.)).rounded(px(1.)).bg(rgb(ink))
+            };
             day.child(
                 div()
                     .absolute()
@@ -632,7 +632,13 @@ fn small_day(date: NaiveDate, busy: bool, color: u32) -> Div {
                     .bottom(px(2.))
                     .flex()
                     .justify_center()
-                    .child(div().w(px(9.)).h(px(2.)).rounded(px(1.)).bg(rgb(color))),
+                    .gap(px(1.))
+                    .when(colors.is_empty(), |row| row.child(dash(color)))
+                    .children(
+                        colors
+                            .iter()
+                            .map(|&c| dash(color::ink(c, color == super::brick::INK))),
+                    ),
             )
         })
 }

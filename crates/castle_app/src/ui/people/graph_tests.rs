@@ -119,6 +119,39 @@ fn graph_camera_and_inspector_follow_pointer_controls(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn graph_menus_offer_focus_and_only_people_have_a_castle_link(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("library/people");
+    fs::create_dir_all(&folder).unwrap();
+    add_person(&folder, "ada", "Ada", "family", "");
+    let (app, cx, _session) = open(cx, dir.path());
+    for (id, has_link) in [("person:person_ada", true), ("root:owner", false)] {
+        cx.update(|window, cx| {
+            let handle = app.read(cx).people.node_focus[id].clone();
+            handle.focus(window, cx);
+            window.render_frame(cx);
+        });
+        cx.simulate_keystrokes("shift-f10");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("person-open-note").is_none());
+            let menu = window.within("popup-menu");
+            assert!(menu.try_find_by_label("Focus node").is_some());
+            assert_eq!(
+                menu.try_find_by_label("Copy Castle link").is_some(),
+                has_link
+            );
+            for label in ["Open", "Copy wiki link", "Copy record ID", "Copy node ID"] {
+                assert!(menu.try_find_by_label(label).is_none());
+            }
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
 fn settled_edges_replay_until_geometry_style_or_camera_changes(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().join("library/people");

@@ -36,9 +36,7 @@ fn data(app: &Entity<CastleApp>, cx: &VisualTestContext) -> JsonCanvas {
 }
 
 #[gpui::test]
-fn tools_above_the_board_draw_over_cards_and_edges_and_save_in_board_coordinates(
-    cx: &mut TestAppContext,
-) {
+fn floating_tools_draw_over_cards_and_edges_and_save_in_board_coordinates(cx: &mut TestAppContext) {
     let (app, cx, _fixture) = canvas_window(cx);
     let original = data(&app, cx);
     let start = position(&app, cx, 50, 60);
@@ -46,7 +44,7 @@ fn tools_above_the_board_draw_over_cards_and_edges_and_save_in_board_coordinates
     cx.simulate_click(start, Modifiers::default());
     let pen = cx.debug_bounds("canvas-pen").unwrap();
     let bounds = cx.read(|cx| app.read(cx).canvas.active.as_ref().unwrap().scroll.bounds());
-    assert!(pen.bottom() < bounds.top(), "{pen:?} above {bounds:?}");
+    assert!(bounds.contains(&pen.center()), "{pen:?} inside {bounds:?}");
     click(cx, "canvas-pen");
     click(cx, "canvas-ink");
     click(cx, "Blue");
@@ -124,7 +122,6 @@ fn tools_above_the_board_draw_over_cards_and_edges_and_save_in_board_coordinates
 #[gpui::test]
 fn short_boards_keep_the_tools_and_palette_in_view(cx: &mut TestAppContext) {
     let (app, cx, _dir) = canvas_window(cx);
-    // Narrower boards also have the card tools at their bottom edge.
     check_floating_tools(&app, cx, gpui::size(px(740.), px(330.)), px(0.));
     check_floating_tools(&app, cx, gpui::size(px(600.), px(400.)), px(50.));
     let board = cx.read(|cx| app.read(cx).canvas.active.as_ref().unwrap().scroll.bounds());
@@ -1185,4 +1182,236 @@ fn canvas_home_has_no_board_presence(cx: &mut TestAppContext) {
         view.show_canvas_home();
         assert!(view.canvas_presence(cx).is_none());
     });
+}
+
+#[gpui::test]
+fn lasso_duplicates_card_ink_and_transforms_the_copy_in_one_step(cx: &mut TestAppContext) {
+    let (app, cx, _fixture) = canvas_window(cx);
+    click(cx, "canvas-shapes");
+    click(cx, "ink-rectangle");
+    let start = position(&app, cx, 32, 28);
+    let end = position(&app, cx, 126, 82);
+    drag(cx, start, end);
+    let before = data(&app, cx);
+    let original = &before.nodes[0].properties["castleDrawings"][0];
+    assert_eq!(
+        original["points"]
+            .as_str()
+            .unwrap()
+            .split_whitespace()
+            .count(),
+        5
+    );
+    click(cx, "canvas-lasso");
+    let a = position(&app, cx, 12, 10);
+    let b = position(&app, cx, 150, 106);
+    cx.simulate_mouse_down(a, MouseButton::Left, Modifiers::default());
+    for at in [point(b.x, a.y), b, point(a.x, b.y)] {
+        cx.simulate_mouse_move(at, MouseButton::Left, Modifiers::default());
+    }
+    cx.simulate_mouse_up(a, MouseButton::Left, Modifiers::default());
+    assert_eq!(before, data(&app, cx));
+    click(cx, "ink-copy");
+    let copy = data(&app, cx);
+    let strokes = copy.nodes[0].properties["castleDrawings"]
+        .as_array()
+        .unwrap();
+    assert_eq!(strokes.len(), 2);
+    assert_eq!(&strokes[0], original);
+    assert_ne!(strokes[0]["id"], strokes[1]["id"]);
+    click(cx, "ink-turn");
+    let rotated = data(&app, cx);
+    let edited = &rotated.nodes[0].properties["castleDrawings"][1];
+    assert_ne!(edited["points"], strokes[1]["points"]);
+    assert_eq!(edited["id"], strokes[1]["id"]);
+    assert_eq!(edited["anchor"], strokes[1]["anchor"]);
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(data(&app, cx), copy);
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(data(&app, cx), before);
+}
+
+#[gpui::test]
+fn more_tools_keeps_the_ink_utilities_and_pen_choices(cx: &mut TestAppContext) {
+    let (_app, cx, _fixture) = canvas_window(cx);
+    click(cx, "canvas-more-ink");
+    for id in [
+        "ink-pens",
+        "ink-laser",
+        "ink-picker",
+        "ink-fill",
+        "ink-stamps",
+    ] {
+        assert!(cx.debug_bounds(id).is_some(), "{id}");
+    }
+    for id in [
+        "ink-ruler",
+        "ink-tint",
+        "ink-scratch",
+        "ink-tape",
+        "ink-favorites",
+    ] {
+        assert!(cx.debug_bounds(id).is_none(), "{id}");
+    }
+    click(cx, "ink-pens");
+    assert!(cx.debug_bounds("ink-favorites").is_none());
+    for id in ["ink-regular", "ink-pencil", "ink-marker", "ink-fountain"] {
+        assert!(cx.debug_bounds(id).is_some(), "{id}");
+    }
+}
+
+#[gpui::test]
+fn linked_ink_moves_saves_and_reopens_a_note(cx: &mut TestAppContext) {
+    let (app, cx, _fixture) = canvas_fixture(cx, true);
+    let start = position(&app, cx, 30, 50);
+    let end = position(&app, cx, 435, 50);
+    let select = position(&app, cx, 110, 50);
+    let moved = position(&app, cx, 110, 84);
+    click(cx, "canvas-pen");
+    drag(cx, start, end);
+    click(cx, "canvas-lasso");
+    cx.simulate_click(select, Modifiers::default());
+    click(cx, "ink-link");
+    click(cx, "ink-links-0");
+    click(cx, "ink-target-0");
+    let linked = data(&app, cx);
+    let stroke = &linked.extensions["castleDrawings"][0];
+    let note = stroke["inkLink"]["note"].as_str().unwrap();
+    drag(cx, select, moved);
+    let saved = save_and_read_board(&app, cx);
+    let ink = &saved.data.extensions["castleDrawings"][0];
+    assert_eq!(ink["id"], stroke["id"]);
+    assert_eq!(ink["inkLink"], stroke["inkLink"]);
+    assert_ne!(ink["points"], stroke["points"]);
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(data(&app, cx), linked);
+    cx.simulate_keystrokes("cmd-shift-z");
+    assert_eq!(data(&app, cx), saved.data);
+    cx.simulate_click(moved, Modifiers::default());
+    click(cx, "ink-open");
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| assert_eq!(app.route, Route::Note(note.into())));
+}
+
+#[gpui::test]
+fn shared_laser_expires_from_presence_without_a_board_edit(cx: &mut TestAppContext) {
+    use castle_runtime::LiveView;
+    let (app, cx, _fixture) = canvas_window(cx);
+    app.update(cx, |app, _| app.project_cloud.simulate_linked_project());
+    let before = data(&app, cx);
+    let start = position(&app, cx, 35, 40);
+    let end = position(&app, cx, 420, 40);
+    click(cx, "canvas-more-ink");
+    click(cx, "ink-laser");
+    click(cx, "canvas-ink");
+    click(cx, "Green");
+    click(cx, "canvas-size");
+    click(cx, "Thick");
+    cx.simulate_keystrokes("p z");
+    drag(cx, start, end);
+    let live_ink = |cx: &mut VisualTestContext| {
+        app.read_with(cx, |app, cx| {
+            let Some(LiveView::Canvas { ink, .. }) = app.canvas_presence(cx) else {
+                panic!("expected canvas presence")
+            };
+            ink
+        })
+    };
+    let ink = live_ink(cx);
+    assert_eq!(ink.len(), 1);
+    assert!(ink[0].id.starts_with("laser-up-"));
+    let zoom = app.read_with(cx, |app, _| app.canvas.zoom());
+    assert_eq!(ink[0].color, 0x62d997);
+    assert!((ink[0].width * zoom - 5.).abs() < 0.01);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+    assert!(live_ink(cx).is_empty());
+    assert_eq!(data(&app, cx), before);
+}
+
+#[gpui::test]
+fn successive_laser_trails_expire_independently_without_editing_history(cx: &mut TestAppContext) {
+    let (app, cx, _fixture) = canvas_window(cx);
+    let original = data(&app, cx);
+    let start = position(&app, cx, 30, 50);
+    let end = position(&app, cx, 435, 50);
+    click(cx, "canvas-more-ink");
+    click(cx, "ink-laser");
+    let step = |cx: &mut VisualTestContext, ms, count| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(ms));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.render_frame(cx);
+        });
+        app.read_with(cx, |app, _| {
+            let board = app.canvas.active.as_ref().unwrap();
+            assert!(board.undo.is_empty());
+            assert_eq!(board.drawing.lasers.count(), count);
+        });
+    };
+    drag(cx, start, end);
+    step(cx, 800, 1);
+    cx.simulate_click(start, Modifiers::default());
+    step(cx, 600, 2);
+    step(cx, 200, 1);
+    step(cx, 800, 0);
+    assert_eq!(original, data(&app, cx));
+}
+
+#[gpui::test]
+fn shapes_remember_fill_and_lasso_can_change_it_after_saving(cx: &mut TestAppContext) {
+    let (app, cx, _fixture) = canvas_window(cx);
+    let start = position(&app, cx, 35, 25);
+    let end = position(&app, cx, 150, 94);
+    let center = (start + end) * 0.5;
+    click(cx, "canvas-shapes");
+    click(cx, "ink-filled");
+    click(cx, "ink-ellipse");
+    drag(cx, start, end);
+    let solid = save_and_read_board(&app, cx).data;
+    let item = &solid.nodes[0].properties["castleDrawings"][0];
+    assert_eq!(item["version"], 2);
+    assert_eq!(item["kind"], "pen");
+    assert_eq!(item["contours"].as_array().unwrap().len(), 1);
+    click(cx, "canvas-lasso");
+    cx.simulate_click(center, Modifiers::default());
+    click(cx, "ink-remove-fill");
+    let outline = data(&app, cx);
+    let ring = &outline.nodes[0].properties["castleDrawings"][0];
+    assert_eq!(ring["version"], 1);
+    assert_eq!(ring["id"], item["id"]);
+    assert_eq!(ring["color"], item["color"]);
+    assert_eq!(ring["anchor"], item["anchor"]);
+    click(cx, "ink-add-fill");
+    assert_eq!(data(&app, cx), solid);
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(data(&app, cx), outline);
+    click(cx, "canvas-more-ink");
+    click(cx, "ink-fill");
+    cx.simulate_click(center, Modifiers::default());
+    assert_eq!(data(&app, cx), solid);
+    for (i, (style, shape, version)) in [
+        (None, "ink-triangle", 2),
+        (None, "ink-line", 1),
+        (Some("ink-outline"), "ink-diamond", 1),
+        (None, "ink-rectangle", 1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        click(cx, "canvas-shapes");
+        if let Some(style) = style {
+            click(cx, style);
+        }
+        click(cx, shape);
+        drag(cx, start, end);
+        let drawn = data(&app, cx);
+        assert_eq!(
+            drawn.nodes[0].properties["castleDrawings"][i + 1]["version"],
+            version
+        );
+    }
 }

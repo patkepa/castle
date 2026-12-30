@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::HashMap;
 
-use castle_runtime::{CalendarEvent, CalendarEventRecurrence, Task};
+use castle_runtime::{CalendarEvent, CalendarEventColor, CalendarEventRecurrence, Task};
 use chrono::{Datelike, Days, Months, NaiveDate, NaiveDateTime, Timelike};
 
 pub(super) const SLOT_MINUTES: u32 = 15;
@@ -90,6 +90,10 @@ pub(super) fn week_days(date: NaiveDate) -> Vec<NaiveDate> {
         .collect()
 }
 
+pub(super) fn year_months(year: i32) -> impl Iterator<Item = NaiveDate> {
+    (1..=12).filter_map(move |month| NaiveDate::from_ymd_opt(year, month, 1))
+}
+
 pub(in crate::ui) fn month_days(date: NaiveDate, fixed_weeks: bool) -> Vec<NaiveDate> {
     let first = date.with_day(1).unwrap_or(date);
     let first_visible = week_start(first);
@@ -112,6 +116,7 @@ pub(super) struct Item<'a> {
     pub(super) note_id: &'a str,
     pub(super) title: &'a str,
     pub(super) kind: ItemKind,
+    pub(super) color: Option<CalendarEventColor>,
     /// What it stands for, unless it is an event.
     pub(super) task: Option<&'a Task>,
     pub(super) start: u32,
@@ -161,12 +166,17 @@ impl<'a> Item<'a> {
         } else {
             "Task"
         };
-        format!(
+        let mut label = format!(
             "{kind}, {}, {}, {}",
             self.title,
             day.format("%A %-d %B"),
             self.time()
-        )
+        );
+        if let Some(color) = self.color {
+            label.push_str(", ");
+            label.push_str(super::color::name(color));
+        }
+        label
     }
 
     pub(super) fn time(&self) -> String {
@@ -274,6 +284,7 @@ fn visit_event<'a>(
                     note_id: &event.note_id,
                     title: &event.title,
                     kind,
+                    color: event.color,
                     task: None,
                     start,
                     end: end.max(start + SLOT_MINUTES).min(DAY_END),
@@ -332,6 +343,7 @@ fn task_item(task: &Task, kind: ItemKind, start: u32, end: u32) -> Item<'_> {
         note_id: &task.note_id,
         title: &task.title,
         kind,
+        color: None,
         task: Some(task),
         start,
         end,
@@ -366,15 +378,21 @@ pub(super) fn schedule<'a>(
     days
 }
 
+/// A date with entries always has a mark, even when none have a color.
 pub(super) fn busy_days(
     events: &[CalendarEvent],
     tasks: &[Task],
     first: NaiveDate,
     last: NaiveDate,
-) -> HashSet<NaiveDate> {
-    let mut busy = HashSet::new();
-    visit_items(events, tasks, None, first, last, |day, _| {
-        busy.insert(day);
+) -> HashMap<NaiveDate, Vec<CalendarEventColor>> {
+    let mut busy = HashMap::new();
+    visit_items(events, tasks, None, first, last, |day, item| {
+        let colors = busy.entry(day).or_insert_with(Vec::new);
+        if let Some(color) = item.color
+            && !colors.contains(&color)
+        {
+            colors.push(color);
+        }
     });
     busy
 }
@@ -453,6 +471,7 @@ pub(super) fn place(items: Vec<Item<'_>>) -> Vec<Placement<'_>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
 
     fn event_item(event: &CalendarEvent, day: NaiveDate) -> Option<Item<'_>> {
         schedule([event], &[], None, vec![day]).pop()?.items.pop()
@@ -488,10 +507,14 @@ mod tests {
             title: "Test".into(),
             description: String::new(),
             kind: castle_runtime::CalendarEventKind::Work,
+            color: Some(CalendarEventColor::Blue),
             people: Vec::new(),
         };
         let start = event_item(&event, date("2026-12-14")).unwrap();
         let continuation = event_item(&event, date("2026-12-15")).unwrap();
+        assert_eq!(start.color, event.color);
+        assert_eq!(continuation.color, event.color);
+        assert!(continuation.label(date("2026-12-15")).ends_with(", Blue"));
         assert_eq!((start.start, start.end), (23 * 60 + 30, DAY_END));
         assert_eq!((continuation.start, continuation.end), (0, 30));
         assert!(start.starts_here && !start.ends_here);
@@ -559,7 +582,7 @@ mod tests {
         );
         assert!(days[1].1[0].kind == ItemKind::Deadline);
         let next = day.succ_opt().unwrap();
-        assert!(busy_days(&[], &tasks, next, next).contains(&next));
+        assert!(busy_days(&[], &tasks, next, next)[&next].is_empty());
         let items = schedule(&[], &tasks, None, vec![next]).pop().unwrap().items;
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].title, "Write");
@@ -572,6 +595,7 @@ mod tests {
             note_id: "",
             title: "",
             kind: ItemKind::Event,
+            color: None,
             task: None,
             start,
             end,
@@ -602,6 +626,7 @@ mod tests {
             title: id.into(),
             description: String::new(),
             kind: castle_runtime::CalendarEventKind::Work,
+            color: None,
             people: Vec::new(),
         }
     }
@@ -637,7 +662,8 @@ mod tests {
                     .is_empty()
             })
             .collect::<HashSet<_>>();
-        assert_eq!(busy_days(&events, &tasks, first, last), shown);
+        let busy = busy_days(&events, &tasks, first, last);
+        assert_eq!(busy.into_keys().collect::<HashSet<_>>(), shown);
         assert!(shown.contains(&date("2026-06-12")) && shown.contains(&date("2026-03-08")));
         // An event that ends at midnight does not touch the next day.
         assert_eq!(
@@ -645,6 +671,22 @@ mod tests {
             "20:00–24:00"
         );
         assert!(!shown.contains(&date("2026-07-04")));
+    }
+
+    #[test]
+    fn busy_dates_show_each_chosen_color_once() {
+        let day = date("2026-12-24");
+        let mut lunch = event("lunch", "2026-12-24", "12:00", "13:00");
+        let mut walk = event("walk", "2026-12-24", "15:00", "16:00");
+        let mut dinner = event("dinner", "2026-12-24", "18:00", "19:00");
+        lunch.color = Some(CalendarEventColor::Amber);
+        walk.color = Some(CalendarEventColor::Green);
+        dinner.color = lunch.color;
+        let busy = busy_days(&[lunch, walk, dinner], &[], day, day);
+        assert_eq!(
+            busy[&day],
+            [CalendarEventColor::Amber, CalendarEventColor::Green]
+        );
     }
 
     fn listed(events: &[CalendarEvent], now: &str) -> Vec<(String, Vec<String>)> {

@@ -52,7 +52,7 @@ impl From<Rect> for Clip {
 }
 
 impl Clip {
-    fn contains(self, (x, y): Position) -> bool {
+    pub(super) fn contains(self, (x, y): Position) -> bool {
         (self.left..=self.right).contains(&x) && (self.top..=self.bottom).contains(&y)
     }
 
@@ -127,6 +127,7 @@ impl NoteLayout {
 impl Drawing {
     pub(in crate::ui::canvas) fn begin_frame(&self) {
         self.notes.borrow_mut().clear();
+        self.clear_images();
     }
 
     pub(in crate::ui::canvas) fn note_layout(&self, node: &CanvasNode) -> Option<NoteLayout> {
@@ -209,10 +210,10 @@ impl Projection {
     }
 
     pub(super) fn store(self, mark: &Mark) -> Mark {
-        mark.mapped(|(x, y)| {
+        mark.moved(|(x, y)| {
             (
-                ((x - self.origin.0) / self.scale.0 * 100.).round() / 100.,
-                ((y - self.origin.1) / self.scale.1 * 100.).round() / 100.,
+                (x - self.origin.0) / self.scale.0,
+                (y - self.origin.1) / self.scale.1,
             )
         })
     }

@@ -11,7 +11,7 @@ use castle_app::{RunningLibrary, SessionLauncher};
 use castle_runtime::RecentLibrary;
 use gpui::{
     AnyWindowHandle, App, AppContext, AsyncApp, Bounds, SharedString, TitlebarOptions,
-    WindowBounds, WindowOptions, point, px, size,
+    WindowBounds, WindowOptions, px, size,
 };
 use ui::{
     CastleApp,
@@ -44,7 +44,10 @@ fn main() {
     #[cfg(target_os = "ios")]
     let platform = gpui_ios::current_platform(false);
     #[cfg(not(target_os = "ios"))]
-    let platform = gpui_kit::platform::current_platform(false);
+    let (platform, scale) = ui::zoom::desktop_platform(
+        gpui_kit::platform::current_platform(false),
+        startup.0.cache_root(),
+    );
     let canvas_fonts = platform.text_system();
     let application = gpui::Application::with_platform(platform).with_assets(ui::icons::IconAssets);
     let (requests, pending_requests) = async_channel::bounded(32);
@@ -58,6 +61,8 @@ fn main() {
         let _ = requests.try_send(WindowRequest::Reopen);
     });
     application.run(move |cx: &mut App| {
+        #[cfg(not(target_os = "ios"))]
+        cx.set_global(scale);
         #[cfg(target_os = "macos")]
         set_app_icon();
         #[cfg(target_os = "ios")]
@@ -196,7 +201,7 @@ async fn open_desktop_window(
                     titlebar: Some(TitlebarOptions {
                         title: Some("Castle".into()),
                         appears_transparent: true,
-                        traffic_light_position: Some(point(px(14.), px(17.))),
+                        traffic_light_position: Some(ui::zoom::traffic_lights(cx)),
                     }),
                     // The top bar is the title bar and moves the window itself.
                     app_owns_titlebar_drag: true,

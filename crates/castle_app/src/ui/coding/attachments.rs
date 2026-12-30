@@ -135,10 +135,12 @@ impl CastleApp {
                                                 app.remote_agents.toggle_preview(i, cx);
                                                 return;
                                             };
-                                            let t = app.coding.current_mut();
-                                            if t.key() != key {
+                                            if app.coding.current().key() != key
+                                                || app.preview_chat_attachment(i, window, cx)
+                                            {
                                                 return;
                                             }
+                                            let t = app.coding.current_mut();
                                             t.preview = match &t.preview {
                                                 Some(current) if current.index == i => None,
                                                 _ => t
@@ -171,9 +173,14 @@ impl CastleApp {
                                             if t.key() != key || i >= t.options.attachments.len() {
                                                 return;
                                             }
-                                            t.options.attachments.remove(i);
+                                            let removed = t.options.attachments.remove(i);
                                             t.preview = None;
                                             window.focus(&t.draft.focus_handle(cx), cx);
+                                            if app.coding.media.as_ref().is_some_and(|preview| {
+                                                preview.shows_attachment(&removed)
+                                            }) {
+                                                app.close_chat_preview(window, cx);
+                                            }
                                             app.coding.dirty = true;
                                             cx.notify();
                                         })),

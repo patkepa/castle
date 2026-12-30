@@ -81,8 +81,7 @@ pub(in crate::ui) struct Hit {
     pub(super) marks: Vec<Range<usize>>,
     pub(super) detail: String,
     pub(super) avatar: Option<PathBuf>,
-    /// A finished task, drawn struck through.
-    pub(super) done: bool,
+    pub(super) task_status: Option<TaskStatus>,
     pub(super) target: Target,
 }
 
@@ -200,7 +199,7 @@ fn people(library: &AppSnapshot, query: &Query) -> Vec<Hit> {
                     title: note.title.clone(),
                     detail: role.to_owned(),
                     avatar,
-                    done: false,
+                    task_status: None,
                     target: Target::Person(note.id.clone()),
                 },
             ))
@@ -248,7 +247,7 @@ fn tasks(library: &AppSnapshot, query: &Query, today: NaiveDate) -> Vec<Hit> {
             title: task.title.clone(),
             detail: task_detail(task, today),
             avatar: None,
-            done: task.status == TaskStatus::Done,
+            task_status: Some(task.status),
             target: Target::Task(task.id.clone()),
         })
         .collect()
@@ -303,7 +302,7 @@ fn events(library: &AppSnapshot, query: &Query, today: NaiveDate) -> Vec<Hit> {
             title: event.title.clone(),
             detail: event_detail(event, date, today),
             avatar: None,
-            done: false,
+            task_status: None,
             target: Target::Route(Route::Calendar {
                 date,
                 event: Some(event.id.clone()),
@@ -379,7 +378,7 @@ fn note_hit(note: &CatalogNote, marks: Vec<Range<usize>>, excerpt: String) -> Hi
             format!("{place} · {excerpt}")
         },
         avatar: None,
-        done: false,
+        task_status: None,
         target: Target::Route(Route::Note(note.id.clone())),
     }
 }
@@ -444,7 +443,7 @@ fn folders(library: &AppSnapshot, query: &Query) -> Vec<Hit> {
                         format!("{parent} · {count} {notes}")
                     },
                     avatar: None,
-                    done: false,
+                    task_status: None,
                     target: Target::Route(Route::from_path(
                         &folder_path(section, directory),
                         |_| None,

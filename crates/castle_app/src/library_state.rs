@@ -16,6 +16,7 @@ pub(crate) struct LibraryState {
     saved_sidebar_hidden_apps: Vec<String>,
     /// Keep a drop visible while the project saves it, including rapid swaps.
     pending_canvas_tool_edges: Option<[DrawingEdge; 2]>,
+    pending_canvas_tools_visible: Option<[bool; 2]>,
     /// Settings sent to the project that it has not answered yet.
     queued_preferences: usize,
     preferences_error: Option<String>,
@@ -32,6 +33,7 @@ impl LibraryState {
             preferences: ViewPreferences::default(),
             saved_sidebar_hidden_apps: Vec::new(),
             pending_canvas_tool_edges: None,
+            pending_canvas_tools_visible: None,
             queued_preferences: 0,
             preferences_error: None,
         }
@@ -81,6 +83,7 @@ impl LibraryState {
         self.preferences = ViewPreferences::default();
         self.saved_sidebar_hidden_apps.clear();
         self.pending_canvas_tool_edges = None;
+        self.pending_canvas_tools_visible = None;
         self.preferences_error = None;
         self.status = format!("Opening {library}…");
     }
@@ -135,6 +138,7 @@ impl LibraryState {
         if self.queued_preferences == 0 {
             self.preferences.sidebar_hidden_apps = self.saved_sidebar_hidden_apps.clone();
             self.pending_canvas_tool_edges = None;
+            self.pending_canvas_tools_visible = None;
         }
     }
 
@@ -150,6 +154,15 @@ impl LibraryState {
 
     pub(crate) fn move_canvas_tools(&mut self, edges: [DrawingEdge; 2]) {
         self.pending_canvas_tool_edges = Some(edges);
+    }
+
+    pub(crate) fn canvas_tools_visible(&self) -> [bool; 2] {
+        self.pending_canvas_tools_visible
+            .unwrap_or(self.preferences.canvas_tools_visible)
+    }
+
+    pub(crate) fn set_canvas_tools_visible(&mut self, visible: [bool; 2]) {
+        self.pending_canvas_tools_visible = Some(visible);
     }
 
     /// Shows or hides an app's sidebar without waiting for it to be saved.
@@ -265,6 +278,31 @@ mod tests {
         // With nothing left to save, the project has the last word.
         state.apply(hidden_sidebars(epoch, &[]));
         assert!(state.preferences().sidebar_hidden_apps.is_empty());
+    }
+
+    #[test]
+    fn a_saved_canvas_drop_does_not_override_a_pending_visibility_change() {
+        use DrawingEdge::{Bottom, Left};
+        let epoch = SessionEpoch::next();
+        let mut state = LibraryState::new(Some(epoch), None);
+        state.preference_queued();
+        state.move_canvas_tools([Left, Bottom]);
+        state.preference_queued();
+        state.set_canvas_tools_visible([false, true]);
+        state.apply(RuntimeEvent::ViewPreferencesChanged {
+            epoch,
+            preferences: Ok(ViewPreferences {
+                canvas_tool_edges: [Left, Bottom],
+                ..Default::default()
+            }),
+        });
+        assert_eq!(state.canvas_tools_visible(), [false, true]);
+        state.apply(RuntimeEvent::ViewPreferencesChanged {
+            epoch,
+            preferences: Err("The disk is full".into()),
+        });
+        assert_eq!(state.canvas_tool_edges(), [Left, Bottom]);
+        assert_eq!(state.canvas_tools_visible(), [true; 2]);
     }
 
     #[test]

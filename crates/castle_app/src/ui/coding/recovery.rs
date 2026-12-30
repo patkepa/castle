@@ -1,5 +1,7 @@
-//! Private per-account session preferences. Only explicit drafts are journaled,
-//! never conversations, credential data or approval answers.
+//! Private per-account session preferences. Save chat references and drafts,
+//! never transcripts, credential data or approval answers.
+mod chats;
+
 use super::*;
 use gpui::{App, PromptLevel};
 use serde::{Deserialize, Serialize};
@@ -13,6 +15,7 @@ pub(super) struct Preferences {
     pub pins: HashSet<String>,
     pub names: HashMap<String, String>,
     pub drafts: Vec<Draft>,
+    open_chats: Vec<OpenChat>,
     pub defaults: settings::Selection,
     pub selections: HashMap<String, settings::Selection>,
     /// Full access is specific to the agent account, thread ID and original folder.
@@ -40,6 +43,30 @@ pub(super) struct Draft {
     pub path: Option<PathBuf>,
     pub id: Option<String>,
     pub message: Message,
+    /// Only drafts from the same snapshot belong to a reopened chat.
+    #[serde(default)]
+    position: Option<usize>,
+    #[serde(default)]
+    queued: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct OpenChat {
+    position: usize,
+    path: PathBuf,
+    id: Option<String>,
+    selected: bool,
+    unread: bool,
+    last_result: Option<String>,
+}
+
+/// The agents can connect in either order. The first chat is a placeholder
+/// until someone starts typing or chooses a chat.
+#[derive(Default)]
+pub(super) struct Startup {
+    pub focus: Option<Key>,
+    loaded: HashSet<Agent>,
+    positions: HashMap<Key, usize>,
 }
 
 impl Coding {
@@ -127,18 +154,26 @@ impl Coding {
 
     fn snapshot(&self, agent: Agent, cx: &App) -> Preferences {
         let mut prefs = self.backend(agent).preferences.clone();
-        for thread in self.threads.iter().filter(|t| t.agent == agent) {
+        for draft in &mut prefs.drafts {
+            draft.position = None;
+        }
+        for (position, thread) in self.threads.iter().enumerate() {
+            if thread.agent != agent || thread.archived || thread.activity == Activity::Archiving {
+                continue;
+            }
+            let before = prefs.drafts.len();
             let current = Message {
                 prompt: thread.message_text(cx),
                 options: thread.options.clone(),
                 command: None,
                 remote: None,
             };
-            for message in std::iter::once(&current)
+            for (index, message) in std::iter::once(&current)
                 .chain(thread.recovered.iter())
                 .chain(thread.steering.iter())
                 .chain(thread.queue.iter())
                 .filter(|message| message.remote.is_none())
+                .enumerate()
             {
                 if message.prompt.is_empty() && message.options.attachments.is_empty() {
                     continue;
@@ -157,8 +192,22 @@ impl Coding {
                         path: thread.folder.as_ref().map(|f| f.path().to_owned()),
                         id: thread.id.clone(),
                         message,
+                        position: Some(position),
+                        queued: index != 0,
                     });
                 }
+            }
+            if let Some(folder) = &thread.folder
+                && (thread.id.is_some() || prefs.drafts.len() > before)
+            {
+                prefs.open_chats.push(OpenChat {
+                    position,
+                    path: folder.path().to_owned(),
+                    id: thread.id.clone(),
+                    selected: self.selected == position,
+                    unread: thread.unread,
+                    last_result: thread.last_result.map(str::to_owned),
+                });
             }
         }
         prefs
@@ -218,9 +267,18 @@ impl CastleApp {
     }
 
     /// Opens the signed-in account's saved state. Returns false to retry later.
-    fn load_code_account(&mut self, agent: Agent, cx: &mut Context<Self>) -> bool {
+    fn load_code_account(
+        &mut self,
+        agent: Agent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let backend = self.coding.backend_mut(agent);
-        let Some(account) = backend.owner.as_ref().filter(|_| backend.cache.is_none()) else {
+        let Some(account) = backend
+            .owner
+            .as_ref()
+            .filter(|_| backend.cache.is_none() && backend.ready())
+        else {
             return true;
         };
         let file = self
@@ -250,13 +308,18 @@ impl CastleApp {
         if agent == Agent::Claude {
             backend.show_saved_threads();
         }
+        let chats = std::mem::take(&mut backend.preferences.open_chats);
+        // A later account switch in this window only loads preferences.
+        if self.coding.startup.loaded.insert(agent) && !chats.is_empty() {
+            self.coding.restore_chats(agent, chats, window, cx);
+        }
         self.coding.sync_send_key(cx);
         true
     }
 
     pub(super) fn sync_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for agent in Agent::ALL {
-            if !self.load_code_account(agent, cx) && agent == self.coding.agent() {
+            if !self.load_code_account(agent, window, cx) && agent == self.coding.agent() {
                 return;
             }
         }
@@ -475,6 +538,7 @@ impl CastleApp {
             cx.notify();
             return;
         }
+        self.coding.startup.focus = None;
         self.coding.projects.refresh = true;
         let saved = draft.and_then(|(agent, i)| {
             let drafts = &self.coding.backend(agent).preferences.drafts;

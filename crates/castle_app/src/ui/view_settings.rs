@@ -161,6 +161,8 @@ impl CastleApp {
                             cx.notify();
                         })),
                 )
+                .child(self.sync_setting(height, cx))
+                .children(self.zoom_controls(cx))
                 .child(
                     setting_row("view-open-settings", "Settings", height, cx)
                         .child(name("Settings"))
@@ -173,7 +175,7 @@ impl CastleApp {
         afloat(div())
             .id("settings-panel")
             .on_action(cx.listener(|_, _: &OpenSelected, _, cx| cx.stop_propagation()))
-            .w(px(if project { 316. } else { 220. }))
+            .w(px(316.))
             .max_w(window.viewport_size().width * 0.94)
             .max_h(window.viewport_size().height * 0.84)
             .overflow_y_scroll()
@@ -212,6 +214,18 @@ impl CastleApp {
         }
     }
 
+    fn sync_setting(&self, height: Pixels, cx: &mut Context<Self>) -> Button {
+        let label = "Sync & devices";
+        setting_row("view-cloud", label, height, cx)
+            .tooltip(self.project_cloud.sync_description())
+            .child(name(label).flex_none())
+            .child(self.project_cloud.presence_badge())
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.close_view_settings(window, cx);
+                this.show_cloud(cx);
+            }))
+    }
+
     fn project_settings(&self, height: Pixels, cx: &mut Context<Self>) -> Div {
         let name_row = if let Some(field) = &self.view_settings.name {
             div()
@@ -240,7 +254,6 @@ impl CastleApp {
                 .on_click(cx.listener(|this, _, window, cx| this.edit_project_name(window, cx)))
                 .into_any_element()
         };
-        let cloud = self.project_cloud.label().unwrap_or("Not connected");
         let trash = self.client.is_some() && self.library_state.snapshot().is_some();
         div()
             .flex()
@@ -249,15 +262,7 @@ impl CastleApp {
             .child(name_row)
             .child(self.project_icon_setting(height, cx))
             .child(joint())
-            .child(
-                setting_row("view-cloud", "Sync & devices", height, cx)
-                    .child(name("Sync & devices"))
-                    .child(value(cloud))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.close_view_settings(window, cx);
-                        this.show_cloud(cx);
-                    })),
-            )
+            .child(self.sync_setting(height, cx))
             .child(
                 setting_row("view-switch-library", "Switch project", height, cx)
                     .child(name("Switch project"))

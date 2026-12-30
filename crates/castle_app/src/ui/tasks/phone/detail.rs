@@ -2,7 +2,6 @@
 //! on its own, with no Save button.
 
 use castle_runtime::{Task, TaskFields};
-use chrono::{Datelike, NaiveDate};
 use gpui::{AppContext as _, Context, Entity, Focusable, Subscription, Window};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 
@@ -12,6 +11,7 @@ use super::super::{
 };
 use crate::ui::{
     CastleApp,
+    controls::PeopleInput,
     note_editor::{NoteEditor, NoteEvent},
 };
 
@@ -33,13 +33,12 @@ pub(in crate::ui) struct TaskDetail {
     pub(super) id: String,
     pub(super) title: Entity<TextareaState>,
     pub(super) notes: Entity<NoteEditor>,
+    pub(super) people_input: PeopleInput,
     pub(super) new_tag: Entity<InputState>,
     /// The row whose editor shows, if any.
     pub(super) open: Option<DetailRow>,
     pub(super) expanded: bool,
     pub(super) status_open: bool,
-    /// The first day of the month the date editor shows.
-    pub(super) month: NaiveDate,
     // Track the actual text last observed in each input. A blur or Back
     // must never copy stale values over a newer library snapshot.
     last_title: String,
@@ -63,7 +62,7 @@ impl TaskDetail {
         });
         let description = editable_description(&fields.description);
         let notes = NoteEditor::field(description, "Notes", &task.note_id, cx);
-        notes.update(cx, |notes, _| notes.auto_grow(brick));
+        notes.update(cx, |notes, _| notes.auto_grow(brick, gpui::px(36.)));
         let scope = notes.read(cx).scope().clone();
         let new_tag = cx.new(|cx| InputState::new(window, cx).placeholder("Add a tag"));
         let subscriptions = vec![
@@ -101,23 +100,16 @@ impl TaskDetail {
             id: task.id.clone(),
             title,
             notes,
+            people_input: PeopleInput::new(window, cx),
             new_tag,
             open: None,
             expanded: false,
             status_open: false,
-            month: month_of(task),
             last_title: fields.title,
             last_notes: description.to_owned(),
             _subscriptions: subscriptions,
         }
     }
-}
-
-/// The first day of the month holding `task`'s due date, or this month's.
-fn month_of(task: &Task) -> NaiveDate {
-    let date = NaiveDate::parse_from_str(&task.target_date, "%Y-%m-%d")
-        .unwrap_or_else(|_| chrono::Local::now().date_naive());
-    date.with_day0(0).unwrap_or(date)
 }
 
 /// Adds each comma-separated tag in `text` that `fields` lacks.

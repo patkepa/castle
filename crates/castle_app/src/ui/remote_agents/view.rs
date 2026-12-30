@@ -84,7 +84,7 @@ impl CastleApp {
                 page = page.child(caption(notice.clone()).p_3().text_color(rgb(WAITING)));
             }
             if !self.on_phone() && self.sidebar_visible() {
-                let (body, _) = chat_body(self.page_width(window));
+                let (body, _) = chat_body(self.page_width(window), false);
                 let title = if view.agents.is_empty() {
                     "Sign in to an agent on your Mac."
                 } else if view.access == Access::View && view.threads.is_empty() {
@@ -119,7 +119,7 @@ impl CastleApp {
         let changes = remote.changes && current.is_some();
         let review = self.code_review_width(window).filter(|_| changes);
         let width = self.page_width(window) - review.unwrap_or_default();
-        let (mut body, inset) = chat_body(width);
+        let (mut body, inset) = chat_body(width, false);
         let mut panel = current
             .filter(|_| changes)
             .map(|t| self.remote_changes_panel(t, cx));

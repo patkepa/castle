@@ -103,7 +103,7 @@ pub(in crate::ui) fn column() -> Div {
 
 /// Keep the same reading measure, composer alignment and inspector breakpoints
 /// for local and Mac-hosted conversations.
-pub(in crate::ui) fn chat_body(width: f32) -> (Div, f32) {
+pub(in crate::ui) fn chat_body(width: f32, full_width: bool) -> (Div, f32) {
     let inset = if width < 580. {
         NARROW_INSET
     } else {
@@ -114,8 +114,9 @@ pub(in crate::ui) fn chat_body(width: f32) -> (Div, f32) {
         .size_full()
         .flex()
         .flex_col()
-        .max_w(px(TEXT_WIDTH + 2. * inset))
-        .px(px(inset));
+        .when(!full_width, |body| {
+            body.max_w(px(TEXT_WIDTH + 2. * inset)).px(px(inset))
+        });
     (body, inset)
 }
 
@@ -226,7 +227,8 @@ impl Thread {
 }
 
 impl CastleApp {
-    /// Changes use the right side or take the conversation's place in a smaller window.
+    /// Changes and file previews share the right side. In a smaller window
+    /// they take the conversation's place above the composer.
     pub(in crate::ui) fn code_review_width(&self, window: &Window) -> Option<f32> {
         match self.page_width(window) {
             ..860. => None,
@@ -244,13 +246,15 @@ impl CastleApp {
         let ready = coding.ready();
         let open = coding.open();
         let blocked = thread.blocked();
+        let preview = coding.media.as_ref();
         let inspector = self.code_review_width(window).filter(|_| {
             open && thread.folder.is_some()
-                && thread.panel == Panel::Changes
+                && (thread.panel == Panel::Changes || preview.is_some())
                 && !matches!(thread.activity, Activity::Resuming | Activity::Archiving)
         });
         let width = self.page_width(window) - inspector.unwrap_or_default();
-        let (mut body, inset) = chat_body(width);
+        let inline_preview = preview.filter(|_| inspector.is_none());
+        let (mut body, inset) = chat_body(width, inline_preview.is_some());
         let place = (inset, inspector.is_none() && !coding.terminal_open());
         let mut foot = None;
         if let Some(pending) = &thread.resume {
@@ -278,7 +282,9 @@ impl CastleApp {
             };
             body = body.justify_end().pb(px(TEXT_END)).child(progress(text));
         } else {
-            if thread.panel != Panel::None && inspector.is_none() && !thread.waiting() {
+            if let Some(preview) = inline_preview {
+                body = body.child(self.chat_preview(preview, cx));
+            } else if thread.panel != Panel::None && inspector.is_none() && !thread.waiting() {
                 body = body.child(self.code_panel(thread, false, window, cx).pt(px(PANEL_TOP)));
             } else if let Some(message) = thread.recovered.as_ref().filter(|_| empty) {
                 body = body.child(self.code_sending(thread, &message.prompt, cx));
@@ -322,7 +328,10 @@ impl CastleApp {
             notice.map(|notice| self.code_notice(notice.clone(), inset, cx)),
             foot,
             inspector.map(|width| {
-                let panel = self.code_panel(thread, true, window, cx);
+                let panel = match preview {
+                    Some(preview) => self.chat_preview(preview, cx),
+                    None => self.code_panel(thread, true, window, cx).into_any_element(),
+                };
                 (width, div().flex().child(panel))
             }),
         );

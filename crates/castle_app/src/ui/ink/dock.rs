@@ -5,7 +5,9 @@ use super::{Action, Tools, tools};
 use crate::ui::CastleApp;
 use castle_runtime::{DrawingEdge as Edge, UpdateViewPreference, ViewPreferences};
 pub(in crate::ui) use drag::Dock;
-use gpui::{App, Context, Div, Window, div, prelude::*, px};
+use gpui::{App, Context, Div, Pixels, Window, div, prelude::*, px};
+
+const MARGIN: Pixels = px(14.);
 
 #[derive(Clone, Copy)]
 pub(in crate::ui) enum Page {
@@ -49,6 +51,26 @@ pub(in crate::ui) fn next_edge(edge: Edge) -> Edge {
 }
 
 impl CastleApp {
+    /// Keep small targets clear of the pencil even when the tools are closed.
+    pub(in crate::ui) fn beside_ink_tools(&self, page: Page, body: Div) -> Div {
+        let (visible, edge) = page.settings(self.library_state.preferences());
+        if !visible {
+            return body;
+        }
+        // One button, the panel's padding and the margin at the edge.
+        let inset = self.ink_button_size() + px(8.) + MARGIN;
+        match edge {
+            Edge::Left => body.ml(inset),
+            Edge::Right => body.mr(inset),
+            Edge::Top => body.mt(inset),
+            Edge::Bottom => body.mb(inset),
+        }
+    }
+
+    fn ink_button_size(&self) -> Pixels {
+        self.metrics().canvas_action + px(8.)
+    }
+
     pub(in crate::ui) fn floating_ink_tools(
         &self,
         page: Page,
@@ -71,26 +93,21 @@ impl CastleApp {
         let edge = state.edge(saved);
         let horizontal = matches!(edge, Edge::Top | Edge::Bottom);
         let action = self.metrics().canvas_action;
-        let size = action + px(8.);
-        // Wrap the four tools to leave room for color, size and the close
-        // button. The margins, padding and dividers take another 50 px.
+        let size = self.ink_button_size();
+        let count = tools::Toolbar::TOOL_COUNT;
         let length = if horizontal {
             state.room.width
         } else {
             state.room.height
         };
-        let along_edge = if length == px(0.) || length >= size * 7. + px(50.) {
-            4
-        } else if length >= size * 4. + px(50.) {
-            2
+        let capacity = ((length - px(50.)) / size).floor().max(3.) as usize;
+        let along = if length == px(0.) || capacity >= count + 3 {
+            count
         } else {
-            1
+            (capacity - 2).min(count)
         };
-        let columns = if horizontal {
-            along_edge
-        } else {
-            4 / along_edge
-        };
+        let rows = count.div_ceil(along);
+        let columns = if horizontal { along } else { rows };
         let button = tools::activate(
             tools::draw_button(
                 id,
@@ -102,18 +119,14 @@ impl CastleApp {
         );
         let bar = tools::Toolbar::new(tools, name, action, act);
         let rail = bar.rail(columns, horizontal, Some(button));
-        let mut room = state.room - gpui::size(px(28.), px(28.));
-        let inset = size * (4 / along_edge) as f32 + px(16.);
+        let mut room = state.room - gpui::size(MARGIN * 2., MARGIN * 2.);
+        let inset = size * rows as f32 + px(16.);
         if horizontal {
             room.height -= inset;
         } else {
             room.width -= inset;
         }
-        let palette = bar.settings(
-            room,
-            &self.library_state.preferences().saved_drawing_colors,
-            cx,
-        );
+        let palette = bar.settings(room, self, cx);
         let rail = Dock::rail(
             &dock,
             rail.debug_selector(move || name.into()),
@@ -129,7 +142,7 @@ impl CastleApp {
             .flex()
             .items_center()
             .gap(px(8.))
-            .p(px(14.));
+            .p(MARGIN);
         // The palette always opens towards the inside of the page.
         let area = match edge {
             Edge::Right => area.flex_row_reverse(),

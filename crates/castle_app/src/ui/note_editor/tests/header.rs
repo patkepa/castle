@@ -4,6 +4,7 @@ use super::{
     open_in_app,
 };
 use gpui::{Focusable, Modifiers, TestAppContext, VisualTestContext};
+use gpui_kit::test::TestWindowExt;
 
 const SOURCE: &str = "---\ntitle: 'Walk' # keep\n---\n# Walk\n\nBody\n";
 
@@ -336,4 +337,50 @@ fn an_incomplete_date_never_replaces_the_last_valid_date(cx: &mut TestAppContext
     assert_eq!(written(&library.editor(cx), cx), source);
     replace("note-input-day", "2026-02-28", cx);
     assert_eq!(written(&library.editor(cx), cx), source.replace("14", "28"));
+}
+
+#[gpui::test]
+fn property_controls_keep_numbers_numeric_and_times_quoted(cx: &mut TestAppContext) {
+    let source = "---\nvisits: 2 # count\nat: '09:30'\n---\n# Walk\n\nBody\n";
+    let (library, cx) = open_in_app(source, cx);
+    press("note-properties", cx);
+    press("note-increase-visits", cx);
+    library.settle(cx);
+    assert_eq!(
+        written(&library.editor(cx), cx),
+        source.replace("visits: 2", "visits: 3")
+    );
+    press("note-decrease-visits", cx);
+    press("note-pick-at", cx);
+    library.settle(cx);
+    cx.update(|window, cx| {
+        window.click("picker-minute-plus", cx);
+        window.click("picker-apply", cx);
+    });
+    library.settle(cx);
+    assert_eq!(
+        written(&library.editor(cx), cx),
+        source.replace("09:30", "09:31")
+    );
+}
+
+#[gpui::test]
+fn property_calendar_respects_quoted_dates_and_undo(cx: &mut TestAppContext) {
+    let source = "---\nday: '2028-02-28' # appointment\n---\n# Walk\n\nBody\n";
+    let (library, cx) = open_in_app(source, cx);
+    press("note-properties", cx);
+    press("note-pick-day", cx);
+    library.settle(cx);
+    assert!(cx.debug_bounds("field-options").is_some());
+    cx.simulate_keystrokes("right");
+    library.settle(cx);
+    assert!(cx.debug_bounds("field-options").is_some());
+    cx.simulate_keystrokes("enter");
+    library.settle(cx);
+    assert!(cx.debug_bounds("field-options").is_none());
+    let editor = library.editor(cx);
+    assert_eq!(written(&editor, cx), source.replace("-28", "-29"));
+    cx.update(|window, cx| editor.focus_handle(cx).focus(window, cx));
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(written(&editor, cx), source);
 }

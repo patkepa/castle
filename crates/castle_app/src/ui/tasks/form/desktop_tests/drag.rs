@@ -48,7 +48,7 @@ fn release(cx: &mut VisualTestContext, end: Point<Pixels>) {
     assert!(cx.debug_bounds("task-drag-preview").is_none());
 }
 
-fn publish_move(
+pub(super) fn publish_move(
     app: &Entity<CastleApp>,
     cx: &mut VisualTestContext,
     events: &std::sync::mpsc::Receiver<RuntimeEvent>,

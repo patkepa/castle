@@ -299,7 +299,7 @@ impl CastleApp {
         .px(scale(REACH))
         .rounded(scale(5.))
         .when(open, |status| status.bg(rgba(inks.pointed)))
-        .text_color(rgb(inks.body))
+        .text_color(rgb(inks.status(stone::status_tone(task.status))))
         .font_weight(FontWeight::MEDIUM)
         .child(CanvasText::new(readable_status(task.status), zoom))
         .when(live && !open, |status| {
@@ -541,7 +541,11 @@ impl CastleApp {
                 .child(CanvasText::new(text, zoom))
         };
         if let Some(waiting) = waiting_label(&library.tasks, task).filter(|_| lines > 0) {
-            body = body.child(words(waiting).flex_none());
+            body = body.child(
+                words(waiting)
+                    .flex_none()
+                    .text_color(rgb(StatusTone::Waiting.ink(on_white))),
+            );
             lines -= 1;
         }
         if task.subtasks.is_empty() {
@@ -671,7 +675,7 @@ impl CastleApp {
                     .left(scale(2.))
                     .px(scale(9.))
                     .bg(rgb(if on_white { INK } else { stone::LOOSE_CARD }))
-                    .text_color(rgb(TEXT))
+                    .text_color(rgb(DANGER))
                     .font_weight(FontWeight::SEMIBOLD)
             })
             .when(open && !late, |word| word.bg(rgba(inks.pointed)))

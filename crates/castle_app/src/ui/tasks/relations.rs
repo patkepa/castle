@@ -682,7 +682,9 @@ impl CastleApp {
                             div()
                                 .flex_none()
                                 .text_xs()
-                                .text_color(rgb(MUTED))
+                                .text_color(rgb(
+                                    super::stone::status_tone(candidate.status).ink(false)
+                                ))
                                 .child(readable_status(candidate.status)),
                         )
                     }),

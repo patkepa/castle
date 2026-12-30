@@ -123,7 +123,7 @@ impl CanvasViewport {
         )
     }
 
-    pub(super) fn position(self, x: i64, y: i64) -> Point<Pixels> {
+    pub(in crate::ui) fn position(self, x: i64, y: i64) -> Point<Pixels> {
         point(
             px(display((x as f64 - self.x) * self.zoom)),
             px(display((y as f64 - self.y) * self.zoom)),

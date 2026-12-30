@@ -1399,6 +1399,7 @@ dependencies = [
 name = "castle-app"
 version = "0.1.0"
 dependencies = [
+ "accesskit 0.24.1",
  "alacritty_terminal",
  "anyhow",
  "async-channel",
@@ -1433,11 +1434,13 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "smallvec",
  "tempfile",
  "unicode-segmentation",
  "ureq",
  "url",
  "uuid",
+ "windows 0.62.2",
  "wry",
 ]
 

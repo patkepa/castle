@@ -8,7 +8,7 @@ use gpui::{
     Subscription, Window, anchored, deferred, div, prelude::*, px, relative, rgb,
 };
 use gpui_kit::component::{
-    calendar::{Calendar, CalendarEvent, CalendarState, Date},
+    calendar::{CalendarEvent, CalendarState, Date},
     input::{InputEvent, InputState},
     menu::{PopupMenu, PopupMenuItem},
 };
@@ -21,8 +21,7 @@ use crate::{
     theme::*,
     ui::{
         actions::SaveNote,
-        controls::{compact_button, form_input},
-        icons::icon,
+        controls::{Picker, compact_button, form_input, month_grid},
         panel::afloat,
         tasks::{
             TASK_STATUSES, date_choices,
@@ -30,7 +29,7 @@ use crate::{
                 ESTIMATES, estimate_label, read_due_time, read_estimate, set_due, set_due_time,
             },
             readable_status,
-            stone::task_mark,
+            stone::status_choice,
         },
     },
 };
@@ -190,7 +189,8 @@ impl CastleApp {
                     if matches!(event, InputEvent::Change)
                         && let Some(active) = &mut this.canvas.active
                         && let Some(menu) = &mut active.task_menu
-                        && menu.error.take().is_some()
+                        && (menu.error.take().is_some()
+                            || matches!(menu.editor, Editor::Due { .. }))
                     {
                         cx.notify();
                     }
@@ -245,19 +245,7 @@ impl CastleApp {
                     menu.item(
                         PopupMenuItem::element(move |_, _| {
                             let selector = format!("canvas-task-set-{}", status.as_str());
-                            div()
-                                .debug_selector(move || selector)
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(task_mark(
-                                    &Task {
-                                        status,
-                                        ..Default::default()
-                                    },
-                                    false,
-                                ))
-                                .child(readable_status(status))
+                            status_choice(status).debug_selector(move || selector)
                         })
                         .accessibility_label(readable_status(status))
                         .checked(status == current)
@@ -391,6 +379,27 @@ impl CastleApp {
             Editor::Due { calendar, time } => {
                 let today = Local::now().date_naive();
                 let due = task.target_date.parse::<NaiveDate>().ok();
+                let start = read_due_time(&time.read(cx).value())
+                    .unwrap_or_else(|| task.target_time.clone());
+                let clock = Picker::time("canvas-task-clock", "Due time", &start)
+                    .icon_only()
+                    .on_pick(
+                        self.metrics(),
+                        cx.listener(|this, choice: &str, window, cx| {
+                            if let Some((_, time)) = this.open_editor(|editor| {
+                                if let Editor::Due { time, .. } = editor {
+                                    Some(time.clone())
+                                } else {
+                                    None
+                                }
+                            }) {
+                                time.update(cx, |input, cx| {
+                                    input.set_value(choice.to_owned(), window, cx)
+                                });
+                                this.submit_task_menu(window, cx);
+                            }
+                        }),
+                    );
                 editor_panel("canvas-task-due-editor", cx)
                     .child(choices(date_choices(today).map(|(label, date)| {
                         compact_button(
@@ -408,19 +417,17 @@ impl CastleApp {
                         )
                     })))
                     .child(
-                        div().flex().justify_center().child(
-                            Calendar::new(calendar)
-                                .first_day_of_week(jiff::civil::Weekday::Monday)
-                                .border_0()
-                                .p_0(),
-                        ),
+                        div()
+                            .flex()
+                            .justify_center()
+                            .child(month_grid(calendar, self.metrics().menu_row)),
                     )
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(icon("time", 16, MUTED))
+                            .child(div().w(self.metrics().task_relation_row).child(clock))
                             .child(
                                 form_input(time, "canvas-task-time-input", "Due time", SaveNote)
                                     .flex_1(),
@@ -501,7 +508,12 @@ fn editor_panel(id: &'static str, cx: &mut Context<CastleApp>) -> Stateful<Div> 
         .gap_2()
         .text_color(rgb(TEXT))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close_task_menu(window, cx)))
+        .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+            // The time picker can extend beyond the card's date panel.
+            if !gpui_kit::base::GlobalState::is_in_deferred_context(cx) {
+                this.close_task_menu(window, cx);
+            }
+        }))
         .on_action(cx.listener(|this, _: &SaveNote, window, cx| this.submit_task_menu(window, cx)))
 }
 

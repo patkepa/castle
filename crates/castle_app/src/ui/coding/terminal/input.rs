@@ -281,9 +281,9 @@ impl EntityInputHandler for Terminal {
         _: Range<usize>,
         _: Bounds<Pixels>,
         _: &mut Window,
-        _: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        Some(self.cursor)
+        Some(crate::ui::zoom::native_bounds(self.cursor, cx))
     }
 
     fn character_index_for_point(

@@ -1,14 +1,12 @@
 use std::{
     collections::HashMap,
-    io::{Cursor, Read},
+    io::Read,
     net::IpAddr,
     sync::{Arc, LazyLock},
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use gpui::RenderImage;
-use image::{Frame, ImageFormat, ImageReader};
 use regex::Regex;
 use ureq::{
     Agent, Body,
@@ -21,11 +19,7 @@ use ureq::{
 };
 use url::{Host, Url};
 
-use crate::ui::media::image_decode::{
-    DecodedImage, convert_to_bgra, decode_gif, decode_png_animation, decode_webp_animation,
-    image_limits,
-};
-use crate::ui::media::svg;
+use crate::ui::media::image_decode::{DecodedImage, decode_image};
 
 const MAX_HTML: usize = 512 * 1024;
 const MAX_IMAGE: u64 = 6 * 1024 * 1024;
@@ -93,6 +87,12 @@ impl PosterSource {
             .read_to_vec()?;
         decode_image(bytes, thumbnail).map(Some)
     }
+}
+
+pub(in crate::ui) fn load_web_picture(url: Url) -> Result<Arc<DecodedImage>> {
+    PosterSource::Picture(url)
+        .load()?
+        .context("Image unavailable.")
 }
 
 fn read_head(mut reader: impl Read) -> Result<Vec<u8>> {
@@ -167,45 +167,6 @@ fn decode_entities(value: &str) -> String {
         .into_owned()
 }
 
-fn decode_image(bytes: Vec<u8>, thumbnail: Option<(u32, u32)>) -> Result<Arc<DecodedImage>> {
-    let Ok(format) = image::guess_format(&bytes) else {
-        return svg::decode(&bytes, thumbnail);
-    };
-    let input = || Cursor::new(bytes.as_slice());
-    if thumbnail.is_none() {
-        match format {
-            ImageFormat::Gif => return decode_gif(input()),
-            ImageFormat::Png => {
-                if let Some(image) = decode_png_animation(input(), image_limits())? {
-                    return Ok(image);
-                }
-            }
-            ImageFormat::WebP => {
-                if let Some(image) = decode_webp_animation(input())? {
-                    return Ok(image);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    let mut reader = ImageReader::with_format(input(), format);
-    reader.limits(image_limits());
-    let decoded = reader.decode()?;
-    let decoded = if let Some((width, height)) = thumbnail
-        && (decoded.width() > width || decoded.height() > height)
-    {
-        decoded.thumbnail(width, height)
-    } else {
-        decoded
-    };
-    let mut pixels = decoded.into_rgba8();
-    convert_to_bgra(&mut pixels);
-    Ok(DecodedImage::buffered(Arc::new(RenderImage::new([
-        Frame::new(pixels),
-    ]))))
-}
-
 fn fetch_public(mut url: Url, accept: &str, deadline: Instant) -> Result<(Url, Response<Body>)> {
     static CLIENT: LazyLock<Agent> = LazyLock::new(|| {
         let config = Config::builder()
@@ -255,7 +216,7 @@ fn fetch_public(mut url: Url, accept: &str, deadline: Instant) -> Result<(Url, R
     bail!("Too many remote image or preview redirects.")
 }
 
-fn allowed_url(url: &Url) -> bool {
+pub(in crate::ui) fn allowed_url(url: &Url) -> bool {
     if url.scheme() != "https"
         || url.as_str().len() > 4096
         || !url.username().is_empty()
@@ -329,7 +290,8 @@ fn public_address(address: IpAddr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use image::RgbaImage;
+    use image::{Frame, RgbaImage};
+    use std::io::Cursor;
 
     #[test]
     fn resolves_reference_metadata_and_uses_the_first_safe_preferred_image() {

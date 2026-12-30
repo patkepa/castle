@@ -103,7 +103,7 @@ pub(in crate::ui) fn listen(view: WeakEntity<CastleApp>, window: &mut Window, cx
         let on_magnify: Magnify = Box::new(move |x, y, delta, began, ended| {
             pinch_view
                 .update(&mut app, |this, cx| {
-                    let point = point(px(x as f32), px(y as f32));
+                    let point = point(px(x as f32), px(y as f32)) / crate::ui::zoom::factor(cx);
                     let handled = match this.route {
                         Route::Canvas => this.pinch_canvas(point, delta, began, ended, cx),
                         Route::RelationshipGraph => {

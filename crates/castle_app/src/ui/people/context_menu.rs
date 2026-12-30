@@ -2,10 +2,7 @@ use gpui::{AnyElement, Context, Div, SharedString, Stateful, point, prelude::*, 
 use gpui_kit::component::menu::ContextMenuExt;
 
 use super::{CastleApp, Kind};
-use crate::{
-    route::Route,
-    ui::library_context::{castle_link, popup_copy, popup_item, wiki_link},
-};
+use crate::ui::library_context::{castle_link, popup_copy, popup_item};
 
 impl CastleApp {
     pub(super) fn relationship_item_menu(
@@ -39,14 +36,6 @@ impl CastleApp {
 
                 let mut menu = menu;
                 if node.kind == Kind::Person && !node.href.is_empty() {
-                    let route = Route::from_library_path(&node.href, library);
-                    if route != Route::NotFound {
-                        menu = menu
-                            .item(popup_item(&app, cx, "Open", move |view, window, cx| {
-                                view.follow_reader_route(route.clone(), None, window, cx);
-                            }))
-                            .separator();
-                    }
                     menu = menu.item(popup_copy(
                         &app,
                         cx,
@@ -54,46 +43,12 @@ impl CastleApp {
                         castle_link(&node.href),
                         "Castle link copied",
                     ));
-                    if let Some(note) = library
-                        .note_by_id(&node.note_id)
-                        .or_else(|| library.note_by_route(&node.href))
-                    {
-                        menu = menu.item(popup_copy(
-                            &app,
-                            cx,
-                            "Copy wiki link",
-                            wiki_link(&note.source_file, &node.label),
-                            "Wiki link copied",
-                        ));
-                    }
-                }
-                if node.kind == Kind::Person {
-                    menu = menu.item(popup_copy(
-                        &app,
-                        cx,
-                        "Copy record ID",
-                        id.to_string(),
-                        "Person ID copied",
-                    ));
-                } else {
-                    menu = menu.item(popup_copy(
-                        &app,
-                        cx,
-                        "Copy node ID",
-                        id.to_string(),
-                        "Node ID copied",
-                    ));
                 }
                 if graph {
                     let id = id.clone();
-                    menu = menu.separator().item(popup_item(
-                        &app,
-                        cx,
-                        "Focus node",
-                        move |view, _, cx| {
-                            view.focus_relationship_node(&id, cx);
-                        },
-                    ));
+                    menu = menu.item(popup_item(&app, cx, "Focus node", move |view, _, cx| {
+                        view.focus_relationship_node(&id, cx);
+                    }));
                 }
                 menu
             })

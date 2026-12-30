@@ -167,8 +167,12 @@ impl Page<'_> {
     }
 
     fn strokes(&mut self) -> Vec<Value> {
+        self.strokes_in("2026-12")
+    }
+
+    fn strokes_in(&mut self, month: &str) -> Vec<Value> {
         self.cx.run_until_parked();
-        let page = DrawingPage::Calendar("2026-12".into());
+        let page = DrawingPage::Calendar(month.into());
         self.session.client().drawings(page).unwrap().strokes
     }
 
@@ -242,18 +246,20 @@ fn calendar_pencil_cycles_with_alt_click_and_reopens_on_the_chosen_edge(cx: &mut
         assert!(page.shows("calendar-date"));
     });
     project.open(cx, FormFactor::Desktop, 980., 750., |page| {
+        page.choose(View::Year);
         assert!(!page.shows("calendar-draw"));
+        let full = page.cx.debug_bounds("calendar-year-grid").unwrap();
         page.click("calendar-actions");
         page.click("toggle-drawing-tools");
         page.receive_preferences();
         let area = page.cx.debug_bounds("calendar-ink-area").unwrap();
-        assert_eq!(
-            page.cx.debug_bounds("calendar-ink").unwrap().bottom(),
-            area.bottom() - px(14.)
-        );
+        let tools = page.cx.debug_bounds("calendar-ink").unwrap();
+        let grid = page.cx.debug_bounds("calendar-year-grid").unwrap();
+        assert_eq!(tools.bottom(), area.bottom() - px(14.));
+        assert_eq!(full.bottom(), area.bottom());
+        assert!(grid.bottom() <= tools.top());
         assert!(!page.shows("calendar-ink-pen"));
-        page.choose(View::Year);
-        assert!(!page.shows("calendar-draw"));
+        assert!(page.shows("calendar-draw"));
     });
 }
 
@@ -289,7 +295,9 @@ fn wheel_colors_can_be_saved_reused_after_reopening_and_removed(cx: &mut TestApp
         let disk = page.cx.debug_bounds("ink-wheel-disk").unwrap();
         let cyan = disk.center() - point(disk.size.width, px(0.));
         page.drag(&[disk.center(), cyan]);
+        page.receive_preferences();
         page.click("ink-brightness");
+        page.receive_preferences();
         page.click("ink-save-color");
         page.receive_preferences();
         assert!(page.shows("ink-saved-008080"));
@@ -300,8 +308,10 @@ fn wheel_colors_can_be_saved_reused_after_reopening_and_removed(cx: &mut TestApp
         page.click("calendar-ink-highlighter");
         page.click("calendar-ink-size");
         page.click("Extra thick");
+        page.receive_preferences();
         page.click("calendar-ink-ink");
         page.click("ink-saved-008080");
+        page.receive_preferences();
         page.click("ink-wheel");
         page.click("ink-save-color");
         page.receive_preferences();
@@ -314,6 +324,20 @@ fn wheel_colors_can_be_saved_reused_after_reopening_and_removed(cx: &mut TestApp
         assert_eq!(strokes.len(), 1);
         assert_eq!(strokes[0]["color"], "#008080");
         assert_eq!(strokes[0]["width"].as_f64(), Some(40.));
+    });
+    // Removing a saved swatch leaves both tools' current colors intact.
+    project.desktop(cx, 1240., |page| {
+        page.click("calendar-draw");
+        let line = [page.slot(23, 660, 0.3), page.slot(23, 660, 0.7)];
+        page.draw(&line);
+        page.click("calendar-ink-highlighter");
+        let line = [page.slot(23, 720, 0.3), page.slot(23, 720, 0.7)];
+        page.draw(&line);
+        let strokes = page.strokes();
+        assert_eq!(strokes[1]["color"], "#008080");
+        assert_eq!(strokes[1]["width"].as_f64(), Some(4.));
+        assert_eq!(strokes[2]["color"], "#008080");
+        assert_eq!(strokes[2]["width"].as_f64(), Some(40.));
     });
 }
 
@@ -549,6 +573,109 @@ fn hour_ink_scrolls_beneath_the_headings(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn calendar_menu_edits_and_links_to_the_event_in_calendar(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+
+    Project::new().desktop(cx, 1240., |page| {
+        let entry = format!("calendar-entry-2026-12-23-{}", page.note()).leak();
+        let center = page.cx.debug_bounds(entry).unwrap().center();
+        for action in ["Copy Castle link", "Edit event"] {
+            page.cx
+                .simulate_mouse_down(center, MouseButton::Right, Modifiers::default());
+            page.cx
+                .simulate_mouse_up(center, MouseButton::Right, Modifiers::default());
+            page.cx.run_until_parked();
+            let target = page.cx.update(|window, cx| {
+                window.render_frame(cx);
+                let menu = window.within("popup-menu");
+                assert!(menu.try_find_by_label("Open").is_none());
+                menu.find_by_label(action).bounds().center()
+            });
+            page.cx.simulate_click(target, Modifiers::default());
+            page.cx.run_until_parked();
+        }
+        page.cx.update(|window, cx| {
+            assert_eq!(
+                cx.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .as_deref(),
+                Some("castle://app/calendar?date=2026-12-23&event=event_review")
+            );
+            assert_eq!(window.find("calendar-title").value(), Some("Review"));
+            assert!(window.try_find("calendar-form-open-note").is_none());
+        });
+    });
+}
+
+#[gpui::test]
+fn calendar_event_colors_can_be_previewed_discarded_saved_and_cleared(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+
+    let project = Project::new();
+    project.desktop(cx, 1240., |page| {
+        page.click("calendar-slot-2026-12-22-540");
+        let reached = (0..20).any(|_| {
+            page.cx.simulate_keystrokes("tab");
+            page.cx
+                .update(|window, _| window.find("calendar-color-red").focused() == Some(true))
+        });
+        assert!(
+            reached,
+            "The event color picker must be reachable by keyboard"
+        );
+        page.cx.update(|window, cx| window.press("space", cx));
+        page.app.read_with(page.cx, |app, cx| {
+            assert_eq!(
+                app.calendar_draft(cx).unwrap().color,
+                Some(CalendarEventColor::Red)
+            );
+        });
+        page.cx.simulate_keystrokes("escape");
+        page.cx
+            .update(|window, cx| window.click("calendar-discard", cx));
+        assert!(!page.shows("calendar-title"));
+
+        let entry = format!("calendar-entry-2026-12-23-{}", page.note()).leak();
+        page.click(entry);
+        page.cx.update(|window, _| {
+            assert_eq!(window.find("calendar-color-default").checked(), Some(true));
+        });
+        page.click("calendar-color-blue");
+        page.cx.update(|window, cx| {
+            let blue = window.find("calendar-color-blue");
+            assert_eq!(blue.label(), Some("Blue color"));
+            assert_eq!(blue.checked(), Some(true));
+            assert_eq!(window.find("calendar-color-default").checked(), Some(false));
+            window.click("calendar-save-event", cx);
+        });
+        page.receive_change();
+        let (event, source) = page.review();
+        assert_eq!(event.color, Some(CalendarEventColor::Blue));
+        assert_eq!(source.source_file, "events/2026/review.md");
+    });
+    project.open(cx, FormFactor::Phone, 375., 812., |page| {
+        let entry = format!("calendar-entry-2026-12-23-{}", page.note()).leak();
+        page.click(entry);
+        page.cx.update(|window, _| {
+            assert_eq!(window.find("calendar-color-blue").checked(), Some(true));
+        });
+        let reset = page.cx.debug_bounds("calendar-color-default").unwrap();
+        let last = page.cx.debug_bounds("calendar-color-violet").unwrap();
+        assert!(reset.size.width >= px(44.) && reset.size.height >= px(44.));
+        assert!(last.right() <= px(375.));
+        page.touch(gpui::TouchPhase::Started, reset.center());
+        page.touch(gpui::TouchPhase::Ended, reset.center());
+        page.cx.run_until_parked();
+        page.cx
+            .update(|window, cx| window.click("calendar-save-event", cx));
+        page.receive_change();
+        let (event, source) = page.review();
+        assert_eq!(event.color, None);
+        assert!(!source.markdown.contains("color:"));
+    });
+}
+
+#[gpui::test]
 fn turning_drawing_on_closes_an_open_event(cx: &mut TestAppContext) {
     Project::new().desktop(cx, 1240., |page| {
         let entry = format!("calendar-entry-2026-12-23-{}", page.note()).leak();
@@ -574,6 +701,12 @@ impl Page<'_> {
             cell.left() + cell.size.width * across,
             cell.top() + px(down),
         )
+    }
+
+    fn year_day(&mut self, date: &str) -> Spot {
+        self.cx.run_until_parked();
+        let id = format!("year-day-{date}").leak();
+        self.cx.debug_bounds(id).unwrap().center()
     }
 
     fn touch(&mut self, phase: gpui::TouchPhase, position: Spot) {
@@ -610,6 +743,37 @@ fn month_ink_keeps_its_distance_from_the_top_when_cells_grow(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn year_ink_follows_its_date_when_months_wrap_after_reopening(cx: &mut TestAppContext) {
+    let project = Project::new();
+    project.desktop(cx, 1240., |page| {
+        page.click("calendar-draw");
+        page.choose(View::Year);
+        assert!(page.shows("calendar-ink-pen"));
+        let line = [page.year_day("2026-04-14"), page.year_day("2026-04-16")];
+        page.draw(&line);
+        let strokes = page.strokes_in("2026-04");
+        assert_eq!(strokes.len(), 1);
+        assert_eq!(strokes[0]["pin"]["view"], "year");
+        assert_eq!(strokes[0]["pin"]["date"], "2026-04-14");
+        page.cx.simulate_keystrokes("cmd-z");
+        assert!(page.strokes_in("2026-04").is_empty());
+        page.cx.simulate_keystrokes("shift-cmd-z");
+        assert_eq!(page.strokes_in("2026-04"), strokes);
+        page.cx.simulate_keystrokes("escape");
+        page.click("year-day-2026-04-15");
+        assert!(page.shows("calendar-slot-2026-04-15-540"));
+    });
+    project.desktop(cx, 920., |page| {
+        page.choose(View::Year);
+        page.click("calendar-draw");
+        page.click("calendar-ink-eraser");
+        let middle = page.year_day("2026-04-15");
+        page.draw(&[middle]);
+        assert!(page.strokes_in("2026-04").is_empty());
+    });
+}
+
+#[gpui::test]
 fn a_day_at_a_month_edge_carries_its_ink_into_both_months(cx: &mut TestAppContext) {
     Project::new().desktop(cx, 1240., |page| {
         page.choose(View::Month);
@@ -619,19 +783,13 @@ fn a_day_at_a_month_edge_carries_its_ink_into_both_months(cx: &mut TestAppContex
         let line = [page.cell(day, 0.2, 60.), page.cell(day, 0.8, 60.)];
         page.draw(&line);
         assert!(page.strokes().is_empty());
-        let january = |page: &mut Page| {
-            page.cx.run_until_parked();
-            let month = DrawingPage::Calendar("2027-01".into());
-            let strokes = page.session.client().drawings(month).unwrap().strokes;
-            strokes.len()
-        };
-        assert_eq!(january(page), 1);
+        assert_eq!(page.strokes_in("2027-01").len(), 1);
         page.app
             .update(page.cx, |app, cx| app.step_calendar(true, cx));
         page.click("calendar-ink-eraser");
         let there = page.cell(day, 0.5, 60.);
         page.draw(&[there, there + point(px(2.), px(0.))]);
-        assert_eq!(january(page), 0);
+        assert!(page.strokes_in("2027-01").is_empty());
     });
 }
 
@@ -743,5 +901,31 @@ fn pencil_pressure_stays_with_its_day(cx: &mut TestAppContext) {
         assert_eq!(strokes.len(), 1);
         assert_eq!(strokes[0]["nibs"], "a0002d00");
         assert_eq!(strokes[0]["pin"]["date"], "2026-12-23");
+    });
+}
+
+#[gpui::test]
+fn only_event_draft_mode_turns_a_time_block_into_an_unsaved_event(cx: &mut TestAppContext) {
+    Project::new().desktop(cx, 1200., |page| {
+        page.click("calendar-draw");
+        page.click("calendar-ink-more-ink");
+        page.click("ink-event");
+        let from = page.slot(22, 540, 0.2);
+        let to = page.slot(22, 585, 0.8);
+        page.draw(&[from, to]);
+        assert!(page.strokes().is_empty());
+        page.app.read_with(page.cx, |app, cx| {
+            let fields = app
+                .calendar
+                .form
+                .as_ref()
+                .unwrap()
+                .new_event_values(cx)
+                .unwrap();
+            assert_eq!(fields.date, "2026-12-22");
+            assert_eq!(fields.start_time, "09:00");
+            assert_eq!(fields.end_time, "10:00");
+            assert!(!app.calendar_ink.on());
+        });
     });
 }

@@ -41,6 +41,7 @@ impl ProjectStep {
                 label: project.name.clone(),
                 detail: project.folder.clone(),
                 about: if project.current { "Current" } else { "" }.into(),
+                tone: None,
                 target: PaletteTarget::Project {
                     path: project.path.clone(),
                     current: project.current,

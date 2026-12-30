@@ -11,11 +11,14 @@ use gpui_kit::base::text::editor_host::Caret;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{NoteEditor, blocks::Cell};
-use crate::ui::brick::{self, Brick, Place};
+use crate::ui::{
+    brick::{self, Brick, Place},
+    reading,
+};
 
 /// How wide the block is where there is no letter, as a share of its height.
 const BLANK: f32 = 0.42;
-/// In front of an image or a link there is only a thin line.
+/// A thin line beside an image or in front of a link.
 const THIN: Pixels = px(3.);
 const CORNER: Pixels = px(2.);
 
@@ -130,12 +133,22 @@ impl NoteEditor {
     }
 
     fn pen_bounds(&self) -> Option<Bounds<Pixels>> {
-        let geometry = self.geometry_of(self.head().position)?;
+        let at = self.head().position;
+        let geometry = self.geometry_of(at)?;
         let height = geometry.caret_height();
+        // Without any text, the Kit derives the caret height from the entire
+        // image. Keep a thin, text-sized caret on either side of it.
+        let (height, blank) = if height > px(reading::BODY.1)
+            && !geometry.is_empty()
+            && self.state.text_of(at).chars().all(|c| c == ATOM)
+        {
+            (px(reading::BODY.1), THIN)
+        } else {
+            (height, height * BLANK)
+        };
         let mut origin = geometry.position_for_caret(self.pen_caret());
         let line = origin.y;
         origin.y += (geometry.line_height() - height) / 2.;
-        let blank = height * BLANK;
         let width = match self.pen_next() {
             Next::Nothing => blank,
             Next::Object => {
@@ -211,6 +224,40 @@ pub(super) fn behind(text: AnyElement, cx: &mut Context<NoteEditor>) -> AnyEleme
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn caret_beside_a_standalone_image_stays_text_sized(cx: &mut gpui::TestAppContext) {
+        use crate::ui::{media::clipboard::Source, note_editor::tests::open_in_app};
+        use gpui::Focusable;
+
+        let (library, cx) = open_in_app("# Walk\n\n", cx);
+        let editor = library.editor(cx);
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("map.png");
+        image::DynamicImage::new_rgba8(500, 400)
+            .save(&path)
+            .unwrap();
+        cx.update(|window, cx| window.focus(&editor.focus_handle(cx), cx));
+        editor.update(cx, |editor, cx| {
+            editor.import_images(editor.state.selection(), Some(vec![Source::File(path)]), cx);
+        });
+        library.settle(cx);
+
+        let (image, right) = editor.read_with(cx, |editor, _| {
+            let image = editor.geometry_of(editor.head().position).unwrap().bounds();
+            (image, editor.pen.bounds.unwrap())
+        });
+        assert!(image.size.height > px(150.), "{image:?}");
+        assert_eq!(right.left(), image.right());
+        assert_eq!(right.size, size(THIN, px(reading::BODY.1)));
+        assert_eq!(right.center().y, image.center().y);
+
+        cx.simulate_keystrokes("left");
+        library.settle(cx);
+        let left = editor.read_with(cx, |editor, _| editor.pen.bounds.unwrap());
+        assert_eq!(left.right(), image.left());
+        assert_eq!(left.size, right.size);
+    }
 
     #[test]
     fn it_covers_a_whole_letter_but_no_picture_and_no_line_end() {

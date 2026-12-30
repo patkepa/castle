@@ -16,7 +16,7 @@ use super::{
     controls::{button, switch},
     route_history::HistoryDirection,
 };
-use crate::theme::{ACCENT_HOVER, MUTED};
+use crate::theme::{DANGER, MUTED, PROGRESS, SUCCESS, WAITING};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Transport {
@@ -315,9 +315,13 @@ impl CastleApp {
             .child(
                 div()
                     .debug_selector(|| "controller-status".into())
-                    .when(matches!(status, Status::Connected(_)), |label| {
-                        label.text_color(rgb(ACCENT_HOVER))
-                    })
+                    .text_color(rgb(match status {
+                        Status::Connected(_) => SUCCESS,
+                        Status::Waiting(_) => WAITING,
+                        Status::Detected(_) => PROGRESS,
+                        Status::Unavailable => DANGER,
+                        Status::Disconnected => MUTED,
+                    }))
                     .child(status.label()),
             )
             .child(div().text_color(rgb(MUTED)).child(help))

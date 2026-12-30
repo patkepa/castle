@@ -480,7 +480,7 @@ impl CastleApp {
         text: SharedString,
         cx: &Context<Self>,
     ) -> Div {
-        // Only a local thread can resolve files in its checkout.
+        // Resolve files and fetch media only when the user follows a link.
         let app = cx.weak_entity();
         let key = thread.local.map(Thread::key);
         let button_size = self.metrics().message_action;
@@ -511,7 +511,7 @@ impl CastleApp {
             .child(
                 TextView::markdown(
                     SharedString::from(format!("answer-{turn}-{index}")),
-                    text.to_owned(),
+                    super::media_preview::answer_links(text),
                 )
                 .shared_code_block_highlighter(HIGHLIGHTER.clone())
                 .style(style)
@@ -524,18 +524,27 @@ impl CastleApp {
                 })
                 // The text of a link can say anything, so show where it goes.
                 .link_tooltip(|url, window, cx| Tooltip::new(url.clone()).build(window, cx))
-                .on_link_click(move |url, _, _, cx| {
-                    if web_link(url) {
-                        cx.open_url(url);
-                    } else if let Some(key) = key
-                        && let Some((path, line)) = file_link(url)
-                    {
-                        let _ = app.update(cx, |app, cx| {
-                            if app.coding.selected_thread_key() == Some(key) {
-                                app.open_code_source(path, line, cx);
+                .on_link_click(move |url, _, window, cx| {
+                    let _ = app.update(cx, |app, cx| {
+                        let Some(key) = key else {
+                            if web_link(url) {
+                                cx.open_url(url);
                             }
-                        });
-                    }
+                            return;
+                        };
+                        if app
+                            .coding
+                            .threads
+                            .get(app.coding.selected)
+                            .is_some_and(|t| t.key() == key)
+                        {
+                            if web_link(url) {
+                                app.open_chat_url(url, window, cx);
+                            } else if let Some((path, line, suffix)) = file_link(url) {
+                                app.open_chat_file(path, line, suffix, window, cx);
+                            }
+                        }
+                    });
                 })
                 .code_block_actions(move |block, _, _| {
                     let code = block.code();
@@ -964,9 +973,29 @@ fn web_link(url: &str) -> bool {
     })
 }
 
-fn file_link(url: &str) -> Option<(String, Option<usize>)> {
-    let url = url.strip_prefix("file://").unwrap_or(url);
-    if url.contains("://") || url.starts_with("//") || url.contains('?') {
+fn file_link(url: &str) -> Option<(String, Option<usize>, &str)> {
+    let url = match url.strip_prefix("file://") {
+        Some(path) if path.starts_with('/') => path,
+        Some(path) => path
+            .strip_prefix("localhost")
+            .filter(|p| p.starts_with('/'))?,
+        None => url,
+    };
+    if url.starts_with("//") {
+        return None;
+    }
+    // Keep a page's query and anchor out of its filename. A literal '?' or '#'
+    // in the name can still be percent-encoded.
+    let (name, suffix) = url.split_at(url.find(['?', '#']).unwrap_or(url.len()));
+    if !suffix.is_empty() && !name.contains(':') {
+        let path = percent_encoding::percent_decode_str(name)
+            .decode_utf8()
+            .ok()?;
+        if super::media_preview::is_html(std::path::Path::new(path.as_ref())) {
+            return Some((path.into_owned(), None, suffix));
+        }
+    }
+    if url.contains("://") || url.contains('?') {
         return None;
     }
     let (path, line) = url
@@ -981,7 +1010,7 @@ fn file_link(url: &str) -> Option<(String, Option<usize>)> {
         .decode_utf8()
         .ok()?
         .into_owned();
-    Some((path, line))
+    Some((path, line, ""))
 }
 
 // TextView keeps a code block's highlights as long as it gets the same Arc.
@@ -1029,6 +1058,29 @@ pub(super) fn highlight_code(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_pages_keep_their_anchors_and_source_files_keep_their_line_numbers() {
+        assert_eq!(
+            file_link("file:///work/Last%20run.HTM?v=2#details"),
+            Some(("/work/Last run.HTM".into(), None, "?v=2#details"))
+        );
+        assert_eq!(
+            file_link("target/a%23b.html#one"),
+            Some(("target/a#b.html".into(), None, "#one"))
+        );
+        for href in ["src/lib.rs#L12-L20", "src/lib.rs:12"] {
+            assert_eq!(file_link(href), Some(("src/lib.rs".into(), Some(12), "")));
+        }
+        for href in [
+            "file://other/work/demo.html",
+            "https://host/demo.html",
+            "//other/page.html",
+            "javascript:alert(1)",
+        ] {
+            assert!(file_link(href).is_none());
+        }
+    }
 
     #[test]
     fn only_web_addresses_open_in_the_browser() {

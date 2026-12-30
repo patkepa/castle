@@ -1,5 +1,8 @@
 //! Timings and transitions shared by Castle's views.
 
+mod travel;
+pub(super) use travel::TravelLayer;
+
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -16,6 +19,17 @@ pub(super) const POPOVER: SpringConfig = SpringConfig::new(1600., 80., 1.);
 pub(super) const FADE: Duration = Duration::from_millis(150);
 pub(super) const TRAVEL: Duration = Duration::from_millis(280);
 pub(super) const HIGHLIGHT: Duration = Duration::from_millis(720);
+
+/// Fraction of the trip left as a moving item eases into its slot.
+pub(super) fn travel_remaining(started: Instant, cx: &App) -> f32 {
+    if cx.reduce_motion() {
+        return 0.;
+    }
+    let elapsed = cx.background_executor().now().duration_since(started);
+    (1. - elapsed.as_secs_f32() / TRAVEL.as_secs_f32())
+        .max(0.)
+        .powi(3)
+}
 
 #[cfg(test)]
 pub(super) fn advance_frame(cx: &mut gpui::VisualTestContext, ms: u64) {

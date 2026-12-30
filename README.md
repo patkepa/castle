@@ -21,7 +21,7 @@ default in `CONFIGURATION.local.md` following the [configuration guide](CONFIGUR
 | Command | Purpose |
 | --- | --- |
 | `cargo xtask build` | Build Castle without launching it |
-| `cargo xtask install` | Build and ad-hoc sign the current release, then install or update `/Applications/Castle.app` (macOS only) |
+| `cargo xtask install` | Build, sign and install the release in `/Applications/Castle.app` on macOS |
 | `cargo xtask check` | Check formatting, lint, test the workspace and build the app |
 | `cargo xtask test` | Run all Rust tests, including GPUI |
 | `cargo xtask validate-library` | Check cached coordinates offline and validate the configured project |
@@ -33,6 +33,20 @@ See the [app guide](crates/castle_app/README.md) for signing, simulators and
 iPhone and iPad installation. The [architecture](ARCHITECTURE.md) and
 [CLI guide](crates/README.md) describe the Rust workspace.
 For all UI work, follow [Brick, Castle’s design standard](DESIGN.md).
+
+### Signing local macOS installs
+
+`cargo xtask install` selects your Apple Development certificate when exactly
+one is valid. Keeping the same signing identity and bundle ID lets macOS
+recognize Castle across updates. After switching from ad-hoc signing, you may
+need to grant [Input Monitoring](crates/castle_app/README.md#steam-controller-on-macos)
+once more.
+
+If several certificates match, run `security find-identity -v -p codesigning`
+and pass the one you want with `cargo xtask install --identity "<name or fingerprint>"`.
+If none match, the installer warns and signs ad hoc. To request ad-hoc signing
+explicitly, use `cargo xtask install --identity -`. The separate
+`cargo xtask package` command still defaults to ad-hoc signing.
 
 ## Tasks
 

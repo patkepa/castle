@@ -150,19 +150,33 @@ impl CastleApp {
     ) -> (Div, Words) {
         let place = self.entry_place(item, day, sheet);
         let over = item.over(day, sheet.now);
-        let words = match &place {
-            Some(place) if self.brick.is_on(place) => Words {
+        let held = self.held(item) || self.touch_selected(item);
+        let faded = over && place.is_none() && !held;
+        let color = match &self.calendar.form {
+            Some(form) if self.shows_event(item) => form.fields.color,
+            _ => item.color,
+        };
+        let on_white = place.as_ref().is_some_and(|place| self.brick.is_on(place));
+        let words = if on_white {
+            Words {
                 title: INK,
                 detail: SOFT_INK,
-            },
-            None if over && !self.held(item) && !self.touch_selected(item) => Words {
+            }
+        } else if color.is_some() {
+            Words {
+                title: if faded { TEXT_SECONDARY } else { TEXT },
+                detail: TEXT_SECONDARY,
+            }
+        } else if faded {
+            Words {
                 title: OVER_WORDS,
                 detail: OVER_DETAIL,
-            },
-            _ => Words {
+            }
+        } else {
+            Words {
                 title: TEXT,
                 detail: QUIET,
-            },
+            }
         };
         let corners = Corners::all(CORNER);
         let stone = div()
@@ -173,7 +187,7 @@ impl CastleApp {
             .bottom(px(GAP))
             .overflow_hidden()
             .rounded(CORNER);
-        let stone = if self.held(item) || self.touch_selected(item) {
+        let stone = if held {
             stone.bg(rgb(HELD)).shadow(vec![edge()])
         } else {
             // Today is brighter, and so is what is on it.
@@ -183,10 +197,31 @@ impl CastleApp {
                     () if over => OVER,
                     () => BASE,
                 };
-            stone
-                .child(self.brick.stone(place).base(base).corners(corners))
-                .child(pointed(ENTRY, corners))
+            let face = self.brick.stone(place).corners(corners);
+            let face = match color {
+                // Allow for the tint and hover without washing out the time.
+                Some(color) => face
+                    .base(base * 0.3)
+                    .share(grid::DAY_SHARE)
+                    .tint(Some(color::ink(color, false))),
+                None => face.base(base),
+            };
+            stone.child(face).child(pointed(ENTRY, corners))
         };
+        // The tint gives way to the white during selection. Keep the colored edge
+        // on both surfaces and while the event is in the user's hand.
+        let stone = stone.when_some(color, |stone, color| {
+            stone.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .bottom_0()
+                    .w(px(4.))
+                    .rounded_l(CORNER)
+                    .bg(rgb(color::ink(color, on_white))),
+            )
+        });
         (stone.text_color(rgb(words.title)), words)
     }
 
@@ -356,15 +391,20 @@ impl CastleApp {
                     details.push('\n');
                     details.push_str(&event.description);
                 }
-                menu.item(popup_item(&app, cx, "Open", move |view, window, cx| {
-                    view.follow_reader_route(Route::Note(note.clone()), None, window, cx);
-                }))
+                menu.item(popup_item(
+                    &app,
+                    cx,
+                    "Edit event",
+                    move |view, window, cx| {
+                        view.edit_calendar_event(note.clone(), day, window, cx);
+                    },
+                ))
                 .separator()
                 .item(popup_copy(
                     &app,
                     cx,
                     "Copy Castle link",
-                    castle_link(&event.route),
+                    castle_link(&crate::route::calendar_event_path(day, &event.id)),
                     "Castle link copied",
                 ))
                 .item(popup_copy(

@@ -1,6 +1,6 @@
 use std::{cell::Cell, rc::Rc};
 
-use castle_runtime::{SessionEpoch, Task, TaskDropEdge, TaskMoveTarget, TaskStatus};
+use castle_runtime::{SessionEpoch, Task, TaskDropEdge, TaskMoveTarget, TaskStatus, TaskViewMode};
 use chrono::Local;
 use gpui::{
     App, Bounds, Context, Div, Entity, Pixels, Point, Render, ScrollHandle, Stateful, Window,
@@ -148,6 +148,7 @@ impl CastleApp {
                         grab,
                     });
                     app.update(cx, |app, cx| {
+                        app.tasks.pending_keyboard_move = None;
                         app.tasks.keyboard_landing = None;
                         if let TaskFace::Card(index) = face {
                             app.tasks.card_drag = Some(CardDrag::new(
@@ -250,23 +251,32 @@ impl CastleApp {
         );
     }
 
-    pub(super) fn task_order_keys(
-        &self,
-        body: Stateful<Div>,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    pub(super) fn task_order_keys(&self, body: Div, cx: &mut Context<Self>) -> Div {
         body.on_action(cx.listener(|this, _: &ReorderTaskUp, _, cx| {
             this.keyboard_reorder(KeyboardMove::Task(-1), cx)
         }))
         .on_action(cx.listener(|this, _: &ReorderTaskDown, _, cx| {
             this.keyboard_reorder(KeyboardMove::Task(1), cx)
         }))
-        .on_action(cx.listener(|this, _: &ReorderTaskLeft, _, cx| {
-            this.keyboard_reorder(KeyboardMove::Status(-1), cx)
+        .on_action(cx.listener(|this, _: &ReorderTaskLeft, window, cx| {
+            this.move_between_statuses(-1, window, cx)
         }))
-        .on_action(cx.listener(|this, _: &ReorderTaskRight, _, cx| {
-            this.keyboard_reorder(KeyboardMove::Status(1), cx)
+        .on_action(cx.listener(|this, _: &ReorderTaskRight, window, cx| {
+            this.move_between_statuses(1, window, cx)
         }))
+    }
+
+    fn move_between_statuses(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focus_regions.sidebar.contains_focused(window, cx) {
+            if step > 0 {
+                self.focus_main_region(window, cx);
+            }
+            return;
+        }
+        if self.tasks.selected.is_some() {
+            self.task_list_focus.focus(window, cx);
+            self.keyboard_reorder(KeyboardMove::Status(step), cx);
+        }
     }
 
     fn keyboard_reorder(&mut self, movement: KeyboardMove, cx: &mut Context<Self>) {
@@ -281,12 +291,26 @@ impl CastleApp {
             return;
         };
         let target = match movement {
-            KeyboardMove::Status(step) => TASK_STATUSES
-                .iter()
-                .position(|status| *status == moved.status)
-                .and_then(|index| index.checked_add_signed(step))
-                .and_then(|index| TASK_STATUSES.get(index).copied())
-                .map(TaskMoveTarget::Start),
+            KeyboardMove::Status(step) => {
+                // Follow adjacent columns when the board hides empty statuses.
+                // A list or single-status filter still allows all destinations.
+                let statuses = if self.library_state.preferences().task_view_mode
+                    == TaskViewMode::Kanban
+                    && self.tasks.filter.is_none()
+                {
+                    self.task_board_columns(&tasks)
+                        .map(|(status, _, _)| status)
+                        .collect()
+                } else {
+                    TASK_STATUSES.to_vec()
+                };
+                statuses
+                    .iter()
+                    .position(|status| *status == moved.status)
+                    .and_then(|index| index.checked_add_signed(step))
+                    .and_then(|index| statuses.get(index).copied())
+                    .map(TaskMoveTarget::Start)
+            }
             KeyboardMove::Task(step) => {
                 let column = tasks
                     .into_iter()
@@ -308,6 +332,11 @@ impl CastleApp {
             }
         };
         if let (Some(target), Some(dragged)) = (target, self.task_drag(moved)) {
+            if self.library_state.preferences().task_view_mode == TaskViewMode::Kanban
+                && !cx.reduce_motion()
+            {
+                self.tasks.pending_keyboard_move = Some(dragged.id.clone());
+            }
             self.drop_task(&dragged, target, cx);
         }
     }

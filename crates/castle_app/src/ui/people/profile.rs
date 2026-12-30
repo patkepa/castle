@@ -6,7 +6,7 @@ use crate::ui::{
     controls::panel_button,
     panel::{PANEL_INSET, section_heading},
     sentence::{ASIDE, Sentence, Target, capitalized, count, day, day_name},
-    tasks::readable_status,
+    tasks::stone::status_label,
 };
 use castle_runtime::{CalendarEvent, CatalogNote, Task};
 use chrono::{Local, NaiveDate};
@@ -219,15 +219,6 @@ impl CastleApp {
                 },
             ))
         });
-        let open = note.map(|note| {
-            let id = note.id.clone();
-            panel_button("person-open-note", "document", "Open note", cx).on_click(cx.listener(
-                move |this, _, window, cx| {
-                    this.navigate(Route::Note(id.clone()), cx);
-                    this.focus_shell(window, cx);
-                },
-            ))
-        });
         let close = closes.then(|| {
             panel_button("person-close-profile", "cross", "Close details", cx).on_click(
                 cx.listener(|this, _, _, cx| {
@@ -256,14 +247,7 @@ impl CastleApp {
                     .line_height(px(27.))
                     .child(crate::ui::brick::heading(node.label.clone())),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .children(edit)
-                    .children(open)
-                    .children(close),
-            )
+            .child(div().flex_none().flex().children(edit).children(close))
     }
 
     pub(super) fn person_profile_body(
@@ -322,7 +306,7 @@ impl CastleApp {
                 self.link_row(
                     format!("person-task-{id}"),
                     task.title.clone(),
-                    readable_status(task.status),
+                    status_label(task.status),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.show_task_in_tasks(&id, window, cx);

@@ -1,10 +1,32 @@
 # Scheduling and recovering tasks
 
-Use **More** in quick capture to open the full task form. On iPhone, tap an existing task to edit its fields directly.
+On Mac and iPad, press **C** or choose **New task** to open the [new task dialog](../DESIGN.md#motion-and-layout). Type a title and press **Return** to create the task. Try `Review agenda tomorrow 10am #work` to set the date, time and tag in one line.
 
-On Mac and iPad, press **Shift+↑** or **Shift+↓** to open the previous or next visible task. The shortcuts follow the filtered list or move down each board column from left to right, wrapping at either end. They leave text fields and open forms alone.
+Use **Tab** to move through the description, status, schedule and group. **More** opens the remaining fields without losing the draft. Press **⌘ Return** or **Ctrl+Return** to submit from the description. **Esc** cancels the draft.
+
+On iPhone, use **More** in quick capture to open the full form. Tap an existing task to edit its fields directly.
 
 **For a shared project, update each Castle client and the sync server first.** Older versions can reject task records that use the new statuses, repeats or reminders.
+
+## Keyboard shortcuts
+
+These shortcuts follow the current search and filters. Text fields, forms and menus keep their own keys.
+
+| Keys | Action |
+| --- | --- |
+| ↑ / ↓ | Select the previous or next task in the list or column. |
+| ← / → | Select a card in the previous or next nonempty board column, staying as close as possible to the same row. |
+| Home / End | Select the first or last task in the list or column. |
+| Shift+← / Shift+→ | Move the task to the top of the adjacent board column. In a list or a single-status filter, step through all statuses. |
+| Option+↑ / Option+↓ | Reorder within the same status. |
+| Shift+↑ / Shift+↓ | Open the previous or next visible task, wrapping through the list or across board columns. |
+| Return | Open the selected task's details on a narrow screen. |
+| S | Choose any status, including hidden ones, with ↑ / ↓ and Return. Esc closes the menu. |
+| X | Mark the task done or return it to To do. |
+| E | Edit the selected task. |
+| C | Create a task. |
+
+On the board, the [selected card](../DESIGN.md#motion-and-layout) glides into place and keeps keyboard focus. Turn on **Reduce Motion** to move cards instantly.
 
 ## Status
 
@@ -12,7 +34,7 @@ Use **In review** when work is ready for feedback. The task stays active, keeps 
 
 Choose **Failed** or **Cancelled** to close a task without completing it. Each has its own section in **All tasks** and its own board column. Both stop reminders and leave the due count. Only **Done** counts as completed, satisfies a dependency or advances a repeating task.
 
-On Mac and iPad, open **•••** beside **New task** to toggle **Show completed**. In **Board**, turn off **Show empty categories** to hide columns with no matching tasks. Castle remembers this choice for the project. Empty columns reappear while you drag a card so you can drop it into a new status.
+On Mac and iPad, open **•••** beside **New task** to toggle **Show completed**. In [**Board**](screenshots/task-board.png), turn off **Show empty categories** to hide columns with no matching tasks. Castle remembers this choice for the project. Empty columns reappear while you drag a card so you can drop it into a new status.
 
 ## Dates and Calendar
 

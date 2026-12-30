@@ -22,6 +22,7 @@ pub(super) const PROVIDER_PLAYBACK_AVAILABLE: bool = provider::AVAILABLE;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum PlaybackOwner {
+    Chat,
     Playlist {
         folder: PlaylistFolder,
         entry: String,
@@ -271,6 +272,24 @@ impl CastleApp {
         }
     }
 
+    fn chat_playback(&self) -> Option<&Session> {
+        self.playback
+            .session
+            .as_ref()
+            .filter(|session| session.owner == PlaybackOwner::Chat)
+    }
+
+    pub(super) fn stop_chat_playback(&mut self, cx: &mut Context<Self>) {
+        if self.chat_playback().is_some() {
+            self.stop_playback(cx);
+        }
+    }
+
+    pub(super) fn render_chat_playback(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.chat_playback()
+            .map(|session| self.render_playback(session, session.video, cx))
+    }
+
     pub(super) fn render_note_playback(
         &self,
         note_id: &str,
@@ -434,13 +453,16 @@ impl CastleApp {
                     })),
                 )
             })
-            .child(
-                self.page_button("media-close", "Close player", false, cx)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.stop_playback(cx);
-                        cx.notify();
-                    })),
-            )
+            // The chat preview has its own close button above the media.
+            .when(session.owner != PlaybackOwner::Chat, |row| {
+                row.child(
+                    self.page_button("media-close", "Close player", false, cx)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.stop_playback(cx);
+                            cx.notify();
+                        })),
+                )
+            })
             .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
                 "{} / {}",
                 playback_time(state.position),
