@@ -119,6 +119,10 @@ fn tablet_follows_the_pairing_project_once_and_preserves_pending_edits(
         // Rescanning for the current project should keep its session and views.
         app.open_after_pairing(Some("b".repeat(32)), false, cx);
         assert!(app.cloud.is_none() && !app.library_chooser_visible);
+        assert_eq!(
+            app.library_context_feedback.as_deref(),
+            Some("Checking “Library · bbbbbbb” for changes…")
+        );
     });
 }
 

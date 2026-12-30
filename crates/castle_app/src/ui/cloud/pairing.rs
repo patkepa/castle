@@ -321,8 +321,19 @@ impl CastleApp {
             return;
         };
         if self.project_cloud.status.project_at(endpoint) == Some(&project.id) {
+            // A rescan reuses the saved sign-in, so paired() hasn't woken the
+            // project worker. Keep the current view and retry the connection.
+            if !newly_paired
+                && let Some(client) = &self.client
+                && let Err(error) = client.reconnect_cloud()
+            {
+                panel.message = format!("Couldn’t restart sync. {error:#}");
+                return;
+            }
+            let title = panel.project_title(project);
             self.refresh_replica_title(cx);
             self.hide_library_chooser(cx);
+            self.show_context_feedback(format!("Checking “{title}” for changes…"), cx);
         } else if !can_leave {
             panel.message = format!(
                 "Paired. Save your changes, then open “{}” in Sync & devices.",

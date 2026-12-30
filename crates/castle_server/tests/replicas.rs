@@ -101,6 +101,69 @@ fn connect(endpoint: &str, (token, device): (String, String)) -> Result<(Client,
 }
 
 #[test]
+fn tablet_reopens_a_legacy_replica_and_syncs_both_directions() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let server = dir.path().join("host.db");
+    let first = register(&server, "owner")?;
+    let second = register(&server, "owner")?;
+    let (_service, endpoint) = launch(&server)?;
+    let (desktop, _) = connect(&endpoint, first)?;
+    let (tablet, _) = connect(&endpoint, second)?;
+    let original = dir.path().join("desktop.castle");
+    Project::create(&original)?;
+    let mut project = Project::open(&original)?;
+    project.publish(&desktop, "Fieldwork")?;
+    let id = project.project_id()?;
+    drop(project);
+    let cache = dir.path().join(format!("{id}.castle"));
+    assert_eq!(Project::prepare_replica(&tablet, &id, &cache)?, cache);
+    let edit = |path: &Path, name: &str| -> Result<()> {
+        let mut library = Library::open(path)?;
+        fs::write(library.root().join(name), name)?;
+        library.commit()
+    };
+    edit(&cache, "notes/tablet.md")?;
+    let status = Library::open(&cache)?.sync_status()?;
+    assert_eq!(status["pending"], 1);
+    // Reproduce the format 2 header and separate sync state on an upgraded iPad.
+    network().0.block_on(async {
+        let database = turso::Builder::new_local(cache.to_str().unwrap()).build().await?;
+        let db = database.connect()?;
+        db.execute_batch(
+            "CREATE TABLE sync_state(singleton INTEGER PRIMARY KEY, endpoint TEXT NOT NULL, cursor INTEGER NOT NULL);
+             INSERT INTO sync_state SELECT 1,endpoint,cursor FROM project;
+             ALTER TABLE project RENAME TO current_project;
+             CREATE TABLE project(format TEXT PRIMARY KEY, version INTEGER NOT NULL, uuid TEXT NOT NULL, revision INTEGER NOT NULL);
+             INSERT INTO project SELECT format,2,uuid,revision FROM current_project;
+             DROP TABLE current_project;"
+        ).await?;
+        let mut rows = db.query("PRAGMA wal_checkpoint(TRUNCATE)", ()).await?;
+        assert_eq!(rows.next().await?.unwrap().get::<i64>(0)?, 0);
+        Ok::<_, anyhow::Error>(())
+    })?;
+    let before = fs::read(&cache)?;
+    assert!(Project::open(&cache).is_err());
+    assert!(Project::prepare_replica(&tablet, &"0".repeat(32), &cache).is_err());
+    edit(&original, "notes/desktop.md")?;
+    Project::open(&original)?.exchange(&desktop)?;
+    let upgraded = Project::prepare_replica(&tablet, &id, &cache)?;
+    assert_ne!(upgraded, cache);
+    assert_eq!(Library::open(&upgraded)?.sync_status()?, status);
+    Project::open(&upgraded)?.exchange(&tablet)?;
+    Project::open(&original)?.exchange(&desktop)?;
+    assert_eq!(Project::prepare_replica(&tablet, &id, &cache)?, upgraded);
+    for path in [&original, &upgraded] {
+        let library = Library::open(path)?;
+        for name in ["notes/tablet.md", "notes/desktop.md"] {
+            assert_eq!(fs::read_to_string(library.root().join(name))?, name);
+        }
+        assert_eq!(library.sync_status()?["pending"], 0);
+    }
+    assert_eq!(fs::read(cache)?, before);
+    Ok(())
+}
+
+#[test]
 fn desktop_and_phone_reconcile_offline_with_revocation_and_restore() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let server = dir.path().join("cloud.db");

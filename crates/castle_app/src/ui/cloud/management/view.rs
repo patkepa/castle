@@ -28,7 +28,8 @@ impl CastleApp {
                     )
                     .child(
                         compact_button(("cloud-open", index), "Open", false)
-                            .h(px(28.))
+                            .debug_selector(move || format!("cloud-open-{index}"))
+                            .h(self.metrics().menu_row)
                             .disabled(panel.busy)
                             .on_click(
                                 cx.listener(move |app, _, _, cx| app.cloud_open(id.clone(), cx)),

@@ -211,6 +211,17 @@ impl Project {
     }
 
     fn connect(path: &Path, initialize: bool) -> Result<Self> {
+        let (project, version) = Self::read_database(path, initialize)?;
+        ensure!(
+            version == PROJECT_VERSION,
+            "Unsupported Castle project version {version}. Expected {PROJECT_VERSION}."
+        );
+        Ok(project)
+    }
+
+    // Only the managed replica importer may read an older database. No
+    // cleanup, checkpoint or editing can run before the version check.
+    fn read_database(path: &Path, initialize: bool) -> Result<(Self, i64)> {
         let canonical = path.canonicalize()?;
         ensure!(canonical.is_file(), "Choose a regular project file");
         ensure!(
@@ -228,7 +239,7 @@ impl Project {
             Builder::new_local(path.to_str().context("Invalid database path")?).build(),
         )?;
         let db = database.connect()?;
-        let sync_endpoint = rt.block_on(async {
+        let (version, sync_endpoint) = rt.block_on(async {
             if initialize {
                 db.execute_batch(include_str!("schema.sql")).await?;
                 db.execute(
@@ -245,18 +256,17 @@ impl Project {
                 .await?
                 .context("Missing Castle project header")?
                 .get::<i64>(0)?;
-            ensure!(
-                version == PROJECT_VERSION,
-                "Unsupported Castle project version {version}. Expected {PROJECT_VERSION}."
-            );
+            if version != PROJECT_VERSION {
+                return Ok::<_, anyhow::Error>((version, None));
+            }
             drop(rows);
             let endpoint = db.query("SELECT endpoint FROM project", ()).await?
                 .next().await?.context("Missing Castle project header")?
                 .get::<Option<String>>(0)?;
             ensure!(endpoint.as_deref().is_none_or(CloudClient::valid_endpoint), "Invalid Castle sync endpoint");
-            Ok::<_, anyhow::Error>(endpoint)
+            Ok((version, endpoint))
         })?;
-        Ok(Self {
+        let project = Self {
             db,
             rt,
             database,
@@ -266,7 +276,8 @@ impl Project {
             marker: None,
             sync_endpoint,
             defer_images: false,
-        })
+        };
+        Ok((project, version))
     }
 
     fn media_reference<'a>(&self, text: &'a str) -> Option<(&'a str, u64)> {

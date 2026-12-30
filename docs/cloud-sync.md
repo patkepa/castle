@@ -14,6 +14,8 @@ Keep both apps open for the first transfer. If the device is already paired, you
 
 Pairing connects your devices to the account. Each project has its own files. To switch later, go to **Sync & devices** and choose **Open** next to a synced project. If two projects have the same name, match the short ID beside the name on both screens. Castle remembers the display name in **Recent projects** so you can find your copy offline.
 
+If Castle reports an older project version after an update, choose **Open** in **Sync & devices**. Castle upgrades a downloaded format 2 or 4 copy beside the original and keeps its pending edits, conflicts and offline attachments. The upgrade needs space for a second copy. For a standalone file, use the [project migration instructions](../README.md#migrate-an-older-project).
+
 When a new device pairs without a specific project, Castle opens the only available project or lets you choose if there are several. An already paired device only switches when the code identifies a project.
 
 Each QR code expires after five minutes. Cancel if the digits differ or you don’t recognize the request. Canceling a code leaves hosting enabled. **Pair only your own devices.** Pairing grants access to the whole account, including the ability to add more devices and control Agents on the hosting Mac. To share one project with another account on the same host, use **More options → Members** and send an editor or viewer invitation privately.
