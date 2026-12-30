@@ -23,6 +23,158 @@ fn click(cx: &mut VisualTestContext, id: &'static str) {
 }
 
 #[gpui::test]
+fn dragging_a_pin_previews_its_size_and_opens_the_map_at_the_drop(cx: &mut TestAppContext) {
+    let (app, cx, _project) = canvas_window(cx);
+    frame(cx);
+    app.update(cx, |app, cx| {
+        app.canvas.active.as_mut().unwrap().viewport = CanvasViewport {
+            x: -180.,
+            y: -110.,
+            zoom: 0.75,
+        };
+        cx.notify();
+    });
+    frame(cx);
+    let start = cx.debug_bounds("canvas-tool-map-marker").unwrap().center();
+    let over = position(&app, cx, 220, 180);
+    let drop = position(&app, cx, 300, 240);
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(over, MouseButton::Left, Modifiers::default());
+    frame(cx);
+    let preview = cx.debug_bounds("canvas-placement-preview").unwrap();
+    assert_eq!(preview.center(), over);
+    assert_eq!(preview.size, size(px(360.), px(240.)));
+    cx.read(|cx| {
+        let board = app.read(cx).canvas.active.as_ref().unwrap();
+        let ghost = board.gesture.as_ref().unwrap().bounds().unwrap();
+        assert_eq!(
+            (ghost.x, ghost.y, ghost.width, ghost.height),
+            (-20, 20, 480, 320)
+        );
+        assert!(board.card_dialog.is_none() && board.undo.is_empty());
+    });
+    cx.simulate_mouse_up(drop, MouseButton::Left, Modifiers::default());
+    frame(cx);
+    cx.read(|cx| {
+        let board = app.read(cx).canvas.active.as_ref().unwrap();
+        let dialog = board.card_dialog.as_ref().unwrap();
+        assert!(matches!(dialog.purpose, cards::CardPurpose::Map(_)));
+        let b = dialog.bounds;
+        assert_eq!((b.x, b.y, b.width, b.height), (60, 80, 480, 320));
+        assert!(board.gesture.is_none() && board.tool.is_none());
+        assert!(board.undo.is_empty());
+    });
+}
+
+#[gpui::test]
+fn dragging_text_places_once_and_clicking_still_lets_you_size_it(cx: &mut TestAppContext) {
+    let (app, cx, _project) = canvas_window(cx);
+    frame(cx);
+    let start = cx.debug_bounds("canvas-tool-text").unwrap().center();
+    let drop = position(&app, cx, 220, 180);
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(drop, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(drop, MouseButton::Left, Modifiers::default());
+    cx.read(|cx| {
+        let board = app.read(cx).canvas.active.as_ref().unwrap();
+        assert!(board.inline_text && board.tool.is_none() && board.gesture.is_none());
+        let n = board.selected_node().unwrap();
+        assert_eq!((n.x, n.y, n.width, n.height), (80, 90, 280, 180));
+        assert_eq!((board.document.data.nodes.len(), board.undo.len()), (3, 1));
+    });
+    cx.simulate_keystrokes("escape cmd-z");
+    click(cx, "canvas-tool-text");
+    assert!(cx.debug_bounds("canvas-hint").is_some());
+    let from = position(&app, cx, 30, 150);
+    let to = position(&app, cx, 370, 250);
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    cx.read(|cx| {
+        let board = app.read(cx).canvas.active.as_ref().unwrap();
+        let n = board.selected_node().unwrap();
+        assert_eq!((n.x, n.y, n.width, n.height), (30, 150, 340, 100));
+        assert_eq!(board.document.data.nodes.len(), 3);
+    });
+}
+
+#[gpui::test]
+fn dropping_a_note_task_link_or_media_starts_the_usual_picker(cx: &mut TestAppContext) {
+    let (app, cx, _project) = canvas_window(cx);
+    frame(cx);
+    let drop = position(&app, cx, 220, 180);
+    for (id, tool) in [
+        (
+            "canvas-tool-note",
+            PlacementTool::Card(CanvasNodeKind::File),
+        ),
+        ("canvas-tool-task", PlacementTool::Task),
+        (
+            "canvas-tool-link",
+            PlacementTool::Card(CanvasNodeKind::Link),
+        ),
+        ("canvas-tool-media", PlacementTool::Media),
+    ] {
+        // A drag also works if this was already the selected tool.
+        if tool == PlacementTool::Media {
+            click(cx, id);
+        }
+        let start = cx.debug_bounds(id).unwrap().center();
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(drop, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(drop, MouseButton::Left, Modifiers::default());
+        if tool == PlacementTool::Media {
+            assert!(cx.did_prompt_for_paths());
+            cx.simulate_path_prompt_response(|_| None);
+        } else {
+            cx.read(|cx| {
+                let board = app.read(cx).canvas.active.as_ref().unwrap();
+                let dialog = board.card_dialog.as_ref().unwrap();
+                assert!(dialog.bounds == tool.bounds((220., 180.), (220., 180.)));
+                assert!(board.tool.is_none() && board.undo.is_empty());
+            });
+            cx.simulate_keystrokes("escape");
+        }
+        frame(cx);
+    }
+}
+
+#[gpui::test]
+fn dragging_back_to_the_button_over_another_palette_or_outside_cancels(cx: &mut TestAppContext) {
+    let (app, cx, _project) = canvas_window(cx);
+    frame(cx);
+    let start = cx.debug_bounds("canvas-tool-text").unwrap().center();
+    let over = position(&app, cx, 220, 180);
+    for (end, escape) in [
+        (start, false),
+        (cx.debug_bounds("canvas-pen").unwrap().center(), false),
+        (cx.debug_bounds("board-toolbar").unwrap().center(), false),
+        (over, true),
+    ] {
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(over, MouseButton::Left, Modifiers::default());
+        if escape {
+            cx.simulate_keystrokes("escape");
+            frame(cx);
+            assert!(cx.debug_bounds("canvas-placement-preview").is_none());
+        }
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+        frame(cx);
+        cx.read(|cx| {
+            let board = app.read(cx).canvas.active.as_ref().unwrap();
+            assert!(board.tool.is_none() && board.drawing.tool.is_none());
+            assert!(board.gesture.is_none(), "gesture at {end:?}");
+            assert_eq!(
+                board.document.data.nodes.len(),
+                2,
+                "drop at {end:?}, escape={escape}"
+            );
+            assert!(board.undo.is_empty());
+        });
+    }
+}
+
+#[gpui::test]
 fn desktop_grips_move_either_palette_and_preview_swaps_before_saving(cx: &mut TestAppContext) {
     let (app, cx, _project) = canvas_window(cx);
     cx.simulate_resize(size(px(1500.), px(900.)));
@@ -170,6 +322,44 @@ fn hold(cx: &mut VisualTestContext, id: &'static str) {
     touch(cx, TouchPhase::Started, at);
     cx.executor().advance_clock(Duration::from_millis(550));
     frame(cx);
+}
+
+#[gpui::test]
+fn a_quick_touch_drag_places_an_element_and_a_tap_selects_the_tool(cx: &mut TestAppContext) {
+    let (app, cx, _project) = canvas_window(cx);
+    let board = tablet(&app, cx);
+    click(cx, "canvas-pen");
+    let start = cx.debug_bounds("canvas-tool-map-marker").unwrap().center();
+    let drop = board.center();
+    for finish in [TouchPhase::Cancelled, TouchPhase::Ended] {
+        touch(cx, TouchPhase::Started, start);
+        touch(cx, TouchPhase::Moved, drop);
+        frame(cx);
+        assert!(cx.debug_bounds("canvas-placement-preview").is_some());
+        cx.executor().advance_clock(Duration::from_millis(550));
+        touch(cx, finish, drop);
+        frame(cx);
+        cx.read(|cx| {
+            let app = app.read(cx);
+            let board = app.canvas.active.as_ref().unwrap();
+            assert_eq!(board.card_dialog.is_some(), finish == TouchPhase::Ended);
+            assert_eq!(
+                board.drawing.tool.is_some(),
+                finish == TouchPhase::Cancelled
+            );
+            assert!(board.gesture.is_none() && board.tool.is_none());
+            assert_eq!(app.library_state.canvas_tool_edges(), [Bottom, Right]);
+        });
+    }
+    cx.simulate_keystrokes("escape");
+    frame(cx);
+    touch(cx, TouchPhase::Started, start);
+    touch(cx, TouchPhase::Ended, start);
+    cx.read(|cx| {
+        let board = app.read(cx).canvas.active.as_ref().unwrap();
+        assert_eq!(board.tool, Some(PlacementTool::Map));
+        assert!(board.gesture.is_none() && board.card_dialog.is_none());
+    });
 }
 
 #[gpui::test]
@@ -373,7 +563,21 @@ fn desktop_alt_drag_moves_tools_and_opens_the_palette_inward(cx: &mut TestAppCon
     drag(cx, "canvas-eraser", point(board.left(), board.center().y));
     let ink = cx.debug_bounds("canvas-drawing-tools").unwrap();
     assert_eq!(ink.left(), board.left() + px(14.));
-    drag(cx, "canvas-add-element", ink.center());
+    drag(
+        cx,
+        "canvas-add-element",
+        point(board.center().x, board.top()),
+    );
+    assert_eq!(
+        cx.debug_bounds("canvas-tools").unwrap().top(),
+        board.top() + px(14.)
+    );
+    drag(
+        cx,
+        "canvas-tool-map-marker",
+        point(board.center().x, board.bottom()),
+    );
+    drag(cx, "canvas-tool-map-marker", ink.center());
     let tools = cx.debug_bounds("canvas-tools").unwrap();
     let ink = cx.debug_bounds("canvas-drawing-tools").unwrap();
     assert_eq!(tools.left(), board.left() + px(14.));
@@ -382,6 +586,7 @@ fn desktop_alt_drag_moves_tools_and_opens_the_palette_inward(cx: &mut TestAppCon
     cx.read(|cx| {
         let active = app.read(cx).canvas.active.as_ref().unwrap();
         assert!(active.drawing.tool.is_none() && active.picker.is_none());
+        assert!(active.tool.is_none() && active.card_dialog.is_none());
     });
     let color = cx.debug_bounds("canvas-ink").unwrap().center();
     cx.simulate_click(color, Modifiers::default());

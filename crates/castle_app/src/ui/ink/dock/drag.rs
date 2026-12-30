@@ -6,9 +6,9 @@ use crate::{
     ui::{CastleApp, panel::FLOAT_CORNER},
 };
 use gpui::{
-    Bounds, Context, CursorStyle, Div, Entity, GestureTuning, HitboxBehavior, MouseButton,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, Size, Task, TouchDragEvent, TouchPhase, Window,
-    canvas, div, prelude::*, rgb,
+    App, Bounds, Context, CursorStyle, Div, Entity, GestureTuning, HitboxBehavior, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Size, Task, TouchDragEvent,
+    TouchPhase, Window, canvas, div, prelude::*, rgb,
 };
 use std::rc::Rc;
 
@@ -105,6 +105,38 @@ impl Dock {
 
     pub(in crate::ui) fn dragging(&self, edge: Edge) -> bool {
         self.drag.is_some_and(|drag| drag.from == edge)
+    }
+
+    /// Let a tool own a press through release while keeping keyboard activation
+    /// on the button. The rail gets first choice of Option-drag and long press.
+    pub(in crate::ui) fn tool_press(
+        press: impl Fn(Bounds<Pixels>, &mut App) + Clone + 'static,
+    ) -> impl IntoElement {
+        canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |bounds, hit, window, _| {
+                let begin = move |window: &mut Window, cx: &mut App| {
+                    if hit.is_hovered(window) {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        press(bounds, cx);
+                    }
+                };
+                let mouse = begin.clone();
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                    if phase.capture() && event.button == MouseButton::Left {
+                        mouse(window, cx);
+                    }
+                });
+                window.on_mouse_event(move |event: &TouchDragEvent, phase, window, cx| {
+                    if phase.bubble() && event.phase == TouchPhase::Started {
+                        begin(window, cx);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0()
     }
 
     /// The grip starts the same move as Option-drag anywhere on the rail.

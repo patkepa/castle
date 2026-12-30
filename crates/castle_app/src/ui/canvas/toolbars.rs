@@ -31,6 +31,9 @@ const PADDING: Pixels = px(4.);
 // The compact zoom strip has the percentage, Fit button and right margin.
 const ZOOM_WIDTH: Pixels = px(128.);
 
+mod placement;
+pub(super) use placement::Placement;
+
 /// The order matches the project's edge and visibility preferences.
 #[derive(Clone, Copy)]
 pub(super) enum Palette {
@@ -307,7 +310,9 @@ impl CastleApp {
             active.compact_toolbar() && self.policy().show_canvas_zoom_controls,
             edges,
         );
-        let mut layer = div().absolute().inset_0();
+        let mut layer = div().absolute().inset_0().when(visible[0], |layer| {
+            layer.child(Placement::touch_target(dock.clone(), saved[0], cx))
+        });
         let app = cx.weak_entity();
         let ink = ink::Toolbar::new(
             &active.drawing,
@@ -385,7 +390,7 @@ impl CastleApp {
                     if selected { TEXT } else { QUIET },
                 ));
             let app = cx.weak_entity();
-            ink::activate(control, move |window, cx| {
+            let activate = move |window: &mut Window, cx: &mut gpui::App| {
                 let _ = app.update(cx, |this, cx| {
                     if let Some(tool) = tool {
                         this.select_element_tool(tool, cx);
@@ -396,7 +401,14 @@ impl CastleApp {
                         active.focus.focus(window, cx);
                     }
                 });
-            })
+            };
+            if let Some(tool) = tool {
+                control
+                    .child(Placement::source(tool, cx))
+                    .on_click(move |_, window, cx| activate(window, cx))
+            } else {
+                ink::activate(control, activate)
+            }
         });
         let add = button("canvas-add-element", "Add element")
             .debug_selector(|| "canvas-add-element".into())

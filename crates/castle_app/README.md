@@ -302,6 +302,11 @@ text card, pasting inserts the image at the cursor.
   drag begins. Resizing the frame leaves its contents in place.
 
 The [element and drawing palettes](../../DESIGN.md) float on the board.
+Drag an element such as **Pinned location** from the palette and release
+it where you want it. The outline shows its size and position. You can
+also click or tap a tool, then click or tap the board to place it, or
+drag on the board to set its size.
+
 On Mac, drag the dotted handle to any edge, or **Option-drag** anywhere on
 the palette. On iPad, touch and hold either palette, then drag it to an edge.
 Pinch to zoom. You can also click or tap the handle to move to the next edge.

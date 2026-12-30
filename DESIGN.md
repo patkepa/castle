@@ -103,6 +103,12 @@ dark, outline it and change the grip to a move icon. Use a thinner outline on
 the other palette when the two would swap places. Clear both outlines on
 release or cancellation.
 
+When someone [drags an element](crates/castle_app/src/ui/canvas/toolbars/placement.rs)
+from the palette, show a dark preview at its default size. Center the tool
+icon in the preview and snap the outline to the board grid. Place it only
+on release over the board. A click or tap still selects the tool so the
+next click can place the element or a drag on the board can size it.
+
 Use the same [drawing controls](crates/castle_app/src/ui/ink/tools.rs) on
 Canvas, Calendar and notes. Wrap the rail before shrinking tap targets.
 Keep pen tips, shape choices and secondary tools in [menus](crates/castle_app/src/ui/ink/tools/menu.rs)

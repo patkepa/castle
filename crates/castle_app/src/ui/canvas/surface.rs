@@ -4,7 +4,7 @@ use super::{
     canvas_button,
     edge_path::EdgePath,
     geometry::display,
-    gestures::Click,
+    gestures::{Click, SurfaceGesture},
     task_cards::task_for_node,
 };
 use crate::{
@@ -310,7 +310,7 @@ impl CastleApp {
                         )
                     }),
             )
-            .when(data.nodes.is_empty() && active.tool.is_none() && active.drawing.tool.is_none() && active.drawing.is_empty(), |stage| {
+            .when(data.nodes.is_empty() && !active.needs_grid() && active.drawing.is_empty(), |stage| {
                 stage.child(
                     div()
                         .absolute()
@@ -321,7 +321,7 @@ impl CastleApp {
                         .p(px(24.))
                         .child(super::view::empty_board(
                             "An empty board",
-                            "Double-click anywhere to write, choose a tool, or drop an image, a PDF or a 3D model.",
+                            "Double-click to write, drag an element from the toolbar, or drop an image, a PDF or a 3D model.",
                         )),
                 )
             })
@@ -481,8 +481,19 @@ impl CastleApp {
                         .h(px(display(bounds.height as f64 * viewport.zoom)))
                         .rounded(px(3.))
                         .border(px(1.5))
-                        .border_color(rgb(WHITE))
-                        .bg(rgba(WHITE << 8 | 0x12)),
+                        .map(|preview| match &active.gesture {
+                            Some(SurfaceGesture::Placement(drag)) => preview
+                                .debug_selector(|| "canvas-placement-preview".into())
+                                .cursor_crosshair()
+                                .border_color(rgb(ACCENT_HOVER))
+                                .bg(rgba(LOOSE << 8 | 0xc0))
+                                .overflow_hidden()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(crate::ui::icons::glyph(drag.tool.spec().icon, 24., TEXT)),
+                            _ => preview.border_color(rgb(WHITE)).bg(rgba(WHITE << 8 | 0x12)),
+                        }),
                 )
             });
         let app = cx.weak_entity();
