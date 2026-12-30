@@ -634,3 +634,31 @@ fn settings_choose_the_default_folder_and_list_its_projects(cx: &mut gpui::TestA
     assert!(cx.debug_bounds("code-project-other").is_some());
     session.shutdown();
 }
+
+#[gpui::test]
+fn remote_agents_never_relaunch_queued_work_as_a_mac_draft(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let (app, cx, session, work) = open_work(cx, temp.path());
+    open_chat(cx, &app, &work.join("repo"));
+    finish_turn(cx, &app, "shared");
+    app.update(cx, |app, cx| {
+        let message = |prompt: &str, remote| Message {
+            prompt: prompt.into(),
+            options: Options::default(),
+            command: None,
+            remote,
+        };
+        let t = app.coding.current_mut();
+        t.queue.push_back(message(
+            "Device follow-up",
+            Some(("grant".into(), "item".into())),
+        ));
+        t.queue.push_back(message("Mac follow-up", None));
+        // Flush while both entries still exist, before checking for revoked grants.
+        app.flush_code(cx);
+        let saved = fs::read_to_string(app.coding.codex.cache.as_ref().unwrap()).unwrap();
+        assert!(saved.contains("Mac follow-up"));
+        assert!(!saved.contains("Device follow-up"));
+    });
+    session.shutdown();
+}

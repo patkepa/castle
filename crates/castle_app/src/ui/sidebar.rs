@@ -330,7 +330,10 @@ impl CastleApp {
             ),
             SidebarApp::Tasks => (None, self.tasks_sidebar(library, cx)),
             SidebarApp::Calendar => (None, self.calendar_sidebar(library, cx)),
-            SidebarApp::Code if self.policy().remote_agents => (None, self.remote_threads(cx)),
+            SidebarApp::Code if self.policy().remote_agents => (
+                Some(self.remote_sidebar_actions(cx)),
+                self.remote_threads(cx),
+            ),
             SidebarApp::Code => (Some(self.code_sidebar_actions(cx)), self.code_sidebar(cx)),
             SidebarApp::Canvas => (
                 inset(self.canvas_sidebar_actions(cx)),
@@ -340,6 +343,7 @@ impl CastleApp {
         let footer = match sidebar {
             SidebarApp::Library => Some(self.library_sidebar_notes(library, cx)),
             SidebarApp::Code if !self.policy().remote_agents => self.code_usage_footer(cx),
+            SidebarApp::Code => self.remote_usage_footer(),
             _ => None,
         };
         Some(

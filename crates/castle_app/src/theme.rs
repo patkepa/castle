@@ -43,6 +43,35 @@ pub(crate) const BUTTON_HOVER: u32 = 0x3a3a3a;
 pub(crate) const WAITING: u32 = 0xa8a8a8;
 pub(crate) const DANGER: u32 = 0xe5707a;
 
+pub(crate) const PROGRESS: u32 = 0x77b7ff;
+pub(crate) const SUCCESS: u32 = 0x6dd6a1;
+
+/// Keep the meaning of a mark as the white moves between rows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum StatusTone {
+    #[default]
+    Neutral,
+    Inactive,
+    Progress,
+    Waiting,
+    Success,
+    Danger,
+}
+
+impl StatusTone {
+    pub(crate) fn ink(self, on_white: bool) -> u32 {
+        let (stone, white) = match self {
+            Self::Neutral => (QUIET, 0x565656),
+            Self::Inactive => (0x9faec2, 0x506075),
+            Self::Progress => (PROGRESS, 0x175fa9),
+            Self::Waiting => (WAITING, 0x8a5100),
+            Self::Success => (SUCCESS, 0x0c6944),
+            Self::Danger => (DANGER, 0xaf293e),
+        };
+        if on_white { white } else { stone }
+    }
+}
+
 /// Over a page while something on top of it needs an answer.
 pub(crate) const DIMMED_PAGE: u32 = 0x000000a6;
 
@@ -142,7 +171,7 @@ pub(crate) fn init_kit(cx: &mut App) {
             (&mut colors.button_secondary_foreground, TEXT_SECONDARY),
             (&mut colors.danger, DANGER),
             // The new lines of a diff.
-            (&mut colors.success, TEXT),
+            (&mut colors.success, SUCCESS),
             (&mut colors.button_danger, 0x35191c),
             (&mut colors.button_danger_hover, 0x452125),
             (&mut colors.button_danger_active, 0x452125),

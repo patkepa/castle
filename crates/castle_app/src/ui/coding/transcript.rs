@@ -1,6 +1,10 @@
 mod list;
+mod message;
+mod remote;
+pub(in crate::ui) use remote::RemoteHistory;
 
 pub(super) use list::Transcript;
+pub(in crate::ui) use message::Sender;
 use std::{
     ops::Range,
     sync::{Arc, LazyLock},
@@ -18,7 +22,7 @@ use gpui_kit::{
 use super::{
     Activity, CastleApp, Thread, Turn, patch,
     steps::{self, Block, Fold},
-    view::{TEXT_END, caption, chat_text, column, row},
+    view::{TEXT_END, caption, column, row},
 };
 use crate::{
     theme::*,
@@ -34,9 +38,7 @@ use castle_runtime::coding::{Content, StepKind, StepStatus};
 use regex::Regex;
 
 /// The room between one turn and the next.
-const TURN_GAP: f32 = 46.;
-/// The most letters a prompt can have to be a heading.
-const HEADING: usize = 160;
+const TURN_GAP: f32 = 16.;
 /// How bright a step is, and one that is open or running.
 const STEP: f32 = 6.;
 const OPEN_STEP: f32 = 16.;
@@ -54,38 +56,8 @@ pub(in crate::ui) fn code(text: &str) -> Div {
         .child(text.to_owned())
 }
 
-/// A prompt opens its turn like a heading. The rest of a longer one is text.
-pub(in crate::ui) fn prompt(text: String) -> Div {
-    let text = text.trim();
-    let first = text.lines().next().unwrap_or_default();
-    let head = if first.chars().count() <= HEADING {
-        first
-    } else {
-        ""
-    };
-    let rest = text[head.len()..].trim_start();
-    let heading = (!head.is_empty()).then(|| {
-        div()
-            .font_family(HEAD_FONT)
-            .text_size(px(20.))
-            .line_height(px(29.))
-            .child(head.to_owned())
-    });
-    let words = (!rest.is_empty()).then(|| {
-        let words = div().map(chat_text).child(rest.to_owned());
-        words.when(!head.is_empty(), |words| words.text_color(rgb(QUIET)))
-    });
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(8.))
-        .children(heading)
-        .children(words)
-}
-
 pub(super) fn progress(text: impl Into<SharedString>) -> Div {
-    working(mark(true, QUIET), text)
+    working(mark(true, PROGRESS), text)
 }
 
 /// A line that says what is going on.
@@ -95,32 +67,8 @@ fn working(mark: impl IntoElement, text: impl Into<SharedString>) -> Div {
             .text_size(px(UI_SIZE))
             .min_w_0()
             .truncate()
-            .text_color(rgb(QUIET)),
+            .text_color(rgb(PROGRESS)),
     )
-}
-
-/// A message on its way to the agent, where its turn will appear.
-fn pending(thread: &Thread, text: String) -> Div {
-    div()
-        .debug_selector(|| "code-sending".into())
-        .child(prompt(text).pb(px(20.)))
-        .child(progress(if thread.held {
-            format!("Connecting to {}…", thread.agent.name())
-        } else {
-            "Working…".into()
-        }))
-}
-
-pub(super) fn sending(thread: &Thread, text: String) -> Stateful<Div> {
-    div()
-        .id("code-sending")
-        .flex_1()
-        .min_h_0()
-        .flex()
-        .flex_col()
-        .overflow_y_scroll()
-        .child(div().flex_1())
-        .child(pending(thread, text).pb(px(TEXT_END)))
 }
 
 /// Part of a turn. Stones next to each other form a wall.
@@ -150,9 +98,16 @@ fn lay(mut section: Stateful<Div>, pieces: Vec<Piece>) -> Stateful<Div> {
     section.children(wall)
 }
 
-/// A turn's actions stay out of the way until it is hovered or they have the
-/// keyboard's focus. The newest turn always shows them.
+fn reveal_action(button: Button, group: impl Into<SharedString>) -> Button {
+    button
+        .opacity(0.)
+        .group_hover(group, |style| style.opacity(1.))
+        .focus_visible(|style| style.opacity(1.))
+}
+
+/// The newest turn always shows its actions.
 fn turn_action(
+    size: gpui::Pixels,
     id: &'static str,
     index: usize,
     glyph: &'static str,
@@ -161,30 +116,53 @@ fn turn_action(
 ) -> Button {
     toolbar_button((id, index))
         .debug_selector(move || format!("{id}-{index}"))
-        .size(px(28.))
+        .size(size)
         .p_0()
         .accessibility_label(label)
         .tooltip(label)
         .child(icon(glyph, 14, MUTED))
         .rounded(px(6.))
-        .when(quiet, |button| {
-            button
-                .opacity(0.)
-                .group_hover(turn_group(index), |style| style.opacity(1.))
-                .focus_visible(|style| style.opacity(1.))
-        })
+        .when(quiet, |button| reveal_action(button, turn_group(index)))
 }
 
 fn turn_group(index: usize) -> SharedString {
     format!("code-turn-{index}").into()
 }
 
-impl Thread {
+/// Immutable input to the same turn renderer on a local session and a paired device.
+/// Only the former has a workspace, CLI key or local composer actions.
+struct Chat<'a> {
+    local: Option<&'a Thread>,
+    turns: &'a [Turn],
+    agent: &'a str,
+    transcript: &'a Transcript,
+    started: Option<std::time::Instant>,
+    waiting: bool,
+    stopping: bool,
+    busy: bool,
+}
+
+impl<'a> Chat<'a> {
+    fn local(t: &'a Thread) -> Self {
+        Self {
+            local: Some(t),
+            turns: &t.turns,
+            agent: t.agent.name(),
+            transcript: &t.transcript,
+            started: t.started,
+            waiting: t.waiting(),
+            stopping: t.activity == Activity::Stopping,
+            busy: t.busy(),
+        }
+    }
+
     /// Whether the agent is working on the last turn now.
     fn live(&self) -> bool {
         self.started.is_some()
     }
+}
 
+impl Transcript {
     fn work_open(&self, turn: usize, range: &Range<usize>) -> bool {
         self.folds
             .iter()
@@ -192,7 +170,7 @@ impl Thread {
     }
 
     fn toggle_work(&mut self, turn: usize, range: Range<usize>) {
-        self.transcript.hold();
+        self.hold();
         let open = self.work_open(turn, &range);
         self.folds.retain(
             |(t, fold)| !matches!(fold, Fold::Work(item) if *t == turn && range.contains(item)),
@@ -203,16 +181,58 @@ impl Thread {
     }
 
     /// Opens whatever hides an item, such as one that a search found.
-    pub(super) fn unfold(&mut self, turn: usize, item: usize) {
+    pub(in crate::ui) fn unfold(&mut self, turn: usize, item: usize) {
         self.folds.insert((turn, Fold::Work(item)));
         self.folds.insert((turn, Fold::Step(item)));
     }
 }
 
 impl CastleApp {
-    fn code_turn(
+    fn visible_transcript(&mut self) -> &mut Transcript {
+        if self.policy().remote_agents {
+            &mut self.remote_agents.history.transcript
+        } else {
+            &mut self.coding.current_mut().transcript
+        }
+    }
+
+    /// A message on its way to the agent, where its turn will appear.
+    fn pending(&self, thread: &Thread, text: &str, cx: &Context<Self>) -> Div {
+        column()
+            .flex_none()
+            .debug_selector(|| "code-sending".into())
+            .child(
+                self.chat_message("code-pending", Sender::You, text, cx, |text| {
+                    div().child(text)
+                }),
+            )
+            .child(progress(if thread.held {
+                format!("Connecting to {}…", thread.agent.name())
+            } else {
+                "Working…".into()
+            }))
+    }
+
+    pub(super) fn code_sending(
         &self,
         thread: &Thread,
+        text: &str,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        div()
+            .id("code-sending")
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .overflow_y_scroll()
+            .child(div().flex_1())
+            .child(self.pending(thread, text, cx).pb(px(TEXT_END)))
+    }
+
+    fn code_turn(
+        &self,
+        thread: &Chat<'_>,
         index: usize,
         turn: &Turn,
         cx: &mut Context<Self>,
@@ -237,18 +257,21 @@ impl CastleApp {
                 }
             }
         }
-        if live && !thread.waiting() {
+        if live && !thread.waiting {
             pieces.push(self.code_live(thread, index, turn, cx));
         }
         if !turn.diff.is_empty() {
             pieces.extend(self.code_turn_diff(thread, index, turn, cx));
         }
         if turn.stopped() {
-            pieces.push(Piece::Text(caption("Stopped").into_any_element()));
+            pieces.push(Piece::Text(
+                caption("Stopped").pt(px(8.)).into_any_element(),
+            ));
         } else if let Some(error) = &turn.error {
             pieces.push(Piece::Text(
                 row()
                     .items_start()
+                    .pt(px(8.))
                     .gap(px(11.))
                     .text_size(px(UI_SIZE))
                     .line_height(px(UI_LINE))
@@ -266,19 +289,24 @@ impl CastleApp {
         let section = column()
             .id(("code-turn", index))
             .group(turn_group(index))
-            .gap(px(20.))
+            .gap(px(GAP))
             .pt(px(if index == 0 { TEXT_END } else { TURN_GAP }))
             .when(last, |section| section.pb(px(TEXT_END - 8.)))
-            .child(prompt(turn.prompt.clone()));
+            .when(!turn.prompt.is_empty(), |section| {
+                section.child(self.chat_message(
+                    format!("code-prompt-{index}"),
+                    Sender::You,
+                    &turn.prompt,
+                    cx,
+                    |text| div().child(text),
+                ))
+            });
         let section = lay(section, pieces);
         if live {
             return section;
         }
         let time = time.filter(|_| !on_fold);
-        section.child(
-            self.code_turn_actions(thread, index, turn, time, last, cx)
-                .mt(px(-10.)),
-        )
+        section.child(self.code_turn_actions(thread, index, turn, time, last, cx))
     }
 
     /// A stone for a step or a group of them. It shares its row with others.
@@ -297,7 +325,7 @@ impl CastleApp {
         let stone = self
             .brick
             .slab_of(self.brick.stone(None).base(base))
-            .h(px(36.))
+            .h(px(36.).max(self.metrics().message_action))
             .min_w_0()
             .max_w_full()
             .flex()
@@ -319,7 +347,7 @@ impl CastleApp {
     /// Open while the agent follows it, then one stone.
     fn code_plan(
         &self,
-        thread: &Thread,
+        thread: &Chat<'_>,
         index: usize,
         turn: &Turn,
         live: bool,
@@ -328,7 +356,7 @@ impl CastleApp {
         if turn.plan.is_empty() {
             return Vec::new();
         }
-        let open = thread.folds.contains(&(index, Fold::Plan)) != live;
+        let open = thread.transcript.folds.contains(&(index, Fold::Plan)) != live;
         let done = |status: &str| status == "completed";
         let count = turn.plan.iter().filter(|(_, s)| done(s)).count();
         let progress = format!("{count} of {} done", turn.plan.len());
@@ -350,7 +378,11 @@ impl CastleApp {
                 Some(open),
                 contents,
                 cx,
-                |button| button.on_click(self.toggle(index, Fold::Plan, cx)),
+                |button| {
+                    button
+                        .debug_selector(move || format!("code-plan-{index}"))
+                        .on_click(self.toggle(index, Fold::Plan, cx))
+                },
             )
             .w_full();
         let steps = open.then(|| {
@@ -364,7 +396,7 @@ impl CastleApp {
                     QUIET
                 };
                 let square = if going {
-                    mark(live, QUIET).into_any_element()
+                    mark(live, PROGRESS).into_any_element()
                 } else {
                     div()
                         .size(px(11.))
@@ -398,10 +430,10 @@ impl CastleApp {
         cx: &Context<Self>,
     ) -> impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static {
         cx.listener(move |app, _, _, cx| {
-            let thread = app.coding.current_mut();
+            let transcript = app.visible_transcript();
             // Opening a long patch should reveal its first lines.
-            thread.transcript.hold();
-            let folds = &mut thread.folds;
+            transcript.hold();
+            let folds = &mut transcript.folds;
             if !folds.remove(&(turn, fold)) {
                 folds.insert((turn, fold));
             }
@@ -411,39 +443,47 @@ impl CastleApp {
 
     fn code_item(
         &self,
-        thread: &Thread,
+        thread: &Chat<'_>,
         turn: usize,
         index: usize,
         cx: &Context<Self>,
     ) -> Vec<Piece> {
-        let text = match &thread.turns[turn].items[index].content {
-            Content::Message(text) | Content::Progress(text) if text.is_empty() => {
-                return Vec::new();
-            }
-            Content::Message(text) => self.code_answer(thread, (turn, index), text, cx),
-            Content::Progress(text) => div()
-                .map(chat_text)
-                .text_color(rgb(QUIET))
-                .child(text.clone()),
-            Content::User(text) => prompt(text.clone()).pt(px(8.)),
+        let content = &thread.turns[turn].items[index].content;
+        let (sender, text) = match content {
+            Content::Message(text) | Content::Progress(text) => (Sender::Agent(thread.agent), text),
+            Content::User(text) => (Sender::You, text),
             Content::Inspection { .. } | Content::Activity { .. } => {
                 return self.code_step(thread, (turn, index), None, cx);
             }
         };
-        vec![Piece::Text(text.into_any_element())]
+        if text.is_empty() {
+            return Vec::new();
+        }
+        let message = self.chat_message(
+            format!("code-message-{turn}-{index}"),
+            sender,
+            text,
+            cx,
+            |text| match content {
+                Content::Message(_) => self.code_answer(thread, (turn, index), text, cx),
+                Content::Progress(_) => div().text_color(rgb(QUIET)).child(text),
+                _ => div().child(text),
+            },
+        );
+        vec![Piece::Text(message.into_any_element())]
     }
 
     fn code_answer(
         &self,
-        thread: &Thread,
+        thread: &Chat<'_>,
         (turn, index): (usize, usize),
-        text: &str,
+        text: SharedString,
         cx: &Context<Self>,
     ) -> Div {
-        // Web links open in the browser, and only project-local ones may open the
-        // internal source preview. Anything else stays text.
+        // Only a local thread can resolve files in its checkout.
         let app = cx.weak_entity();
-        let key = thread.key();
+        let key = thread.local.map(Thread::key);
+        let button_size = self.metrics().message_action;
         let style = TextViewStyle::from_theme(&gpui_kit::base::Theme::global(cx))
             .with_link(rgb(TEXT).into())
             .with_link_hover(rgb(WHITE).into())
@@ -466,62 +506,62 @@ impl CastleApp {
                     .border_0()
                     .rounded(px(4.)),
             );
-        div().w_full().map(chat_text).child(
-            TextView::markdown(
-                SharedString::from(format!("answer-{turn}-{index}")),
-                text.to_owned(),
+        div()
+            .debug_selector(move || format!("code-answer-{turn}-{index}"))
+            .child(
+                TextView::markdown(
+                    SharedString::from(format!("answer-{turn}-{index}")),
+                    text.to_owned(),
+                )
+                .shared_code_block_highlighter(HIGHLIGHTER.clone())
+                .style(style)
+                .selectable(true)
+                .scrollable(false)
+                .image_source(|_| "16/media".into())
+                .link(move |link, _| {
+                    (web_link(&link.url) || (key.is_some() && file_link(&link.url).is_some()))
+                        .then(|| link.clone())
+                })
+                // The text of a link can say anything, so show where it goes.
+                .link_tooltip(|url, window, cx| Tooltip::new(url.clone()).build(window, cx))
+                .on_link_click(move |url, _, _, cx| {
+                    if web_link(url) {
+                        cx.open_url(url);
+                    } else if let Some(key) = key
+                        && let Some((path, line)) = file_link(url)
+                    {
+                        let _ = app.update(cx, |app, cx| {
+                            if app.coding.selected_thread_key() == Some(key) {
+                                app.open_code_source(path, line, cx);
+                            }
+                        });
+                    }
+                })
+                .code_block_actions(move |block, _, _| {
+                    let code = block.code();
+                    toolbar_button("copy-block")
+                        .size(button_size)
+                        .p_0()
+                        .accessibility_label("Copy code")
+                        .tooltip("Copy code")
+                        .child(icon("duplicate", 14, MUTED))
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(code.to_string()));
+                        })
+                }),
             )
-            .shared_code_block_highlighter(HIGHLIGHTER.clone())
-            .style(style)
-            .selectable(true)
-            .scrollable(false)
-            .image_source(|_| "16/media".into())
-            .link(|link, _| {
-                (web_link(&link.url) || file_link(&link.url).is_some()).then(|| link.clone())
-            })
-            // The text of a link can say anything, so show where it goes.
-            .link_tooltip(|url, window, cx| Tooltip::new(url.clone()).build(window, cx))
-            .on_link_click(move |url, _, _, cx| {
-                if web_link(url) {
-                    cx.open_url(url);
-                } else if let Some((path, line)) = file_link(url) {
-                    let _ = app.update(cx, |app, cx| {
-                        if app
-                            .coding
-                            .threads
-                            .get(app.coding.selected)
-                            .is_some_and(|t| t.key() == key)
-                        {
-                            app.open_code_source(path, line, cx);
-                        }
-                    });
-                }
-            })
-            .code_block_actions(|block, _, _| {
-                let code = block.code();
-                toolbar_button("copy-block")
-                    .size(px(28.))
-                    .p_0()
-                    .accessibility_label("Copy code")
-                    .tooltip("Copy code")
-                    .child(icon("duplicate", 14, MUTED))
-                    .on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(code.to_string()));
-                    })
-            }),
-        )
     }
 
     /// Finished work behind one stone, such as "Edited 3 files, ran 2 commands".
     fn code_work(
         &self,
-        thread: &Thread,
+        thread: &Chat<'_>,
         turn: usize,
         range: Range<usize>,
         time: Option<String>,
         cx: &Context<Self>,
     ) -> Vec<Piece> {
-        let open = thread.work_open(turn, &range);
+        let open = thread.transcript.work_open(turn, &range);
         let (text, problems) = steps::summary(&thread.turns[turn].items[range.clone()]);
         let start = range.start;
         let label = [text.as_str(), &problems]
@@ -541,7 +581,7 @@ impl CastleApp {
             .chain(time.map(|time| number(time).into_any_element()));
         let items = range.clone();
         let toggle = cx.listener(move |app: &mut Self, _: &gpui::ClickEvent, _, cx| {
-            app.coding.current_mut().toggle_work(turn, range.clone());
+            app.visible_transcript().toggle_work(turn, range.clone());
             cx.notify();
         });
         let stone = self
@@ -561,19 +601,7 @@ impl CastleApp {
         let mut pieces = vec![Piece::Stone(stone.into_any_element())];
         if open {
             for i in items {
-                pieces.extend(
-                    self.code_item(thread, turn, i, cx)
-                        .into_iter()
-                        .map(|piece| {
-                            // What was said in between stays in the wall.
-                            match piece {
-                                Piece::Text(text) => Piece::Slab(
-                                    div().px(px(13.)).py(px(12.)).child(text).into_any_element(),
-                                ),
-                                piece => piece,
-                            }
-                        }),
-                );
+                pieces.extend(self.code_item(thread, turn, i, cx));
             }
         }
         pieces
@@ -581,14 +609,14 @@ impl CastleApp {
 
     /// What the agent is doing now and for how long. The white is there while
     /// nobody writes.
-    fn code_live(&self, thread: &Thread, index: usize, turn: &Turn, cx: &Context<Self>) -> Piece {
+    fn code_live(&self, thread: &Chat<'_>, index: usize, turn: &Turn, cx: &Context<Self>) -> Piece {
         let elapsed = thread.started.map_or(0, |start| start.elapsed().as_secs());
         let time = steps::duration(elapsed);
         let view = div().debug_selector(|| "code-working".into());
         let running: Vec<_> = (0..turn.items.len())
             .filter(|&i| steps::running(&turn.items[i]))
             .collect();
-        let stopping = thread.activity == Activity::Stopping;
+        let stopping = thread.stopping;
         if !stopping && !running.is_empty() {
             let stones = running.into_iter().enumerate().flat_map(|(row, i)| {
                 let time = (row == 0).then(|| time.clone());
@@ -615,7 +643,7 @@ impl CastleApp {
             None => "Working…".to_owned(),
         };
         let line = working(self.code_at_work(), text).child(number(time).ml_0().pl_0());
-        Piece::Text(view.child(line).into_any_element())
+        Piece::Text(view.pt(px(8.)).child(line).into_any_element())
     }
 
     /// The mark of what an agent is doing. It asks for the white.
@@ -630,17 +658,17 @@ impl CastleApp {
             .relative()
             .flex_none()
             .child(ask.absolute().inset_0())
-            .child(mark(true, if on_white { WHITE } else { QUIET }))
+            .child(mark(true, if on_white { WHITE } else { PROGRESS }))
     }
 
     fn code_turn_diff(
         &self,
-        thread: &Thread,
+        thread: &Chat<'_>,
         index: usize,
         turn: &Turn,
         cx: &Context<Self>,
     ) -> Vec<Piece> {
-        let open = thread.folds.contains(&(index, Fold::Diff));
+        let open = thread.transcript.folds.contains(&(index, Fold::Diff));
         let stats = thread.transcript.stats(index, &turn.diff);
         let name = match stats.files.as_slice() {
             [] => verb("Changes"),
@@ -680,71 +708,92 @@ impl CastleApp {
 
     fn code_turn_actions(
         &self,
-        thread: &Thread,
+        thread: &Chat<'_>,
         index: usize,
         turn: &Turn,
         time: Option<String>,
         last: bool,
         cx: &Context<Self>,
     ) -> Div {
-        let quiet = !last;
-        let busy = thread.busy();
-        let mut actions = row().gap(px(2.)).ml(px(-7.));
+        let quiet = !last && self.policy().hover_actions;
+        let busy = thread.busy;
+        let mut actions = row().gap(px(2.)).flex_wrap().pl(px(9.)).pr(px(13.));
         let answer = turn
             .items
             .iter()
             .rev()
             .find_map(|item| match &item.content {
-                Content::Message(text) if !text.is_empty() => {
-                    Some(SharedString::from(text.clone()))
-                }
+                Content::Message(text) if !text.is_empty() => Some(text),
                 _ => None,
             });
-        if let Some(answer) = &answer {
-            let text = answer.clone();
+        if !busy && thread.local.is_some_and(|t| t.id.is_some()) {
             actions = actions.child(
-                turn_action("code-copy", index, "duplicate", "Copy answer", quiet).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
-                        this.show_context_feedback("Copied", cx);
-                    }),
-                ),
-            );
-        }
-        if !busy && thread.id.is_some() {
-            actions = actions.child(
-                turn_action("code-edit", index, "edit", "Edit in fork", quiet).on_click(
+                turn_action(
+                    self.metrics().message_action,
+                    "code-edit",
+                    index,
+                    "edit",
+                    "Edit in fork",
+                    quiet,
+                )
+                .on_click(
                     cx.listener(move |app, _, window, cx| app.fork_code(Some(index), window, cx)),
                 ),
             );
         }
         if let Some(answer) = answer.filter(|_| !busy) {
-            let note = answer.clone();
-            let task = answer;
+            let note = SharedString::from(answer.clone());
+            let task = note.clone();
             actions = actions
                 .child(
-                    turn_action("code-note", index, "document", "Save as note", quiet).on_click(
-                        cx.listener(move |app, _, window, cx| {
-                            app.save_code_note(note.to_string(), window, cx)
-                        }),
-                    ),
+                    turn_action(
+                        self.metrics().message_action,
+                        "code-note",
+                        index,
+                        "document",
+                        "Save as note",
+                        quiet,
+                    )
+                    .on_click(cx.listener(move |app, _, window, cx| {
+                        app.save_code_note(note.to_string(), window, cx)
+                    })),
                 )
                 .child(
-                    turn_action("code-task", index, "tick-circle", "New task", quiet).on_click(
+                    turn_action(
+                        self.metrics().message_action,
+                        "code-task",
+                        index,
+                        "tick-circle",
+                        "New task",
+                        quiet,
+                    )
+                    .on_click(
                         cx.listener(move |app, _, window, cx| {
                             app.task_from_code(&task, window, cx)
                         }),
                     ),
                 );
         }
-        if turn.error.is_some() && !busy && thread.draft.read(cx).value().is_empty() {
+        if turn.error.is_some()
+            && !busy
+            && !turn.prompt.is_empty()
+            && let Some(draft) = thread
+                .local
+                .map(|t| &t.draft)
+                .or_else(|| self.remote_agents.message_draft())
+            && draft.read(cx).value().is_empty()
+        {
             let prompt = turn.prompt.clone();
+            let draft = draft.clone();
             actions = actions.child(
                 toolbar_button(("code-restore", index))
+                    .h(self.metrics().message_action)
                     .label("Restore prompt")
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    .on_click(cx.listener(move |_, _, window, cx| {
                         use gpui::Focusable;
-                        let draft = &this.coding.current().draft;
+                        if !draft.read(cx).value().is_empty() {
+                            return;
+                        }
                         draft.update(cx, |draft, cx| {
                             draft.set_value(prompt.clone(), window, cx);
                             draft.set_selected_range(prompt.len()..prompt.len(), cx);
@@ -753,13 +802,13 @@ impl CastleApp {
                     })),
             );
         }
-        actions.children(time.map(|time| caption(time).figures().pl_2()))
+        actions.children(time.map(number))
     }
 
     /// One step. `clock` is the running turn's time, on the step it is spent on.
     fn code_step(
         &self,
-        thread: &Thread,
+        thread: &Chat<'_>,
         (turn, index): (usize, usize),
         clock: Option<String>,
         cx: &Context<Self>,
@@ -776,10 +825,9 @@ impl CastleApp {
         }
         let running = step.status == StepStatus::Running;
         let status = match step.status {
-            StepStatus::Failed => Some(("Failed", DANGER)),
-            StepStatus::Declined => Some(("Declined", TEXT)),
+            StepStatus::Declined => Some(("Declined", WAITING)),
             StepStatus::Stopped => Some(("Stopped", MUTED)),
-            StepStatus::Running | StepStatus::Done => None,
+            StepStatus::Running | StepStatus::Done | StepStatus::Failed => None,
         };
         let title = steps::title(&step);
         let label = match status {
@@ -796,31 +844,36 @@ impl CastleApp {
         let time = step.time.map(steps::step_time);
         // Only one thing at the end, so that it can be read at a glance.
         let end = clock.clone().or(changed).or(time);
-        let contents = [(!what.is_empty()).then(|| verb(what).flex_none())]
-            .into_iter()
-            .flatten()
-            .chain([if is_code {
-                object(on)
+        let contents = [(!what.is_empty()).then(|| {
+            verb(what)
+                .flex_none()
+                .when(running, |word| word.text_color(rgb(PROGRESS)))
+        })]
+        .into_iter()
+        .flatten()
+        .chain([if is_code {
+            object(on)
+        } else {
+            verb(on).text_color(rgb(TEXT))
+        }])
+        .chain(status.map(|(status, color)| {
+            verb(status)
+                .flex_none()
+                .ml_auto()
+                .pl(px(5.))
+                .text_color(rgb(color))
+        }))
+        .chain(end.map(|end| number(end).when(status.is_some(), |end| end.ml_0().pl_0())))
+        .map(IntoElement::into_any_element)
+        .chain(running.then(|| {
+            if clock.is_some() {
+                self.code_at_work().into_any_element()
             } else {
-                verb(on).text_color(rgb(TEXT))
-            }])
-            .chain(status.map(|(status, color)| {
-                verb(status)
-                    .flex_none()
-                    .ml_auto()
-                    .pl(px(5.))
-                    .text_color(rgb(color))
-            }))
-            .chain(end.map(|end| number(end).when(status.is_some(), |end| end.ml_0().pl_0())))
-            .map(IntoElement::into_any_element)
-            .chain(running.then(|| {
-                if clock.is_some() {
-                    self.code_at_work().into_any_element()
-                } else {
-                    mark(true, QUIET).into_any_element()
-                }
-            }));
-        let open = !detail.is_empty() && thread.folds.contains(&(turn, Fold::Step(index)));
+                mark(true, PROGRESS).into_any_element()
+            }
+        }));
+        let open =
+            !detail.is_empty() && thread.transcript.folds.contains(&(turn, Fold::Step(index)));
         let stone = self.code_stone(
             SharedString::from(format!("code-step-{turn}-{index}")),
             &label,

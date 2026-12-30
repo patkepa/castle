@@ -68,6 +68,38 @@ uses the same theme with bottom tabs and per-tab history. Use
 [`self.metrics()` and `self.policy()`](crates/castle_app/src/ui/form_factor.rs)
 for device sizes and behavior.
 
+In [Agents](crates/castle_app/src/ui/coding/transcript/message.rs), give each
+message a full-width stone with the same body type and padding for both
+speakers. Use a lighter stone for user messages and announce the sender to
+screen readers. Start directly with the text. Leave 6 px above and below
+each message in addition to the 3 px gap between stones. Tint only the
+message under the pointer. Reserve room beside the text for **Copy** so it
+stays in view as a long message scrolls. Reveal it on hover or keyboard focus
+and keep it visible on touch screens.
+
+[Remote Agents](docs/remote-agents.md) uses the desktop
+[conversation layout](crates/castle_app/src/ui/coding/view.rs), turn renderer
+and composer frame. Keep the latest message beside the composer and preserve
+the reader’s position when they scroll back. From 860 pt of page width,
+show Changes beside the chat. Below that width, replace the transcript with
+Changes and keep the composer available. Return to the request preview before
+offering an approval. Keep the iPhone thread list one Back action away.
+
+Use the [shared review editor](crates/castle_app/src/ui/coding/review.rs)
+for a complete patch. Keep the file title, change counts and comment action
+together. Give touch users a visible action for selected lines. Show a
+read-only patch when the text is incomplete. Keep draft comments and
+[Castle items](crates/castle_app/src/ui/coding/attachments.rs) in the same
+scrollable chip row. On touch screens, give the library picker the space
+of the conversation and return to the same draft after a choice.
+
+When an [approval](crates/castle_app/src/ui/coding/asks.rs) interrupts a
+draft, leave all choices dark. Explain how to choose with the keyboard
+and return focus to the draft after the decision. In the
+[composer](crates/castle_app/src/ui/coding/composer.rs), show shortcuts
+only when they apply. Preview the next queued message while running and
+let the whole list scroll in place when paused.
+
 ## Touch navigation
 
 - On iPhone, put a named Back button or the destination menu in the

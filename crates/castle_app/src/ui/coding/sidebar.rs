@@ -12,7 +12,10 @@ use crate::{
         icons::{glyph, icon, motion::disclosure},
     },
 };
-use gpui::{Anchor, AnyElement, Div, FontWeight, Role, SharedString, Stateful, div, rgb};
+use gpui::{
+    Anchor, AnyElement, Div, FontWeight, HighlightStyle, Role, SharedString, Stateful, StyledText,
+    div, rgb,
+};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu};
 use std::path::Path;
 
@@ -264,12 +267,12 @@ impl CastleApp {
             _ => id.clone(),
         };
         // A hidden thread still has to be able to ask for attention.
-        let (status, color) = indices
+        let (status, tone) = indices
             .iter()
             .map(|&index| &coding.threads[index])
             .filter(|t| collapsed && (t.waiting() || t.busy() || t.unread))
             .min_by_key(|t| (!t.waiting(), !t.busy()))
-            .map_or(("", MUTED), |t| t.status(cx));
+            .map_or(("", StatusTone::Neutral), |t| t.status(cx));
         let contains_selected = indices.contains(&coding.selected);
         let group = SharedString::from(format!("{id}-group"));
         let end = if status.is_empty() {
@@ -278,7 +281,7 @@ impl CastleApp {
         } else {
             div()
                 .debug_selector(|| "code-project-status".into())
-                .text_color(rgb(color))
+                .text_color(rgb(tone.ink(false)))
                 .child(status)
         };
         div()
@@ -339,10 +342,10 @@ impl CastleApp {
         let removing = checkout
             .as_ref()
             .is_some_and(|path| coding.projects.removing.contains(path));
-        let status = if removing {
-            "Removing…"
+        let (status, tone) = if removing {
+            ("Removing…", StatusTone::Progress)
         } else {
-            thread.status(cx).0
+            thread.status(cx)
         };
         let label = thread.list_title(cx);
         let branch = coding
@@ -357,6 +360,7 @@ impl CastleApp {
         } else {
             thread.going_on(cx)
         };
+        let status_len = going.as_ref().map_or(0, String::len);
         let detail = [
             going,
             mixed.then(|| thread.agent.name().to_owned()),
@@ -392,6 +396,8 @@ impl CastleApp {
             MENU_ROOM
         } - 8.;
         let running = thread.busy() && !thread.waiting();
+        let attention = running || thread.waiting() || thread.unread;
+        let color = tone.ink(on_white);
         let row = div()
             .id(("code-thread", index))
             .debug_selector(move || format!("code-thread-{index}"))
@@ -421,19 +427,22 @@ impl CastleApp {
                     .text_ellipsis()
                     .text_color(rgb(title)),
             )
-            .when(!detail.is_empty() || worktree || running, |thread| {
+            .when(!detail.is_empty() || worktree || attention, |thread| {
+                // Only the status is colored. Agent and branch stay quiet, even
+                // when the entire line has to truncate together.
+                let highlight = (status_len > 0)
+                    .then(|| (0..status_len, HighlightStyle::color(rgb(color).into())));
                 let words = div()
                     .min_w_0()
                     .flex_1()
                     .truncate()
                     .figures()
-                    .child(detail.clone());
+                    .child(StyledText::new(detail).with_highlights(highlight));
                 let worktree = worktree.then(|| {
                     worktree_mark(format!("code-thread-worktree-{index}"))
                         .text_size(px(12.5))
                         .text_color(rgb(faint))
                 });
-                let color = if on_white { INK } else { QUIET };
                 thread.child(
                     row()
                         .min_h(px(18.))
@@ -442,7 +451,7 @@ impl CastleApp {
                         .text_color(rgb(faint))
                         .child(words)
                         .children(worktree)
-                        .children(running.then(|| mark(true, color))),
+                        .children(attention.then(|| mark(running, color))),
                 )
             })
             .on_click(cx.listener(move |app, _, window, cx| {

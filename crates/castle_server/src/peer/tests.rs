@@ -155,6 +155,7 @@ async fn pair_from_loopback_sync_over_iroh_reconnect_and_revoke() -> Result<()> 
                 // Resume the same view after the direct connection goes away.
                 let current = watch_agents(&phone, &inbox.0, &mut inbox.1, Some(revision))?;
                 assert_ne!(current, revision);
+                queue_followup(&phone, &mut inbox.1)?;
                 let change = castle_sync::Change {
                     operation: "b".repeat(32),
                     identity: "c".repeat(32),
@@ -243,8 +244,10 @@ fn watch_agents(
             .context("missing Agents request")?;
         call.respond(|_, revision| {
             Reply::Snapshot(Box::new(Snapshot {
+                accepts_context: true,
+                catalog: Some(vec![]),
                 revision,
-                access: Access::View,
+                access: Access::Control,
                 grant: "one".into(),
                 folder: "Example".into(),
                 ticket: "ticket".into(),
@@ -257,7 +260,73 @@ fn watch_agents(
         let Reply::Snapshot(view) = view.join().unwrap()? else {
             anyhow::bail!("missing view")
         };
+        assert!(view.catalog.is_some() && view.accepts_context);
         Ok(view.revision)
+    })
+}
+
+/// Exercise a model-specific follow-up on the relay path. The revision
+/// assertion in the caller also verifies that only the note entered sync.
+fn queue_followup(
+    phone: &Client,
+    inbox: &mut tokio::sync::mpsc::Receiver<AgentCall>,
+) -> Result<()> {
+    use castle_sync::agents::{Action, ChatAction, Choice, ContextKind, Record, Reply, Request};
+    std::thread::scope(|scope| {
+        let response = scope.spawn(|| {
+            phone.call::<Reply>(&Rpc::AgentsV1 {
+                request: Request::Act {
+                    ticket: "ticket".into(),
+                    action: Action::Chat {
+                        thread: "work".into(),
+                        turn: "current".into(),
+                        command: ChatAction::Queue {
+                            prompt: "Check changes".into(),
+                            records: vec![Record {
+                                kind: ContextKind::Task,
+                                title: "Check sidebar".into(),
+                                text: "Verify filtering".into(),
+                            }],
+                            choice: Some(Choice {
+                                model: "test".into(),
+                                effort: Some("high".into()),
+                            }),
+                        },
+                    },
+                },
+            })
+        });
+        let call = tokio::runtime::Handle::current()
+            .block_on(async { tokio::time::timeout(Duration::from_secs(5), inbox.recv()).await })?
+            .context("missing Agents follow-up")?;
+        call.respond(|request, _| {
+            let Request::Act {
+                ticket,
+                action:
+                    Action::Chat {
+                        thread,
+                        turn,
+                        command:
+                            ChatAction::Queue {
+                                prompt,
+                                choice: Some(choice),
+                                records,
+                            },
+                    },
+            } = request
+            else {
+                panic!("unexpected command")
+            };
+            assert_eq!(ticket, "ticket");
+            assert_eq!(turn, "current");
+            assert_eq!(prompt, "Check changes");
+            assert!(matches!(records.as_slice(), [Record {kind:ContextKind::Task, title, text}] if title == "Check sidebar" && text == "Verify filtering"));
+            assert_eq!(choice.model, "test");
+            assert_eq!(choice.effort.as_deref(), Some("high"));
+            Reply::Accepted { thread }
+        });
+        assert!(matches!(response.join().unwrap()?,Reply::Accepted{thread} if thread=="work"));
+        Ok(())
     })
 }
 

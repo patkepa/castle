@@ -25,6 +25,16 @@ pub struct AgentCall {
     revision: u64,
 }
 
+/// A follow-up can outlive the request that queued it. Never authorize it
+/// with a later grant, even one issued to the same device.
+pub struct AgentLease(watch::Receiver<bool>);
+
+impl AgentLease {
+    pub fn active(&self) -> bool {
+        !*self.0.borrow() && self.0.has_changed().is_ok()
+    }
+}
+
 impl AgentCall {
     pub fn request(&self) -> &Request {
         &self.request
@@ -40,17 +50,25 @@ impl AgentCall {
 
 impl DesktopHost {
     pub fn share_agents(&self, device: String) -> mpsc::Receiver<AgentCall> {
+        self.share_agents_with_lease(device).0
+    }
+
+    pub fn share_agents_with_lease(
+        &self,
+        device: String,
+    ) -> (mpsc::Receiver<AgentCall>, AgentLease) {
         let (calls, inbox) = mpsc::channel(4);
+        let (revoked, lease) = watch::channel(false);
         let grant = Arc::new(Grant {
             calls,
             // An old watch cursor must not match after access is replaced.
             revision: watch::channel(getrandom::u64().unwrap_or_default()).0,
-            revoked: watch::channel(false).0,
+            revoked,
         });
         if let Some(old) = self.agents.0.lock().unwrap().insert(device, grant) {
             old.revoked.send_replace(true);
         }
-        inbox
+        (inbox, AgentLease(lease))
     }
 
     pub fn unshare_agents(&self, device: &str) {
@@ -133,5 +151,24 @@ impl Grant {
             Ok(Ok(reply)) => reply,
             _ => Reply::Unavailable,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replacing_or_revoking_a_device_permanently_invalidates_its_queue_lease() {
+        let host = DesktopHost::new(std::path::PathBuf::new());
+        let (_calls, first) = host.share_agents_with_lease("phone".into());
+        let (_other, tablet) = host.share_agents_with_lease("tablet".into());
+        assert!(first.active());
+        let (_new, second) = host.share_agents_with_lease("phone".into());
+        assert!(!first.active() && second.active());
+        host.unshare_agents("phone");
+        assert!(!second.active() && tablet.active());
+        host.agents.clear();
+        assert!(!tablet.active());
     }
 }

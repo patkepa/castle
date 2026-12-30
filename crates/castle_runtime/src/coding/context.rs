@@ -4,13 +4,29 @@ use super::Attachment;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ContextKind {
-    Task,
-    Canvas,
-    Note,
-    Event,
-    Person,
+pub use crate::agents::ContextKind;
+use crate::agents::Record;
+
+impl Attachment {
+    pub fn record(&self) -> Option<Record> {
+        let Self::Castle(item) = self else {
+            return None;
+        };
+        Some(Record {
+            kind: item.kind,
+            title: item.title.clone(),
+            text: item.text.clone(),
+        })
+    }
+
+    pub fn from_record(id: String, record: Record) -> Self {
+        Self::Castle(std::sync::Arc::new(CastleContext::new(
+            id,
+            record.kind,
+            record.title,
+            record.text,
+        )))
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]

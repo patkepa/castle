@@ -213,7 +213,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new(
             "enter",
             OpenSelected,
-            Some("Castle && !CastleAgentApproval"),
+            Some("Castle && !CastleAgentApproval && !CastleChatMessage"),
         ),
         KeyBinding::new("shift-f10", OpenLibraryContext, Some(FOCUS_REGION_CONTEXT)),
         KeyBinding::new("menu", OpenLibraryContext, Some(FOCUS_REGION_CONTEXT)),

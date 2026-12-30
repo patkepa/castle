@@ -88,6 +88,10 @@ pub(in crate::ui) struct Metrics {
     pub controls_fill_width: bool,
     /// Height of a row listing a related task, and of a picker choice.
     pub task_relation_row: Pixels,
+    /// The copy target beside a chat message.
+    pub message_action: Pixels,
+    /// Diff headers, review and attachment controls in the composer.
+    pub review_action: Pixels,
     pub canvas_action: Pixels,
     pub sidebar_row: Pixels,
     /// A row of a menu that opens above the page.
@@ -113,6 +117,8 @@ const DESKTOP_METRICS: Metrics = Metrics {
     editor_bottom: rems(1.5),
     controls_fill_width: false,
     task_relation_row: px(28.),
+    message_action: px(32.),
+    review_action: px(28.),
     canvas_action: px(32.),
     sidebar_row: px(30.),
     menu_row: px(34.),
@@ -123,6 +129,8 @@ const TABLET_METRICS: Metrics = Metrics {
     sidebar_row: px(44.),
     menu_row: px(44.),
     task_relation_row: px(44.),
+    message_action: px(44.),
+    review_action: px(44.),
     canvas_action: px(44.),
     course: px(44.),
     ..DESKTOP_METRICS
@@ -145,6 +153,8 @@ const PHONE_METRICS: Metrics = Metrics {
     editor_bottom: rems(0.5),
     controls_fill_width: true,
     task_relation_row: px(44.),
+    message_action: px(44.),
+    review_action: px(44.),
     canvas_action: px(44.),
     sidebar_row: px(44.),
     menu_row: px(44.),
@@ -155,6 +165,8 @@ const PHONE_METRICS: Metrics = Metrics {
 #[derive(Debug)]
 pub(in crate::ui) struct Policy {
     pub remote_agents: bool,
+    /// Secondary actions can wait for pointer hover or keyboard focus.
+    pub hover_actions: bool,
     /// Tasks open on Today and the calendar on the day, rather than all tasks
     /// and the week.
     pub starts_on_today: bool,
@@ -181,6 +193,7 @@ pub(in crate::ui) struct Policy {
 
 const DESKTOP_POLICY: Policy = Policy {
     remote_agents: false,
+    hover_actions: true,
     starts_on_today: false,
     confirms_task_delete: true,
     task_toasts: false,
@@ -195,6 +208,7 @@ const DESKTOP_POLICY: Policy = Policy {
 
 const TABLET_POLICY: Policy = Policy {
     remote_agents: true,
+    hover_actions: false,
     requests_virtual_keyboard: true,
     hold_to_move_tools: true,
     hold_to_move_events: true,
@@ -204,6 +218,7 @@ const TABLET_POLICY: Policy = Policy {
 
 const PHONE_POLICY: Policy = Policy {
     remote_agents: true,
+    hover_actions: false,
     starts_on_today: true,
     confirms_task_delete: false,
     task_toasts: true,

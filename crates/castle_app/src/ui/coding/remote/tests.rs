@@ -31,7 +31,7 @@ fn remote_agents_share_live_turns_without_replaying_or_using_the_mac_draft(
         let mut tablet = grant(app, Access::Approve);
         let mut viewer = grant(app, Access::View);
         app.coding.current_mut().set_draft("Private draft".into(), window, cx);
-        let start = Command::Start { agent: "Codex".into(), prompt: "Check the tests".into() };
+        let start = Command::Start { agent: "Codex".into(), prompt: "Check the tests".into(),choice:None,records:vec![] };
         assert!(matches!(viewer.handle(app, action(&viewer, start.clone()), 1, None, window, cx), Reply::Rejected(_)));
         let request = action(&phone, start);
         let Reply::Accepted { thread } = phone.handle(app, request.clone(), 1, None, window, cx) else { panic!("Start failed") };
@@ -71,7 +71,7 @@ fn remote_agents_share_live_turns_without_replaying_or_using_the_mac_draft(
         assert!(matches!(app.coding.commands.last(), Some(Action::Answer { request: 124, .. })));
         app.coding.current_mut().update(Update::Finished(None));
         app.coding.current_mut().permissions = Permissions::FullAccess;
-        let send = Command::Send { thread: thread.clone(), turn: turn.clone(), prompt: "Fix it".into() };
+        let send = Command::Send { thread: thread.clone(), turn: turn.clone(), prompt: "Fix it".into(),choice:None,records:vec![] };
         assert!(matches!(phone.handle(app, action(&phone, send), 4, None, window, cx), Reply::Accepted { .. }));
         assert!(matches!(app.coding.commands.last(), Some(Action::Send { permissions: Permissions::Workspace, .. })));
         assert_eq!(app.coding.current().permissions, Permissions::FullAccess);
@@ -136,6 +136,120 @@ fn remote_agents_hide_other_accounts_and_checkouts_and_require_complete_previews
                 Reply::NoAccess
             ));
         })
+    });
+    session.shutdown();
+}
+
+#[gpui::test]
+fn remote_agents_validate_models_and_keep_tools_and_followups_scoped(
+    cx: &mut gpui::TestAppContext,
+) {
+    use agents::{ChatAction, Choice, LineInfo};
+    let temp = tempfile::tempdir().unwrap();
+    let (app, cx, session) = open_example(cx, temp.path(), |_| {});
+    cx.update(|window, cx| app.update(cx, |app, cx| {
+        let mut phone = grant(app, Access::Control);
+        let mut other = grant(app, Access::Approve);
+        let mut viewer = grant(app, Access::View);
+        app.coding.codex.models[0].efforts = vec!["high".into()];
+        let note = agents::Record {kind:ContextKind::Note,title:"Review".into(),text:"Private notes".into()};
+        let start = |effort: &str| Command::Start {
+            agent: "Codex".into(), prompt: "Check changes".into(),
+            records:vec![note.clone()], choice: Some(Choice {model:"test".into(), effort:Some(effort.into())}),
+        };
+        let count = app.coding.threads.len();
+        assert!(matches!(phone.handle(app,action(&phone,start("invalid")),1,None,window,cx),Reply::Rejected(_)));
+        let mut oversized = start("high");
+        if let Command::Start {records,..} = &mut oversized {records[0].text = "x".repeat(agents::Record::MAX_BYTES+1);}
+        assert!(matches!(phone.handle(app,action(&phone,oversized),1,None,window,cx),Reply::Rejected(_)));
+        assert_eq!(app.coding.threads.len(), count);
+        let Reply::Accepted { thread } = phone.handle(app,action(&phone,start("high")),1,None,window,cx) else {panic!()};
+        assert!(matches!(app.coding.commands.last(),Some(Action::Send {options,permissions:Permissions::Workspace,..})
+            if options.effort.as_deref()==Some("high") && options.attachments[0].record().as_ref()==Some(&note)));
+        let t = &mut app.coding.threads[count];
+        let turn = t.remote_turn.clone();
+        let chat = |command| Command::Chat {thread:thread.clone(),turn:turn.clone(),command};
+        let last = t.turns.last_mut().unwrap();
+        last.plan.push(("Run tests".into(),"inProgress".into()));
+        last.items.push(Item { id:"checks".into(), content:Content::Activity {
+            kind:castle_runtime::coding::StepKind::Command, label:"Running · cargo test".into(),
+            detail:"✅".repeat(9000), diff:false,
+        }});
+        let queue = chat(ChatAction::Queue {prompt:"Next step".into(),choice:None,records:vec![note.clone()]});
+        assert!(matches!(viewer.handle(app,action(&viewer,queue.clone()),2,None,window,cx),Reply::Rejected(_)));
+        let request = action(&phone,queue);
+        assert!(matches!(phone.handle(app,request.clone(),2,None,window,cx),Reply::Accepted{..}));
+        assert!(matches!(phone.handle(app,request,2,None,window,cx),Reply::Rejected(_)));
+        let read = |grant:&Grant, app:&CastleApp| {
+            let Reply::Snapshot(view) = grant.snapshot(&app.coding,Some(thread.clone()),3,false) else {panic!()};
+            view.selected.unwrap().chat.unwrap()
+        };
+        let snapshot = read(&phone,app);
+        assert_eq!(snapshot.queue.len(),1);
+        assert_eq!(snapshot.queue[0].records,std::slice::from_ref(&note));
+        let Reply::Snapshot(other_view) = other.snapshot(&app.coding,Some(thread.clone()),3,false) else {panic!()};
+        assert!(other_view.accepts_context);
+        assert!(!serde_json::to_string(&other_view).unwrap().contains(&note.text));
+        assert!(matches!(&snapshot.lines[0],LineInfo::Prompt{plan,..} if plan[0].0=="Run tests"));
+        assert!(matches!(&snapshot.lines[1],LineInfo::Step{detail,kind:agents::StepKind::Command,..}
+            if detail.ends_with("[continued on Mac]") && detail.len()<17*1024));
+        assert!(read(&other,app).queue.is_empty());
+        let remove = chat(ChatAction::Remove { id:snapshot.queue[0].id.clone() });
+        assert!(matches!(other.handle(app,action(&other,remove.clone()),3,None,window,cx),Reply::Rejected(_)));
+        assert!(matches!(phone.handle(app,action(&phone,remove),3,None,window,cx),Reply::Accepted{..}));
+        let steer = chat(ChatAction::Steer {prompt:"Use the small suite".into(),records:vec![note.clone()]});
+        app.coding.threads[count].permissions = Permissions::FullAccess;
+        assert!(matches!(phone.handle(app,action(&phone,steer.clone()),4,None,window,cx),Reply::Rejected(_)));
+        app.coding.threads[count].permissions = Permissions::Workspace;
+        assert!(matches!(phone.handle(app,action(&phone,steer),4,None,window,cx),Reply::Accepted{..}));
+        assert!(matches!(app.coding.commands.last(),Some(Action::Steer {attachments,..}) if attachments[0].record().as_ref()==Some(&note)));
+        let t = &mut app.coding.threads[count];
+        t.update(Update::Finished(None));
+        t.id = Some("session".into());
+        let pin = chat(ChatAction::Pin {pinned:true});
+        assert!(matches!(phone.handle(app,action(&phone,pin.clone()),5,None,window,cx),Reply::Accepted{..}));
+        assert!(app.coding.pinned(&app.coding.threads[count]));
+        app.coding.threads[count].started_turn("Later".into(),None);
+        assert!(matches!(phone.handle(app,action(&phone,pin),6,None,window,cx),Reply::Rejected(_)));
+    }));
+    session.shutdown();
+}
+
+#[gpui::test]
+fn remote_agents_recheck_the_original_grant_after_preparing_a_queued_send(
+    cx: &mut gpui::TestAppContext,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let (app, cx, session) = open_example(cx, temp.path(), |_| {});
+    app.update(cx, |app,cx| {
+        let g = grant(app,Access::Control);
+        let device = "tablet".to_owned();
+        let host = app.launcher.host.clone();
+        let (_calls, lease) = host.share_agents_with_lease(device.clone());
+        app.coding.shares.insert(device.clone(),Share {
+            grant:g.id.clone(), folder:g.folder.clone(), owners:g.owners.clone(), device:device.clone(),
+            host:host.clone(), access:g.access, lease, _task:gpui::Task::ready(()),
+        });
+        let index = app.coding.selected;
+        app.coding.current_mut().started_turn("Start".into(),None);
+        app.coding.current_mut().permissions = Permissions::FullAccess;
+        for prompt in ["Sent", "Preparing", "Waiting"] {
+            g.chat(&mut app.coding,index,agents::ChatAction::Queue {prompt:prompt.into(),choice:None,records:vec![]},cx).unwrap();
+        }
+        let dispatch = |coding:&mut Coding| {
+            let t = coding.current_mut();
+            t.activity = Activity::Preparing;
+            let msg = t.queue.pop_front().unwrap();
+            coding.dispatch_remote_queue(index,msg,None);
+        };
+        dispatch(&mut app.coding);
+        assert!(matches!(app.coding.commands.as_slice(), [Action::Send {prompt,permissions:Permissions::Workspace,..}] if prompt=="Sent"));
+        let _replacement = host.share_agents(device.clone());
+        dispatch(&mut app.coding);
+        app.coding.retire_remote_queue();
+        assert_eq!(app.coding.commands.len(),1);
+        assert!(app.coding.current().queue.is_empty());
+        assert_eq!(app.coding.current().permissions,Permissions::FullAccess);
     });
     session.shutdown();
 }

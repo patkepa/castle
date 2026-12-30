@@ -1,6 +1,8 @@
 //! The Mac window owns both local and remote turns. All actions run on its
 //! foreground executor, including validation against the current CLI request.
+mod chat;
 mod snapshot;
+use chat::options;
 
 use super::*;
 use castle_runtime::agents::{self, Access, Action as Command, Pending, Reply, Request};
@@ -16,7 +18,10 @@ pub(super) fn id() -> String {
 pub(super) struct Share {
     device: String,
     host: DesktopHost,
-    path: PathBuf,
+    grant: String,
+    lease: castle_server::AgentLease,
+    folder: Workspace,
+    owners: HashMap<Agent, String>,
     access: Access,
     _task: gpui::Task<()>,
 }
@@ -59,7 +64,7 @@ impl CastleApp {
                 .child(format!(
                     "{} · {}",
                     label(share.access),
-                    share.path.display()
+                    share.folder.path().display()
                 ))
                 .child(
                     Button::new("agents-unshare")
@@ -99,7 +104,7 @@ impl CastleApp {
             .collect::<Vec<_>>()
             .join(" and ");
         view = view.child(format!("Share open and new {names} threads in {}", folder.path().display()))
-            .child(div().text_sm().child("View includes messages and changes. Control can run commands and modify files with your agent’s permissions. Approval also lets this device authorize requests. Access ends when this window closes or hosting stops."));
+            .child(div().text_sm().child("View includes messages, tool output and changes. Control can send and queue work, steer, rename and archive threads. Agents can run commands and edit files with default permissions. Approval also lets this device authorize requests. Access ends when this window closes or hosting stops."));
         let mut row = div().flex().flex_wrap().gap_2();
         for (i, access) in [Access::View, Access::Control, Access::Approve]
             .into_iter()
@@ -133,8 +138,10 @@ impl CastleApp {
     ) {
         self.coding.shares.remove(&device);
         let host = self.launcher.host.clone();
-        let mut calls = host.share_agents(device.clone());
-        let path = grant.folder.path().to_owned();
+        let (mut calls, lease) = host.share_agents_with_lease(device.clone());
+        let folder = grant.folder.clone();
+        let grant_id = grant.id.clone();
+        let owners = grant.owners.clone();
         let access = grant.access;
         let key = device.clone();
         let bg = cx.background_executor().clone();
@@ -177,7 +184,10 @@ impl CastleApp {
             device.clone(),
             Share {
                 device,
-                path,
+                grant: grant_id,
+                lease,
+                folder,
+                owners,
                 host,
                 access,
                 _task: task,
@@ -258,13 +268,20 @@ impl Grant {
         let coding = &mut app.coding;
         let mut created = false;
         let index = match &action {
-            Command::Start { agent, prompt } => {
+            Command::Start {
+                agent,
+                prompt,
+                choice,
+                records,
+            } => {
                 check_text(prompt)?;
                 let agent = Agent::ALL
                     .into_iter()
                     .find(|a| a.name() == agent)
                     .ok_or(STALE)?;
                 let thread = coding.new_thread_for(agent, Some(self.folder.clone()), window, cx);
+                agents::Record::validate(records)?;
+                options(coding, &thread, choice.as_ref())?;
                 if !self.contains(coding, &thread) || !self.can_send(coding, &thread) {
                     return Err(BUSY);
                 }
@@ -273,6 +290,7 @@ impl Grant {
                 coding.threads.len() - 1
             }
             Command::Send { thread, turn, .. }
+            | Command::Chat { thread, turn, .. }
             | Command::Stop { thread, turn }
             | Command::Decide { thread, turn, .. }
             | Command::Answer { thread, turn, .. } => coding
@@ -290,15 +308,27 @@ impl Grant {
         let key = t.key();
         let id = t.remote_id.clone();
         match action {
-            Command::Start { prompt, .. } | Command::Send { prompt, .. } => {
+            Command::Chat { command, .. } => self.chat(coding, index, command, cx)?,
+            Command::Start {
+                prompt,
+                choice,
+                records,
+                ..
+            }
+            | Command::Send {
+                prompt,
+                choice,
+                records,
+                ..
+            } => {
                 check_text(&prompt)?;
                 if !self.can_send(coding, t) {
                     return Err(BUSY);
                 }
                 // Never include the Mac's unsent draft, attachments, slash
                 // commands or review comments. Dispatch while the grant is live.
-                let mut options = t.options.clone();
-                options.attachments.clear();
+                let mut options = options(coding, t, choice.as_ref())?;
+                options.attachments = chat::attachments(records)?;
                 let action = Action::Send {
                     key,
                     folder: self.folder.clone(),
@@ -315,6 +345,12 @@ impl Grant {
                     return Err(BUSY);
                 }
                 let t = &mut coding.threads[index];
+                if let Some(choice) = choice
+                    && !t.has_composer_draft(cx)
+                {
+                    t.options.model = Some(choice.model);
+                    t.options.effort = choice.effort;
+                }
                 t.notice = None;
                 t.started_turn(prompt, baseline);
             }

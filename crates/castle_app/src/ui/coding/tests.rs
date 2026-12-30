@@ -29,7 +29,11 @@ pub(in crate::ui) fn project(
     let cache = root.join("cache");
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     fs::create_dir_all(source.join("notes")).unwrap();
-    fs::write(source.join("notes/plan.md"), "# Plan\n").unwrap();
+    fs::write(
+        source.join("notes/plan.md"),
+        "# Plan\n\nCheck sidebar search with an empty query and with a pinned thread.\n",
+    )
+    .unwrap();
     let (session, events) = LibrarySession::spawn(LibrarySessionOptions::new(
         import_test_project(&source),
         &repo,
@@ -96,7 +100,7 @@ fn code_window<'a>(
 }
 
 /// Real text shaping, so clicks land where they would in the app.
-fn native_text(cx: &mut gpui::TestAppContext) -> gpui::TestAppContext {
+pub(in crate::ui) fn native_text(cx: &mut gpui::TestAppContext) -> gpui::TestAppContext {
     #[cfg(target_os = "macos")]
     return gpui::TestAppContext::build_with_text_system(
         cx.dispatcher.clone(),

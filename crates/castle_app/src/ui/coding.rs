@@ -4,11 +4,13 @@
 mod actions;
 mod asks;
 mod attachments;
+pub(super) use attachments::Preview;
 mod changes;
-mod commands;
-mod composer;
+pub(super) mod commands;
+pub(super) mod composer;
 mod header;
 mod library;
+pub(super) use library::add_item;
 #[cfg(target_os = "macos")]
 mod open_in;
 mod panels;
@@ -16,23 +18,26 @@ pub(super) mod patch;
 mod permissions;
 mod project_menu;
 mod projects;
+mod queue;
 mod recovery;
 #[cfg(not(target_os = "ios"))]
 mod remote;
 mod repository;
 mod resume;
 mod review;
-mod settings;
+pub(super) use review::Review;
+pub(super) mod settings;
 mod sidebar;
 mod steps;
 mod suggestions;
+pub(super) use suggestions::Category;
 #[cfg(not(target_os = "ios"))]
 pub(super) mod terminal;
 mod thread_menu;
 mod titles;
 pub(super) mod transcript;
 mod usage;
-mod view;
+pub(super) mod view;
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -47,7 +52,19 @@ use gpui::{Context, Entity, Focusable, PathPromptOptions, ScrollHandle, Window, 
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 
 use super::{CastleApp, document_tabs::Document};
-use crate::route::Route;
+use crate::{route::Route, theme::StatusTone};
+
+/// Local turn results and the status strings sent to remote Agents.
+pub(super) fn agent_tone(status: &str) -> StatusTone {
+    match status {
+        "Needs input" => StatusTone::Waiting,
+        "Working" | "Busy" | "Stopping" => StatusTone::Progress,
+        "Done" => StatusTone::Success,
+        "Failed" => StatusTone::Danger,
+        "Stopped" => StatusTone::Inactive,
+        _ => StatusTone::Neutral,
+    }
+}
 
 /// One CLI's connection, and what belongs to the account it is signed in to.
 #[derive(Default)]
@@ -112,6 +129,10 @@ enum Connection {
 struct Message {
     prompt: String,
     options: Options,
+    /// Ephemeral (device grant, queue item). These messages must never
+    /// become local drafts or inherit local permissions after a restart.
+    #[serde(skip)]
+    remote: Option<(String, String)>,
     /// Only an explicit submission can start a Git command. Restored drafts
     /// contain its editable text and must be submitted again.
     #[serde(skip)]
@@ -191,8 +212,6 @@ struct Thread {
     id: Option<String>,
     model: String,
     turns: Vec<Turn>,
-    /// What is open in the transcript, by turn.
-    folds: HashSet<(usize, steps::Fold)>,
     transcript: transcript::Transcript,
     /// The message box had the focus before a request took its place.
     typing: bool,
@@ -309,7 +328,6 @@ impl Thread {
             id: None,
             model: String::new(),
             turns: vec![],
-            folds: HashSet::new(),
             transcript: Default::default(),
             typing: false,
             activity: Activity::Idle,
@@ -482,13 +500,19 @@ impl Thread {
         self.waiting() || matches!(self.activity, Activity::Resuming | Activity::Archiving)
     }
 
-    fn has_draft(&self, cx: &gpui::App) -> bool {
+    fn has_composer_draft(&self, cx: &gpui::App) -> bool {
         self.loading_context != 0
             || !self.draft.read(cx).value().is_empty()
             || !self.options.attachments.is_empty()
             || !self.review.is_empty(cx)
-            || !self.queue.is_empty()
-            || self.steering.is_some()
+    }
+
+    fn has_draft(&self, cx: &gpui::App) -> bool {
+        self.has_composer_draft(cx) || !self.queue.is_empty() || self.steering.is_some()
+    }
+
+    fn interrupted_draft(&self, cx: &gpui::App) -> bool {
+        self.typing && self.has_composer_draft(cx)
     }
 
     fn can_change(&self) -> bool {
@@ -513,7 +537,6 @@ impl Thread {
                 if let Some(history) = history {
                     self.transcript.replace(history.len());
                     self.turns = history;
-                    self.folds.clear();
                     self.activity = Activity::Idle;
                 }
             }
@@ -523,7 +546,6 @@ impl Thread {
                 }
                 self.transcript.replace(history.len());
                 self.turns = history;
-                self.folds.clear();
             }
             Update::Earlier(mut turns) => {
                 let loaded: HashSet<_> =
@@ -533,8 +555,6 @@ impl Thread {
                 self.transcript.prepend(added);
                 turns.append(&mut self.turns);
                 self.turns = turns;
-                let folds = std::mem::take(&mut self.folds).into_iter();
-                self.folds = folds.map(|(turn, fold)| (turn + added, fold)).collect();
                 return;
             }
             Update::OlderCursor(cursor) => {
@@ -1343,6 +1363,9 @@ impl CastleApp {
     }
 
     pub(super) fn search_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.policy().remote_agents {
+            return self.remote_search(window, cx);
+        }
         if self.coding.ready()
             && let Some(t) = self.coding.threads.get(self.coding.selected)
             && t.folder.is_some()

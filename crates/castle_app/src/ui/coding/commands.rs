@@ -3,8 +3,8 @@ use super::*;
 use castle_runtime::coding::{BranchReview, git};
 use settings::Setting;
 
-pub(super) const REVIEW: &str = "/review";
-pub(super) const COMMIT: &str = "/commit";
+pub(in crate::ui) const REVIEW: &str = "/review";
+pub(in crate::ui) const COMMIT: &str = "/commit";
 
 pub(super) const COMMANDS: &[(&str, &str)] = &[
     (REVIEW, "Review changes against a branch"),
@@ -20,17 +20,18 @@ pub(super) const COMMANDS: &[(&str, &str)] = &[
     ("/compact", "Compact this conversation"),
 ];
 
-pub(super) enum LocalCommand<'a> {
+pub(in crate::ui) enum LocalCommand<'a> {
     Setting(Setting, &'a str),
-    Panel(Panel),
+    Settings,
+    Changes,
     Compact,
 }
 
 impl<'a> LocalCommand<'a> {
-    pub(super) fn parse(text: &'a str) -> Option<Self> {
+    pub(in crate::ui) fn parse(text: &'a str) -> Option<Self> {
         match text {
-            "/settings" => Some(Self::Panel(Panel::Settings)),
-            "/diff" => Some(Self::Panel(Panel::Changes)),
+            "/settings" => Some(Self::Settings),
+            "/diff" => Some(Self::Changes),
             "/compact" => Some(Self::Compact),
             _ => Setting::parse(text).map(|(setting, query)| Self::Setting(setting, query)),
         }
@@ -38,7 +39,7 @@ impl<'a> LocalCommand<'a> {
 }
 
 /// Only a single Git ref can follow /review. Leave prose and paths alone.
-pub(super) fn branch_query(text: &str) -> Option<&str> {
+pub(in crate::ui) fn branch_query(text: &str) -> Option<&str> {
     let query = text.strip_prefix(REVIEW)?.strip_prefix(' ')?.trim_start();
     (!query.contains(char::is_whitespace)).then_some(query)
 }
@@ -90,6 +91,7 @@ impl Thread {
             prompt: text.to_owned(),
             options,
             command: Some(command),
+            remote: None,
         })
     }
 }

@@ -54,9 +54,9 @@ struct Editor {
     index: Option<usize>,
 }
 
-pub(super) struct Review {
-    pub comments: Vec<Comment>,
-    pub diff: Entity<DiffState>,
+pub(in crate::ui) struct Review {
+    pub(super) comments: Vec<Comment>,
+    pub(in crate::ui) diff: Entity<DiffState>,
     /// Files that have been shown, and so keep the state they were left in.
     seen: HashSet<SharedString>,
     editor: Option<Editor>,
@@ -180,7 +180,7 @@ impl Thread {
 }
 
 impl Review {
-    pub(super) fn new(window: &mut Window, cx: &mut Context<CastleApp>) -> Self {
+    pub(in crate::ui) fn new(window: &mut Window, cx: &mut Context<CastleApp>) -> Self {
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 6)
@@ -189,7 +189,7 @@ impl Review {
                 .placeholder("What should change here?")
         });
         cx.subscribe(&input, |app, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
+            if matches!(event, InputEvent::Change) && !app.policy().remote_agents {
                 app.coding.dirty = true;
             }
             cx.notify();
@@ -211,7 +211,7 @@ impl Review {
         }
     }
 
-    fn show(&mut self, files: Vec<DiffFile>, cx: &mut App) {
+    pub(in crate::ui) fn show(&mut self, files: Vec<DiffFile>, cx: &mut App) {
         let paths: HashSet<_> = files.iter().map(|file| file.path().clone()).collect();
         let large: Vec<_> = files
             .iter()
@@ -296,12 +296,12 @@ impl Review {
         comments
     }
 
-    pub(super) fn is_empty(&self, cx: &App) -> bool {
+    pub(in crate::ui) fn is_empty(&self, cx: &App) -> bool {
         self.comments.is_empty() && self.typed(cx).is_none()
     }
 
     /// Keeps what was typed. An emptied comment goes back to its saved text.
-    fn save(&mut self, cx: &App) {
+    pub(in crate::ui) fn save(&mut self, cx: &App) {
         self.comments = self.pending(cx);
         self.editor = None;
     }
@@ -323,10 +323,22 @@ impl Review {
         }
     }
 
-    pub(super) fn clear(&mut self) {
+    pub(in crate::ui) fn clear(&mut self) {
         self.comments.clear();
         self.editor = None;
         self.reveal.set(false);
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    pub(in crate::ui) fn type_comment(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<CastleApp>,
+    ) {
+        self.input
+            .update(cx, |input, cx| input.set_value(text, window, cx));
+        self.save(cx);
     }
 
     fn editing(&self, target: &Target) -> bool {
@@ -337,8 +349,14 @@ impl Review {
 impl Thread {
     /// The next message as Codex will read it, with any comments below the note.
     pub(super) fn message_text(&self, cx: &App) -> String {
-        let mut text = self.draft.read(cx).value().trim().to_owned();
-        let comments = self.review.pending(cx);
+        self.review.message_text(&self.draft.read(cx).value(), cx)
+    }
+}
+
+impl Review {
+    pub(in crate::ui) fn message_text(&self, draft: &str, cx: &App) -> String {
+        let mut text = draft.trim().to_owned();
+        let comments = self.pending(cx);
         if !comments.is_empty() {
             if !text.is_empty() {
                 text.push_str("\n\n");
@@ -353,13 +371,37 @@ impl Thread {
 }
 
 impl CastleApp {
+    pub(super) fn editable_review(&self) -> Option<&Review> {
+        if self.policy().remote_agents {
+            self.remote_agents.editable_review()
+        } else {
+            self.coding
+                .threads
+                .get(self.coding.selected)
+                .map(|t| &t.review)
+        }
+    }
+
+    fn editable_review_mut(&mut self) -> Option<&mut Review> {
+        if self.policy().remote_agents {
+            self.remote_agents.editable_review_mut()
+        } else {
+            self.coding
+                .threads
+                .get_mut(self.coding.selected)
+                .map(|t| &mut t.review)
+        }
+    }
+
     pub(super) fn comment_on(
         &mut self,
         target: Target,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let review = &self.coding.current().review;
+        let Some(review) = self.editable_review() else {
+            return;
+        };
         if review.editing(&target) {
             window.focus(&review.input.focus_handle(cx), cx);
         } else {
@@ -374,7 +416,9 @@ impl CastleApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let review = &mut self.coding.current_mut().review;
+        let Some(review) = self.editable_review_mut() else {
+            return;
+        };
         review.save(cx);
         let text = index.map_or_else(String::new, |i| review.comments[i].text.clone());
         review.editor = Some(Editor { target, index });
@@ -389,13 +433,16 @@ impl CastleApp {
     }
 
     /// Starts a comment on the lines chosen in the diff.
-    pub(super) fn comment_on_lines(
+    pub(in crate::ui) fn comment_on_lines(
         &mut self,
         range: &DiffLineRange,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let diff = self.coding.current().review.diff.clone();
+        let Some(review) = self.editable_review() else {
+            return;
+        };
+        let diff = review.diff.clone();
         let Some(lines) = Lines::new(range, diff.read(cx).files()) else {
             return;
         };
@@ -409,11 +456,16 @@ impl CastleApp {
 
     /// Reopens a saved comment, along with the file it belongs to.
     fn edit_comment(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let t = self.coding.current_mut();
-        let Some(comment) = t.review.comments.get(index) else {
+        let Some(comment) = self.editable_review().and_then(|r| r.comments.get(index)) else {
             return;
         };
         let target = comment.target.clone();
+        if self.policy().remote_agents {
+            self.show_remote_review(cx);
+            self.open_comment(target, Some(index), window, cx);
+            return;
+        }
+        let t = self.coding.current_mut();
         if t.panel != Panel::Changes {
             t.panel = Panel::Changes;
             t.repo.refresh = true;
@@ -430,12 +482,17 @@ impl CastleApp {
     }
 
     fn save_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.coding.current_mut().review.save(cx);
+        let Some(review) = self.editable_review_mut() else {
+            return;
+        };
+        review.save(cx);
         self.leave_comment(window, cx);
     }
 
     fn delete_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let review = &mut self.coding.current_mut().review;
+        let Some(review) = self.editable_review_mut() else {
+            return;
+        };
         if let Some(index) = review.editor.take().and_then(|e| e.index) {
             review.comments.remove(index);
         }
@@ -443,16 +500,18 @@ impl CastleApp {
     }
 
     pub(super) fn cancel_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.coding.current_mut().review.editor = None;
+        let Some(review) = self.editable_review_mut() else {
+            return;
+        };
+        review.editor = None;
         self.leave_comment(window, cx);
     }
 
     /// Abandons a comment only when Escape was pressed in it.
     pub(super) fn escape_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let threads = &self.coding.threads;
-        let typing = threads.get(self.coding.selected).is_some_and(|t| {
-            t.review.editor.is_some() && t.review.input.focus_handle(cx).is_focused(window)
-        });
+        let typing = self
+            .editable_review()
+            .is_some_and(|r| r.editor.is_some() && r.input.focus_handle(cx).is_focused(window));
         if typing {
             self.cancel_comment(window, cx);
         }
@@ -462,18 +521,26 @@ impl CastleApp {
     // Focus the page rather than the composer, so that a second Return cannot
     // send the review before it is finished.
     fn leave_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.coding.current().page_focus, cx);
-        self.coding.dirty = true;
+        if self.policy().remote_agents {
+            self.focus_shell(window, cx);
+        } else {
+            window.focus(&self.coding.current().page_focus, cx);
+            self.coding.dirty = true;
+        }
         cx.notify();
     }
 
-    pub(super) fn code_comment_chips(&self, t: &Thread, cx: &mut Context<Self>) -> Vec<Button> {
+    pub(super) fn code_comment_chips(
+        &self,
+        review: &Review,
+        cx: &mut Context<Self>,
+    ) -> Vec<Button> {
         let chip = |(i, comment): (usize, &Comment)| {
             let label = comment.target.short_label();
             toolbar_button(("code-comment-chip", i))
                 .debug_selector(move || format!("code-comment-chip-{i}"))
                 .max_w(px(210.))
-                .h(px(28.))
+                .h(self.metrics().review_action)
                 .rounded(px(5.))
                 .bg(rgba(TINT))
                 .accessibility_label(format!("Edit comment on {label}"))
@@ -489,13 +556,12 @@ impl CastleApp {
                 )
                 .on_click(cx.listener(move |app, _, window, cx| app.edit_comment(i, window, cx)))
         };
-        t.review.comments.iter().enumerate().map(chip).collect()
+        review.comments.iter().enumerate().map(chip).collect()
     }
 
     /// Every comment with its place in the diff. The last may be the editor,
     /// which has no index.
-    pub(super) fn placed_comments(&self, t: &Thread) -> Vec<(Option<usize>, Place)> {
-        let review = &t.review;
+    pub(super) fn placed_comments(&self, review: &Review) -> Vec<(Option<usize>, Place)> {
         let editing = review.editor.as_ref().and_then(|e| e.index);
         let saved = review.comments.iter().enumerate();
         saved
@@ -513,14 +579,14 @@ impl CastleApp {
     /// One comment, or the editor. `lines` names the lines it was written on.
     pub(super) fn code_comment(
         &self,
-        t: &Thread,
+        review: &Review,
         index: Option<usize>,
         lines: bool,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         match index {
-            Some(index) => self.comment_box(t, index, lines, cx),
-            None => self.comment_editor(t, cx),
+            Some(index) => self.comment_box(review, index, lines, cx),
+            None => self.comment_editor(review, cx),
         }
     }
 
@@ -541,18 +607,18 @@ impl CastleApp {
         shown.extend(editor.filter(|e| e.target.path == path).map(|_| None));
         let views = shown.into_iter();
         views
-            .filter_map(|index| self.code_comment(t, index, true, cx))
+            .filter_map(|index| self.code_comment(&t.review, index, true, cx))
             .collect()
     }
 
     fn comment_box(
         &self,
-        t: &Thread,
+        review: &Review,
         i: usize,
         lines: bool,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let comment = t.review.comments.get(i)?;
+        let comment = review.comments.get(i)?;
         let label = lines.then(|| match &comment.target.lines {
             Some(lines) => format!("On {} when written", lines.label()),
             None => "On this file".into(),
@@ -582,6 +648,7 @@ impl CastleApp {
                 )
                 .child(
                     tool(("code-comment-edit", i))
+                        .h(self.metrics().review_action)
                         .mr(px(-8.))
                         .label("Edit")
                         .on_click(
@@ -591,10 +658,10 @@ impl CastleApp {
         )
     }
 
-    fn comment_editor(&self, t: &Thread, cx: &mut Context<Self>) -> Option<Div> {
-        let editor = t.review.editor.as_ref()?;
+    fn comment_editor(&self, review: &Review, cx: &mut Context<Self>) -> Option<Div> {
+        let editor = review.editor.as_ref()?;
         let label = editor.target.label();
-        let (pending, bottom) = (t.review.reveal.clone(), t.review.bottom.clone());
+        let (pending, bottom) = (review.reveal.clone(), review.bottom.clone());
         let reveal = move |children: Vec<Bounds<Pixels>>, _: &mut Window, _: &mut App| {
             if pending.take()
                 && let Some(last) = children.last()
@@ -621,7 +688,7 @@ impl CastleApp {
                 }))
                 .child(caption(label.clone()).truncate())
                 .child(
-                    Textarea::new(&t.review.input)
+                    Textarea::new(&review.input)
                         .aria_label(format!("Comment on {label}"))
                         .accessibility_id("code-comment-input")
                         .appearance(false)
@@ -636,25 +703,37 @@ impl CastleApp {
                         .gap_1()
                         .mx(px(-8.))
                         .when(editor.index.is_some(), |r| {
-                            r.child(button("code-comment-delete", "Delete").on_click(
-                                cx.listener(|app, _, window, cx| app.delete_comment(window, cx)),
-                            ))
+                            r.child(
+                                button("code-comment-delete", "Delete")
+                                    .h(self.metrics().review_action)
+                                    .on_click(cx.listener(|app, _, window, cx| {
+                                        app.delete_comment(window, cx)
+                                    })),
+                            )
                         })
                         .child(div().flex_1())
                         .child(
-                            button("code-comment-cancel", "Cancel").on_click(cx.listener(
-                                |app, _, window, cx| {
+                            button("code-comment-cancel", "Cancel")
+                                .h(self.metrics().review_action)
+                                .on_click(cx.listener(|app, _, window, cx| {
                                     app.cancel_comment(window, cx);
-                                },
-                            )),
+                                })),
                         )
                         .child(
-                            button("code-comment-save", "Add comment")
-                                .text_color(rgb(TEXT))
-                                .bg(rgba(TINT))
-                                .on_click(
-                                    cx.listener(|app, _, window, cx| app.save_comment(window, cx)),
-                                ),
+                            button(
+                                "code-comment-save",
+                                if editor.index.is_some() {
+                                    "Save"
+                                } else {
+                                    "Add comment"
+                                },
+                            )
+                            .h(self.metrics().review_action)
+                            .text_color(rgb(TEXT))
+                            .bg(rgba(TINT))
+                            .on_click(
+                                cx.listener(|app, _, window, cx| app.save_comment(window, cx)),
+                            ),
                         ),
                 ),
         )

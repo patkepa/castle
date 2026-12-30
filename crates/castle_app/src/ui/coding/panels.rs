@@ -1,6 +1,6 @@
 use super::*;
 use super::{
-    composer::{FIELD_INSET, tool},
+    composer::FIELD_INSET,
     settings::section,
     view::{caption, column, row},
 };
@@ -193,7 +193,7 @@ impl CastleApp {
         threads.sort_by_key(|(_, t)| (!t.waiting(), !t.unread, !t.busy()));
         let mut view = section("Other open threads");
         for (i, t) in threads {
-            let (status, color) = t.status(cx);
+            let (status, tone) = t.status(cx);
             let folder = t.folder_name().unwrap_or_default();
             let title = t.list_title(cx);
             view = view.child(
@@ -201,7 +201,7 @@ impl CastleApp {
                     .debug_selector(move || format!("code-active-{i}"))
                     .accessibility_label(format!("{title}, {folder} {status}"))
                     .child(thread_line(title, folder).when(!status.is_empty(), |line| {
-                        line.child(caption(status).flex_none().text_color(rgb(color)))
+                        line.child(caption(status).flex_none().text_color(rgb(tone.ink(false))))
                     }))
                     .on_click(cx.listener(move |app, _, window, cx| {
                         app.select_thread(i, window, cx);
@@ -427,7 +427,7 @@ impl CastleApp {
                                 let t = app.coding.current_mut();
                                 t.panel = Panel::None;
                                 if let Some(item) = item {
-                                    t.unfold(i, item);
+                                    t.transcript.unfold(i, item);
                                 }
                                 t.transcript.reveal_turn(i);
                                 cx.notify();
@@ -443,71 +443,17 @@ impl CastleApp {
     }
 
     /// What goes with the message, above its text.
-    pub(super) fn code_extras(&self, t: &Thread, cx: &mut Context<Self>) -> Vec<Div> {
+    pub(super) fn code_extras(
+        &self,
+        t: &Thread,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Div> {
         let mut views = self.code_attachments(t, cx);
         if t.steering.is_some() {
             views.push(caption("Sending correction…"));
         }
-        if let Some(msg) = t.queue.front() {
-            if t.queue_paused && !t.busy() {
-                views.push(
-                    row().child(
-                        tool("code-restart-queue")
-                            .debug_selector(|| "code-restart-queue".into())
-                            .ml(px(-8.))
-                            .label("Queue paused. Send next")
-                            .on_click(cx.listener(|app, _, _, cx| {
-                                let t = app.coding.current_mut();
-                                t.queue_paused = false;
-                                t.dispatch = true;
-                                cx.notify();
-                            })),
-                    ),
-                );
-            }
-            let next = match t.queue.len() {
-                1 => format!("Next: {}", msg.prompt),
-                more => format!("Next of {more}: {}", msg.prompt),
-            };
-            views.push(
-                row()
-                    .child(caption(next).truncate().min_w_0().flex_1())
-                    .child(
-                        tool("code-restore-queued")
-                            .debug_selector(|| "code-restore-queued".into())
-                            .label("Edit")
-                            .disabled(
-                                t.loading_context != 0
-                                    || !t.draft.read(cx).value().is_empty()
-                                    || !t.options.attachments.is_empty(),
-                            )
-                            .on_click(cx.listener(|app, _, window, cx| {
-                                let t = app.coding.current_mut();
-                                if let Some(msg) = t.queue.pop_front() {
-                                    t.set_draft(msg.prompt, window, cx);
-                                    if t.busy() {
-                                        t.options.attachments = msg.options.attachments;
-                                    } else {
-                                        t.options = msg.options;
-                                    }
-                                    app.coding.dirty = true;
-                                    cx.notify();
-                                }
-                            })),
-                    )
-                    .child(
-                        tool("code-clear-queued")
-                            .debug_selector(|| "code-clear-queued".into())
-                            .mr(px(-8.))
-                            .label("Remove")
-                            .on_click(cx.listener(|app, _, _, cx| {
-                                app.coding.current_mut().queue.pop_front();
-                                app.coding.dirty = true;
-                                cx.notify();
-                            })),
-                    ),
-            );
-        }
+        views.extend(self.code_queue(t, window, cx));
         views.extend(self.code_suggestions(t, cx));
         views
     }

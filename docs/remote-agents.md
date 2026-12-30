@@ -15,8 +15,8 @@
 
 | Permission | What the device can do |
 | --- | --- |
-| View | Read open threads, progress, outstanding requests and changes from the latest turn. |
-| Control | Also start a thread, send a follow-up when idle, answer questions and stop the current turn. |
+| View | Read and search shared threads, expand plans and tool output, see outstanding requests and inspect changes from the latest turn. |
+| Control | Also review changes with comments, attach Castle items, start threads, choose a model and effort, send, queue, steer, answer questions, stop, pin, rename, compact and archive. |
 | Control + approve | Also allow once or decline a pending approval with a complete preview. Oversized previews require the Mac. |
 
 **Grant control only to a device you trust.** A prompt can run commands,
@@ -24,7 +24,7 @@ modify files and use the Mac’s signed-in agent accounts. Folder selection
 controls which threads Castle shares. The CLI’s own permissions determine
 which files and tools it can use. Messages sent from a paired device use
 default permissions even when the thread has **Full access** on the Mac.
-Messages, command descriptions and patches can contain sensitive information.
+Messages, command output and patches can contain sensitive information.
 
 The Mac must be awake with the hosting window open. You can switch tabs.
 The Mac keeps working if a mobile device sleeps or loses its connection.
@@ -33,6 +33,62 @@ grant without interrupting library sync. Each new grant replaces the previous
 folder and permissions for that device. Closing the window, stopping hosting,
 changing agent accounts or removing the device ends access. Reopen older
 threads on the Mac before viewing them remotely.
+
+## Work in a conversation
+
+[See iPhone chat](screenshots/agents/iphone.png) ·
+[iPhone review](screenshots/agents/iphone-review.png) ·
+[Attachment preview](screenshots/agents/iphone-attachment.png) ·
+[iPad review](screenshots/agents/ipad-review.png)
+
+The [Brick layout](../DESIGN.md) uses the same Markdown, copy controls,
+plans, steps and conversation width as the Mac. Expand a command to read
+its output. **Search** filters the thread list by title and finds text in
+the loaded conversation. **Changes** opens the latest turn’s diff next to chat
+on a wide iPad. On narrower screens, choose **Chat** to return.
+
+Choose a model or effort in the composer. You can also use `/model <name>`,
+`/effort <level>`, `/diff` and `/compact`. With a keyboard, use ⌘F to
+search, ⇧⌘[ and ⇧⌘] to move between threads, and ⌘. to stop a turn.
+Use the thread menu to pin, rename, compact or archive an idle thread.
+
+While the agent works, **Steer** adds instructions to the current turn
+when it uses default permissions. **Queue** saves up to eight follow-ups
+for the Mac to send in order. The device sees only its own queue. Edit
+returns a message to the composer after the Mac confirms removal.
+Resume a paused queue on the device that queued it. Use the Mac for a
+queue containing local messages or messages from different devices.
+
+## Review a change
+
+Open **Changes** and tap the comment icon beside a file to comment on
+the file. Select lines to comment on a range. You can fold files or
+collapse the entire patch. A comment stays in the device draft until you
+send, queue or steer. Tap its chip to revise or delete it. You can send a
+review on its own. Each comment includes its file and any original line
+numbers in the message.
+
+If the Mac sends a new patch, comments whose lines changed appear under
+the file heading. Comments on missing files stay above the patch. Clipped
+or unrecognized patches and View grants allow reading only. A review
+message asks the agent to make changes. Git and file operations stay on
+the Mac.
+
+## Attach from Castle
+
+Choose **+** beside the model, select a category and search the library
+open on the device. Tap a task, note, person, event or canvas to attach
+its current text. Canvas includes cards, positions and connections.
+Drawings and images stay on the device. Selecting the same item again
+updates its snapshot. Tap the chip to preview the text or the cross to
+remove it.
+
+Send a message or review with the items. The receiving Mac passes their
+text as reference material to the selected agent. Pick only content you
+want to share with that provider. A message can carry up to eight items
+of up to 32,000 bytes each, with a combined 64 KiB limit including titles.
+Editing a queued message restores its snapshots. A Mac that predates
+attachment support leaves the **+** control hidden.
 
 ## How it works
 
@@ -52,6 +108,14 @@ A one-use ticket prevents a lost reply from running the same command twice.
 The next snapshot carries the last accepted ticket and thread. An uncertain
 command is never queued for automatic delivery.
 
+Optional snapshot fields add model choices and structured lines to the
+original messages. A client paired with an older Mac keeps the basic chat
+and approval controls. The Mac rechecks the original grant, account and
+checkout before sending each queued follow-up. Revoking or replacing
+access cancels outstanding queued work for that grant. It does not stop
+a turn that has already started. Queued device messages stay out of the
+Mac’s draft recovery files.
+
 One foreground watch per view waits for a change or a five-second heartbeat.
 On return from [iOS suspension](https://developer.apple.com/forums/thread/799259)
 the client requests a fresh view. Drafts remain in memory on the device.
@@ -64,10 +128,11 @@ Host-side CLI history and normal desktop recovery still apply.
   turns. Threads in a different active worktree are excluded.
 - The selected thread shows up to 160 recent entries, 96 KiB of transcript
   and 96 KiB of the latest turn’s diff. Individual messages are capped at
-  32 KiB. See the Mac for complete history, step output and larger changes.
-- Terminal, attachments, model configuration, worktree administration and
-  Git actions stay on the Mac. Opening **Changes** fetches the latest
-  turn’s read-only diff. The Mac checks Git status before dispatch so
+  32 KiB. Tool details have a separate 48 KiB budget with up to 16 KiB
+  per step. See the Mac for complete history, output and larger changes.
+- Terminal, filesystem and image attachments, account settings, worktree
+  administration and Git actions stay on the Mac. Opening **Changes**
+  fetches the latest turn’s diff. The Mac checks Git status before dispatch so
   the same per-file Undo rules apply as for local messages.
 - Castle uses the existing desktop CLI adapters. Before distribution, check
   the Claude adapter against [Anthropic’s authentication rules](https://code.claude.com/docs/en/legal-and-compliance).
@@ -79,6 +144,10 @@ and the Mac with recorded adapter commands. The server tests cover local
 pairing, grant removal, revocation during a request, normal library sync
 and a switch from direct Iroh to a loopback relay. No real provider or
 physical mobile device is required for those tests.
+
+On a Mac with Metal, run
+`cargo test -p castle-app --bin castle-app render_synced_chats -- --ignored`
+to capture phone and tablet screenshots in `target/agents-review/`.
 
 For a device check, start a turn on the Mac, lock the iPhone, switch networks,
 answer from iPad and reopen the phone. Check that the three screens agree.

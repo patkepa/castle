@@ -13,7 +13,7 @@ use crate::{
 };
 use gpui::{App, Div, ScrollStrategy, UniformListScrollHandle, div, rgb, uniform_list};
 use gpui_kit::component::Selectable;
-pub(super) use picker::Category;
+pub(in crate::ui) use picker::Category;
 use std::{cell::RefCell, ops::Range, rc::Rc};
 
 struct Matches {

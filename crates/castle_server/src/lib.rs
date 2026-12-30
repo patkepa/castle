@@ -1,5 +1,5 @@
 mod agents;
-pub use agents::AgentCall;
+pub use agents::{AgentCall, AgentLease};
 mod desktop;
 pub use desktop::{DesktopHost, HostStatus};
 mod admin;
@@ -237,7 +237,9 @@ async fn route(
             ));
         }
     };
-    if matches!(request, castle_sync::Request::AgentsV1 { .. }) && body.len() > 256 * 1024 {
+    if matches!(request, castle_sync::Request::AgentsV1 { .. })
+        && body.len() > castle_sync::agents::MAX_REQUEST
+    {
         return Ok(response(
             StatusCode::PAYLOAD_TOO_LARGE,
             json!({"error":"Agents request too large"}),

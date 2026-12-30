@@ -65,6 +65,11 @@ fn reset_summary(credits: &ResetCredits, now: i64) -> (String, Vec<String>) {
 
 fn usage_meter(index: usize, group: &str, window: &UsageWindow) -> Div {
     let percent = window.remaining_percent;
+    let color = match percent {
+        0..=10 => DANGER,
+        11..=25 => WAITING,
+        _ => PROGRESS,
+    };
     let heading = row()
         .justify_between()
         .text_xs()
@@ -72,12 +77,13 @@ fn usage_meter(index: usize, group: &str, window: &UsageWindow) -> Div {
         .child(
             div()
                 .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(color))
                 .child(format!("{percent}% left")),
         );
     let meter = Progress::new(("code-usage-bar", index))
         .xsmall()
         .accessibility_label(format!("{group} {} remaining", window.label))
-        .color(rgb(if percent <= 10 { DANGER } else { ACCENT }))
+        .color(rgb(color))
         .value(f32::from(percent));
     let reset = window
         .resets_at

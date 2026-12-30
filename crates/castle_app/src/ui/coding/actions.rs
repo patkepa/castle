@@ -65,6 +65,7 @@ impl Thread {
             prompt,
             options,
             command: None,
+            remote: None,
         })
     }
 
@@ -74,6 +75,11 @@ impl Thread {
         window: &mut Window,
         cx: &mut Context<CastleApp>,
     ) {
+        if msg.remote.is_some() {
+            self.queue_paused = true;
+            self.queue.push_front(msg);
+            return;
+        }
         if self.turns.is_empty() {
             self.title_prompt = None;
         }
@@ -97,6 +103,10 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> bool {
         if self.route == Route::Code && self.policy().remote_agents {
+            if self.escape_comment(window, cx) || self.remote_agents.dismiss_panel() {
+                cx.notify();
+                return true;
+            }
             if self.remote_agents.in_thread() {
                 self.remote_back(cx);
                 return true;
@@ -172,7 +182,8 @@ impl CastleApp {
                     return self.submit_setting(setting, query, window, cx);
                 }
                 _ if !self.coding.ready() => return,
-                LocalCommand::Panel(panel) => self.set_code_panel(panel, window, cx),
+                LocalCommand::Settings => self.set_code_panel(Panel::Settings, window, cx),
+                LocalCommand::Changes => self.set_code_panel(Panel::Changes, window, cx),
                 LocalCommand::Compact => self.compact_code(cx),
             }
             self.coding
@@ -341,6 +352,12 @@ impl CastleApp {
         let Some(mut msg) = t.recovered.take() else {
             return;
         };
+        #[cfg(not(target_os = "ios"))]
+        if msg.remote.is_some() {
+            self.coding.dispatch_remote_queue(i, msg, baseline);
+            cx.notify();
+            return;
+        }
         if t.id.is_none() && msg.options.model.is_none() {
             // It was written before the models were known.
             for options in [&mut msg.options, &mut t.options] {
@@ -748,7 +765,10 @@ impl CastleApp {
                 let Some((key, request)) = visible_approval else {
                     return;
                 };
-                self.decide_code(key, request, true);
+                // Return may have been intended for the draft the request replaced.
+                if !t.interrupted_draft(cx) {
+                    self.decide_code(key, request, true);
+                }
             }
             "enter" if command && focused && self.coding.current().busy() => {
                 self.code_followup(true, window, cx)

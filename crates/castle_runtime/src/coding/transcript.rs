@@ -1,5 +1,6 @@
 //! Live events and restored history share the same ordered transcript.
 //! Completion snapshots replace deltas by item id, including after a retry.
+pub use crate::agents::StepKind;
 use serde_json::Value;
 
 #[derive(Debug)]
@@ -23,17 +24,6 @@ pub enum Content {
         detail: String,
         diff: bool,
     },
-}
-
-/// What an agent did in one step of a turn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StepKind {
-    Edit,
-    Command,
-    Explore,
-    Web,
-    Agent,
-    Tool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,6 +118,20 @@ impl Item {
             "agentMessage" | "plan" => Content::Message(item["text"].as_str()?.into()),
             "commandExecution" => {
                 let cmd = item["command"].as_str()?;
+                let actions = item["commandActions"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                // Use the agent's description of a single read. Never infer a
+                // filename from shell syntax, and keep the command in detail.
+                let read = match actions {
+                    [action] if status == "Running" && action["type"] == "read" => action["path"]
+                        .as_str()
+                        .or_else(|| action["name"].as_str())
+                        .filter(|path| !path.is_empty())
+                        .map(|path| format!("Read {path}")),
+                    _ => None,
+                };
                 let mut output = item["aggregatedOutput"]
                     .as_str()
                     .unwrap_or_default()
@@ -143,21 +147,24 @@ impl Item {
                         .as_u64()
                         .map(|ms| format!(" · {:.1}s", ms as f64 / 1000.))
                         .unwrap_or_default(),
-                    cmd.lines().next().unwrap_or_default()
+                    read.as_deref()
+                        .unwrap_or_else(|| cmd.lines().next().unwrap_or_default())
                 );
                 let detail = format!("$ {cmd}\n{output}{exit}");
                 if status == "Done"
-                    && item["commandActions"].as_array().is_some_and(|actions| {
-                        !actions.is_empty()
-                            && actions.iter().all(|a| {
-                                matches!(a["type"].as_str(), Some("read" | "listFiles" | "search"))
-                            })
+                    && !actions.is_empty()
+                    && actions.iter().all(|a| {
+                        matches!(a["type"].as_str(), Some("read" | "listFiles" | "search"))
                     })
                 {
                     Content::Inspection { label, detail }
                 } else {
                     Content::Activity {
-                        kind: StepKind::Command,
+                        kind: if read.is_some() {
+                            StepKind::Explore
+                        } else {
+                            StepKind::Command
+                        },
                         label,
                         detail,
                         diff: false,
@@ -366,6 +373,18 @@ mod tests {
             })
         };
         let name = "cargo test · all".to_owned();
+        assert_eq!(
+            step(command(
+                "inProgress",
+                json!([{"type": "read", "path": "/repo/README.md"}])
+            )),
+            (
+                StepKind::Explore,
+                StepStatus::Running,
+                "Read /repo/README.md".into(),
+                Some("2.1s".into())
+            )
+        );
         assert_eq!(
             step(command("failed", json!([]))),
             (

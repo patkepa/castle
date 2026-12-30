@@ -63,7 +63,11 @@ Files in the checkout, including any `.castle` files, may be accessible
 to Codex.
 
 Castle shows one-time command and network decisions and file approvals with
-a known patch. It also supports non-secret questions with suggested or
+a known patch. If a request interrupts a draft, Return alone leaves the
+request open. Click a button or use **Tab** to focus it and **Return** to
+choose. The draft returns after the decision. With an empty composer,
+**Return** still chooses **Allow once** when the request has focus.
+Castle also supports non-secret questions with suggested or
 typed answers. Persistent write grants, extra permission profiles and MCP
 forms are declined. Unsupported callbacks return an error.
 
@@ -80,8 +84,9 @@ forms are declined. Unsupported callbacks return an error.
 - By default, **Return** sends a new turn or queues a follow-up.
   **Shift-Return** adds a line. Turn off **Send with Return** to add
   a line with Return and send with **⌘Return** while idle. During a
-  turn, **Queue** schedules a follow-up and **⌘Return** steers the
-  current turn with either setting.
+  turn, **Queue for later** schedules a follow-up. **Steer now** or
+  **⌘Return** sends a correction to the running turn with either setting.
+  Narrow windows shorten the labels to **Queue** and **Steer**.
 - Type `/` at the start of the message to see commands. Type to filter,
   use ↑ or ↓ to choose, **Tab** to complete, and **Escape** to close the
   list. Tab never sends a request or applies a setting.
@@ -110,10 +115,15 @@ forms are declined. Unsupported callbacks return an error.
   - Commands leave attachments and unsent diff comments in the composer.
 - While an agent works, the end of the conversation names the current step and
   counts the time. Finished steps fold into one line, such as “Edited 3 files,
-  ran 2 commands”. Select it to see each step and its output. The agent’s
-  answer stays in view, and a failed step is counted on the folded line.
-- Point at an answer for its actions: copy, edit the prompt again, save a
-  note or create a task. The latest answer always shows them.
+  ran 2 commands”. Select it to see each step and its output. Steps omit
+  failure badges and counts. If the agent can’t finish a turn, the error
+  stays in the conversation.
+- Your [messages](../DESIGN.md#motion-and-layout) have a lighter background
+  than the agent’s replies. Point at a message or tab to its **Copy** button
+  to copy just that message, including the original Markdown. On iPad
+  and iPhone, **Copy** is always visible.
+- Point at a completed turn to edit the prompt in a fork, save the answer as
+  a note or create a task. The latest turn keeps those actions visible.
 - When a local turn hits a usage limit, Castle shows the reset time and
   sends a continuation in the same chat when usage returns. Keep Castle
   open. You can switch chats, choose **Cancel auto-resume**, or send a
@@ -121,16 +131,19 @@ forms are declined. Unsupported callbacks return an error.
   untouched and the queue stays paused. If the agent supplies no reset
   time, resume manually.
 - **Stop** interrupts the turn and leaves applied edits in place. After
-  interruption or failure, review the paused queue before choosing
-  **Send next**. Pending requests stay with the originating thread.
+  interruption or failure, the paused queue shows every message in order.
+  **Edit** moves a message back into an empty composer. **Remove** drops
+  just that message. Choose **Resume queue** to send the remaining messages
+  in order, or **Send next** if only one remains. Pending requests stay
+  with the originating thread.
 - Click the line counts in the header to open **Changes**.
   It shows Git status for the project, including changes present
   before the latest turn. In a worktree it also includes commits made since the
   worktree branched off. It opens beside the conversation when the window
   has room, with every file in one scroll. The arrow beside a file’s name folds it.
   Files with more than 500 changed lines start folded. The diff updates as
-  Codex finishes each edit. A clock marks a file that was edited before the
-  latest turn.
+  Codex finishes each edit. The summary calls out files that already had
+  edits when the latest turn started. A clock marks each one.
   **Draft commit** and **Draft PR** prepare prompts for review.
   Neither action commits, pushes or publishes.
 - To comment, point at a line and press **+**, or use the comment button on a
@@ -141,7 +154,8 @@ forms are declined. Unsupported callbacks return an error.
   A comment still being typed goes too. Unsent comments are saved with the
   text draft and return as text after a restart.
 - Threads can run at the same time in the same folder or checkout. They
-  share files, so one agent can overwrite another’s edits.
+  share files, so one agent can overwrite another’s edits. A new chat
+  shows a reminder when another chat is working in the same checkout.
   To keep edits separate, right-click the header and choose **New worktree from**.
   Git creates a sibling checkout and a local branch named `castle-…` from
   HEAD or the chosen branch. Uncommitted edits stay in the original checkout.
@@ -157,7 +171,9 @@ forms are declined. Unsupported callbacks return an error.
 ## Threads, projects and context
 
 A new thread starts on first send. The sidebar groups open threads by
-project and shows waiting, working and unread states. Click **Agents** in
+project and shows waiting, working and unread states. While an agent works,
+its row shows the current action and, when available, the file it’s reading
+or editing. Click **Agents** in
 the top bar to jump to a thread needing input or an unread result.
 Click **+** beside **Search** at the top of the sidebar to start a thread.
 The composer’s project menu lets you change projects until the first message.
