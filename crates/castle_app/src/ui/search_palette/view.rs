@@ -55,8 +55,22 @@ pub(in crate::ui) enum Host {
 #[derive(Default)]
 pub(in crate::ui) struct Unfolding {
     height: Reveal,
+    /// Width of the button under the palette, even while the button is hidden.
+    stone: Rc<Cell<Pixels>>,
     /// How high everything below the search field is when nothing cuts it off.
     full: Rc<Cell<Pixels>>,
+}
+
+impl Unfolding {
+    pub(in crate::ui) fn measure_stone(&self) -> impl IntoElement + use<> {
+        let stone = self.stone.clone();
+        canvas(
+            move |bounds, _, _| stone.set(bounds.size.width),
+            |_, _, _, _| (),
+        )
+        .absolute()
+        .inset_0()
+    }
 }
 
 impl CastleApp {
@@ -147,10 +161,11 @@ impl CastleApp {
             bottom_right: panel::FLOAT_CORNER,
             ..Corners::all(brick::CORNER)
         };
-        let shade = BoxShadow::new(px(0.), px(30.), black())
+        let shade = BoxShadow::new(px(0.), px(30.), black().opacity(shown))
             .blur_radius(px(70.))
             .spread_radius(px(10.));
-        let view = f32::from(window.viewport_size().width) - 2. * brick::GAP;
+        let view = window.fully_visible_bounds().size.width - px(2. * brick::GAP);
+        let minimum = view.clamp(px(0.), px(MIN_WIDTH));
         let surface = div()
             .id("search-palette")
             .overflow_hidden()
@@ -162,12 +177,17 @@ impl CastleApp {
             .text_size(px(UI_SIZE))
             .line_height(px(UI_LINE));
         let surface = match host {
-            Host::Stone { .. } => surface
-                .absolute()
-                .top_0()
-                .right_0()
-                .w_full()
-                .min_w(px(MIN_WIDTH.min(view))),
+            Host::Stone { .. } => {
+                // Grow left over the other stones. Only the extra width moves,
+                // on the same spring as the magnifier and the backdrop.
+                let start = self.search_unfolding.stone.get().min(minimum);
+                surface
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .w_full()
+                    .min_w(start + (minimum - start) * shown)
+            }
             Host::Page => surface
                 .w(px(720.))
                 .max_w(gpui::relative(0.94))
@@ -207,6 +227,11 @@ impl CastleApp {
                     div()
                         .relative()
                         .flex_none()
+                        // Keep the names with the moving edge and reveal the
+                        // trailing details without rewrapping the results.
+                        .when(matches!(host, Host::Stone { .. }), |body| {
+                            body.w_full().min_w(minimum).opacity(shown)
+                        })
                         .child(measure.absolute().inset_0())
                         .child(contents),
                 ),
@@ -248,9 +273,12 @@ impl CastleApp {
                     )
                 }),
             Host::Stone { wide: false } => row
+                // Even before there is room for the field, keep the cross
+                // exactly over the magnifier.
+                .justify_end()
                 .when(back.is_none(), |row| row.pl(px(INSET + WORDS)))
                 .children(back)
-                .child(field)
+                .child(field.overflow_hidden())
                 .child(self.search_dismissal(cx)),
             Host::Page => row
                 .when(back.is_none(), |row| row.pl(px(INSET + WORDS)))
@@ -332,7 +360,7 @@ impl CastleApp {
         let held_height = palette.scroll.bounds().size.height;
         let normalized = castle_runtime::normalize_search_text(&palette.query);
         let tokens: Vec<_> = normalized.split_whitespace().collect();
-        let room = f32::from(window.viewport_size().height) * 0.85 - 100.;
+        let room = f32::from(window.fully_visible_bounds().size.height) * 0.85 - 100.;
         let results = div()
             .id("search-results")
             .role(gpui::Role::ListBox)
@@ -465,9 +493,13 @@ impl CastleApp {
             tokens
         };
         // Results that scrolled out of view give their light back to the edge.
-        let mut view = palette.scroll.bounds();
-        if view.is_empty() {
-            view = whole(window);
+        let mut view = whole(window);
+        let list = palette.scroll.bounds();
+        if !list.is_empty() {
+            // Only the vertical scroll position carries over. The left edge
+            // of the palette can have moved since the last frame.
+            view.origin.y = list.top();
+            view.size.height = list.size.height;
         }
         let title = matched_text(&row.label, tokens, false, inks);
         let detail = (!row.detail.is_empty())

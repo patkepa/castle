@@ -186,6 +186,8 @@ pub(in crate::ui) struct Policy {
     pub requests_virtual_keyboard: bool,
     /// A hold on a toolbar starts the same move as Alt-drag.
     pub hold_to_move_tools: bool,
+    /// A hold on the top bar switches apps as the finger crosses their buttons.
+    pub hold_to_scrub_apps: bool,
     /// Holding a calendar event selects it for touch moves and resizes.
     pub hold_to_move_events: bool,
     pub show_canvas_zoom_controls: bool,
@@ -202,6 +204,7 @@ const DESKTOP_POLICY: Policy = Policy {
     library_creation_buttons: true,
     requests_virtual_keyboard: false,
     hold_to_move_tools: false,
+    hold_to_scrub_apps: false,
     hold_to_move_events: false,
     show_canvas_zoom_controls: true,
 };
@@ -211,6 +214,7 @@ const TABLET_POLICY: Policy = Policy {
     hover_actions: false,
     requests_virtual_keyboard: true,
     hold_to_move_tools: true,
+    hold_to_scrub_apps: true,
     hold_to_move_events: true,
     show_canvas_zoom_controls: false,
     ..DESKTOP_POLICY
@@ -227,6 +231,7 @@ const PHONE_POLICY: Policy = Policy {
     library_creation_buttons: false,
     requests_virtual_keyboard: true,
     hold_to_move_tools: false,
+    hold_to_scrub_apps: false,
     hold_to_move_events: true,
     show_canvas_zoom_controls: true,
 };

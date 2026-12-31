@@ -57,6 +57,9 @@ These [Brick controls](../../DESIGN.md) follow the form's usual save behavior.
   lifting to cancel. The first and last apps wrap around.
 - Swipe left or right across the app names to switch apps. In a narrow window
   where the icons scroll, swipe to reveal more icons and tap one to switch.
+- To [browse several apps](../../DESIGN.md#touch-navigation), touch and hold
+  an app in the top bar and slide across the names or icons. Lift your finger
+  to stay in the last app you reached.
 - Swipe left on the sidebar to hide it. Swipe in from the leading edge to bring
   it back. With the sidebar beside the page, the same edge gesture goes back
   in your history.
