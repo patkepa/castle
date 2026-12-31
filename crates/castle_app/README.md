@@ -518,8 +518,13 @@ focus.
 - With the regular pen, draw a line, box or oval, pause at the end for about
   half a second and lift to straighten it.
 - Choose **Lasso (Q)** and tap a stroke or loop around several. Drag inside
-  the dashed outline to move them. Tap **Lasso** again to bring back the
-  actions. You can duplicate, rotate by 90°, resize or delete the selection.
+  the dashed outline to move them. In Calendar, the lasso only selects and
+  moves ink.
+
+On Canvas and in notes, selecting ink also opens an action menu. Tap
+**Lasso** again to reopen it.
+
+- You can duplicate, rotate by 90°, resize or delete the selection.
   Choose **Fill shape** or **Outline** to change an existing shape.
   To change its color, pick a swatch, then choose **Lasso → Recolor**.
 - Choose **Link to…** on selected ink to attach a note, task, person or

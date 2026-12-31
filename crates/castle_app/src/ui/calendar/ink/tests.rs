@@ -214,6 +214,26 @@ impl Page<'_> {
 }
 
 #[gpui::test]
+fn calendar_lasso_selects_and_moves_without_opening_actions(cx: &mut TestAppContext) {
+    Project::new().desktop(cx, 1400., |page| {
+        page.click("calendar-draw");
+        let start = page.slot(22, 540, 0.5);
+        let end = page.slot(22, 660, 0.5);
+        page.draw(&[start, end]);
+        page.click("calendar-ink-lasso");
+        page.draw(&[start]);
+        assert!(!page.shows("ink-copy"));
+        page.click("calendar-ink-lasso");
+        assert!(!page.shows("ink-copy"));
+        let target = page.slot(23, 540, 0.5);
+        page.draw(&[start, target]);
+        assert!(!page.shows("ink-copy"));
+        assert!(!page.erases(start));
+        assert!(page.erases(target));
+    });
+}
+
+#[gpui::test]
 fn calendar_pencil_cycles_with_alt_click_and_reopens_on_the_chosen_edge(cx: &mut TestAppContext) {
     let project = Project::new();
     project.open(cx, FormFactor::Desktop, 1240., 800., |page| {

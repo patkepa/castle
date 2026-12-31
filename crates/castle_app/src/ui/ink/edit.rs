@@ -122,13 +122,11 @@ impl Tools {
                     items.retain(|t| t.mark.enclosed_by(trace));
                     self.selection = Selection::new(&items);
                 }
-                if !self.selection.keys.is_empty() {
-                    self.panel = Some(Panel::Selection);
-                }
+                self.panel = self.selection_panel();
                 None
             }
             Tool::Move => {
-                self.panel = Some(Panel::Selection);
+                self.panel = self.selection_panel();
                 let (x, y) = trace.start;
                 (!trace.short()).then_some(Edit::Move(at.0 - x, at.1 - y))
             }
@@ -158,7 +156,7 @@ impl Tools {
     pub(in crate::ui) fn edited(&mut self, items: &[Target]) {
         if self.tool == Some(Tool::Lasso) && !items.is_empty() {
             self.selection = Selection::new(items);
-            self.panel = Some(Panel::Selection);
+            self.panel = self.selection_panel();
         } else {
             self.deselect();
         }
