@@ -121,7 +121,7 @@ pub(super) fn network_change() {
     }
 }
 
-async fn connect(id: EndpointId) -> Result<Connection> {
+async fn connect(id: EndpointId) -> Result<(Connection, bool)> {
     let endpoint = ENDPOINT
         .get_or_try_init(|| async {
             // Resolve the host. A phone has no reason to publish a DNS record.
@@ -138,11 +138,11 @@ async fn connect(id: EndpointId) -> Result<Connection> {
         && conn.remote_id() == id
         && conn.close_reason().is_none()
     {
-        return Ok(conn.clone());
+        return Ok((conn.clone(), true));
     }
     let conn = endpoint.connect(id, ALPN).await?;
     *CONNECTION.lock().await = Some(conn.clone());
-    Ok(conn)
+    Ok((conn, false))
 }
 
 async fn handshake(
@@ -157,6 +157,7 @@ async fn handshake(
 
 pub(super) enum Route {
     Json,
+    Feed,
     Presence,
     Chunk { path: String, upload: bool },
 }
@@ -174,18 +175,6 @@ async fn request(
         .as_ref()
         .filter(|(host, _)| *host == id)
         .map(|(_, sender)| sender.clone());
-    let mut client = if let Some(local) = local {
-        let (client, server) = tokio::io::duplex(64 * 1024);
-        local
-            .try_send(server)
-            .map_err(|_| anyhow::anyhow!("Castle hosting is stopped or busy"))?;
-        handshake(client).await?
-    } else {
-        let conn = connect(id).await?;
-        *used = Some(conn.stable_id());
-        let (send, recv) = conn.open_bi().await?;
-        handshake(tokio::io::join(recv, send)).await?
-    };
     let mut request = match &route {
         Route::Chunk { path, upload } => if *upload {
             Request::put(path.as_str())
@@ -202,18 +191,88 @@ async fn request(
             .header("connection", "upgrade")
             .header("upgrade", presence_stream::PROTOCOL);
     }
-    Ok(client
-        .send_request(request.body(Full::new(Bytes::from(data)))?)
-        .await?)
+    let request = request.body(Full::new(Bytes::from(data)))?;
+    if let Some(local) = local {
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        local
+            .try_send(server)
+            .map_err(|_| anyhow::anyhow!("Castle hosting is stopped or busy"))?;
+        return Ok(handshake(client).await?.send_request(request).await?);
+    }
+    let (conn, reused) = connect(id).await?;
+    *used = Some(conn.stable_id());
+    let response = async {
+        let (send, recv) = conn.open_bi().await?;
+        let mut client = handshake(tokio::io::join(recv, send)).await?;
+        Ok(client.send_request(request).await?)
+    };
+    // After sleep a cached connection can look open but no longer carry
+    // traffic. Give small feed requests a short wait for headers on that
+    // path. The next transfer dials afresh. Watches, new connections and
+    // downloading the response body retain their normal deadlines.
+    if reused && matches!(route, Route::Feed) {
+        tokio::time::timeout(Duration::from_secs(4), response)
+            .await
+            .context("Cached sync connection did not respond")?
+    } else {
+        response.await
+    }
 }
 
-fn redial(used: Option<usize>) {
+async fn redial(used: Option<usize>) {
     // Let the next request redial. Never replay a mutation here.
-    if let Ok(mut slot) = CONNECTION.try_lock()
-        && slot.as_ref().map(Connection::stable_id) == used
-    {
+    let mut slot = CONNECTION.lock().await;
+    if slot.as_ref().map(Connection::stable_id) == used {
         *slot = None;
     }
+}
+
+#[tokio::test]
+async fn stalled_cached_feed_request_leaves_the_next_transfer_a_fresh_connection() -> Result<()> {
+    use super::{Client, Request as Rpc, Revision};
+    use iroh::{EndpointAddr, address_lookup::memory::MemoryLookup};
+
+    let lookup = MemoryLookup::new();
+    let bind = || {
+        Endpoint::builder(presets::Minimal)
+            .clear_ip_transports()
+            .bind_addr("127.0.0.1:0")
+            .unwrap()
+            .relay_mode(RelayMode::Disabled)
+    };
+    let host = bind().alpns(vec![ALPN.to_vec()]).bind().await?;
+    let id = host.id();
+    lookup.set_endpoint_info(EndpointAddr::new(id).with_ip_addr(host.bound_sockets()[0]));
+    let endpoint = bind().address_lookup(lookup).bind().await?;
+    Client::use_iroh_endpoint(endpoint.clone())?;
+    let accept = async || {
+        host.accept()
+            .await
+            .context("Host stopped")?
+            .await
+            .map_err(anyhow::Error::from)
+    };
+    let ((cached, reused), _silent) = tokio::try_join!(connect(id), accept())?;
+    assert!(!reused);
+    // Keep QUIC open but never answer the HTTP request.
+    let client = Client::new(&format!("iroh://{id}"), "1".repeat(64))?;
+    let pull = tokio::task::spawn_blocking(move || {
+        client.call::<Vec<Revision>>(&Rpc::Pull {
+            project: "a".repeat(32),
+            after: 0,
+        })
+    });
+    let error = tokio::time::timeout(Duration::from_secs(8), pull)
+        .await??
+        .unwrap_err();
+    assert!(error.to_string().contains("Cached sync connection"));
+    assert!(CONNECTION.lock().await.is_none());
+    let ((fresh, reused), _peer) = tokio::try_join!(connect(id), accept())?;
+    assert!(!reused);
+    assert_ne!(fresh.stable_id(), cached.stable_id());
+    endpoint.close().await;
+    host.close().await;
+    Ok(())
 }
 
 pub(super) async fn upgrade(
@@ -249,7 +308,7 @@ pub(super) async fn upgrade(
     if let Err(error) = &result
         && super::response_status(error).is_none()
     {
-        redial(used);
+        redial(used).await;
     }
     result
 }
@@ -284,7 +343,7 @@ pub(super) fn call(
         .context("Iroh request timed out")
         .and_then(|v| v);
         if result.is_err() {
-            redial(used);
+            redial(used).await;
         }
         let _ = tx.send(result);
     });

@@ -956,6 +956,56 @@ fn sync_updates_materialize_only_the_note_that_changed() -> Result<()> {
 }
 
 #[test]
+fn sync_installs_a_new_event_branch_without_rewriting_siblings() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let file = temp.path().join("calendar.castle");
+    Project::create(&file)?;
+    let mut lib = Library::open(&file)?;
+    let untouched = lib.root.join("notes/plan.md");
+    fs::write(&untouched, "# Plan")?;
+    lib.commit()?;
+    lib.project.enable_sync(TEST_HOST)?;
+    let before = Stamp::read(&untouched)?;
+    let pending = lib.sync_status()?["pending"].clone();
+    let add = |cursor, path, content| {
+        let mut rev = remote_revision(cursor, path, content);
+        rev.change.identity = format!("{cursor:032x}");
+        rev
+    };
+    let path = "events/2027/walk.md";
+    let page = [
+        add(1, "events", CloudContent::Directory),
+        add(2, "events/2027", CloudContent::Directory),
+        add(
+            3,
+            path,
+            CloudContent::Text {
+                source: "Walk".into(),
+            },
+        ),
+    ];
+    assert_eq!(
+        lib.accept_page_update(&page)?,
+        SyncUpdate::AddedPath(path.into())
+    );
+    assert_eq!(fs::read_to_string(lib.root.join(path))?, "Walk");
+    assert_eq!(Stamp::read(&untouched)?, before);
+    assert_eq!(lib.known, scan(lib.root())?);
+    lib.commit()?;
+    assert_eq!(lib.sync_status()?["pending"], pending);
+
+    // Two independent leaves still publish together.
+    let batch = [
+        add(4, "events/2028", CloudContent::Directory),
+        add(5, "events/2029", CloudContent::Directory),
+    ];
+    assert_eq!(lib.accept_page_update(&batch)?, SyncUpdate::Rebuilt);
+    assert!(lib.root.join("events/2028").is_dir());
+    assert!(lib.root.join("events/2029").is_dir());
+    Ok(())
+}
+
+#[test]
 fn incoming_replacement_preserves_unrelated_files_and_rolls_back_bad_payloads() -> Result<()> {
     use castle_sync::Content;
     let temp = tempfile::tempdir()?;
@@ -966,17 +1016,19 @@ fn incoming_replacement_preserves_unrelated_files_and_rolls_back_bad_payloads() 
     fs::write(&other, vec![8; CHUNK + 1])?;
     lib.commit()?;
     lib.project.enable_sync(TEST_HOST)?;
+    let before = Stamp::read(&other)?;
     let revision = |cursor, content| remote_revision(cursor, "notes/remote.md", content);
     let text = |value: &str| Content::Text {
         source: value.into(),
     };
+    let path = "notes/remote.md";
+    let pending = lib.sync_status()?["pending"].clone();
     assert_eq!(
         lib.accept_page_update(&[revision(1, text("first"))])?,
-        SyncUpdate::Rebuilt
+        SyncUpdate::AddedPath(path.into())
     );
-    let before = Stamp::read(&other)?;
-    let pending = lib.sync_status()?["pending"].clone();
-    let path = "notes/remote.md";
+    assert_eq!(Stamp::read(&other)?, before);
+    assert_eq!(lib.known, scan(lib.root())?);
     assert_eq!(
         lib.accept_page_update(&[revision(2, text("later"))])?,
         SyncUpdate::ReplacedFile(path.into())
@@ -1186,7 +1238,10 @@ fn publishes_a_synced_note_while_a_reader_delays_the_checkpoint() -> Result<()> 
             source: "remote".into(),
         },
     )];
-    assert_eq!(lib.accept_page_update(&page)?, SyncUpdate::Rebuilt);
+    assert_eq!(
+        lib.accept_page_update(&page)?,
+        SyncUpdate::AddedPath(path.into())
+    );
     assert_eq!(lib.sync_status()?["cursor"], 1);
     assert_eq!(fs::read(lib.root().join(path))?, b"remote");
     assert!(lib.checkpoint_warning().is_some());

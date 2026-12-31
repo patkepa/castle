@@ -116,8 +116,47 @@ use castle_sync::{
 #[derive(Debug, PartialEq, Eq)]
 pub enum SyncUpdate {
     Unchanged,
+    /// One new Markdown file or directory, possibly with new parents.
+    AddedPath(String),
     ReplacedFile(String),
     Rebuilt,
+}
+
+// A single new branch (e.g. events/2027/walk.md) can be staged by
+// extracting its leaf and installed atomically at the first new component.
+fn added_path(
+    changes: &[Revision],
+    occupied: &HashMap<String, (String, bool)>,
+    library: &Library,
+) -> Option<String> {
+    let mut entries = Vec::with_capacity(changes.len());
+    for revision in changes {
+        let entry = revision.result.as_ref()?;
+        if occupied.contains_key(&revision.change.identity)
+            || library.known.contains_key(&entry.path)
+        {
+            return None;
+        }
+        entries.push(entry);
+    }
+    entries.sort_unstable_by_key(|entry| entry.path.len());
+    if !entries.windows(2).all(|pair| {
+        matches!(pair[0].content, Content::Directory)
+            && pair[1]
+                .path
+                .rsplit_once('/')
+                .is_some_and(|(parent, _)| parent == pair[0].path)
+    }) {
+        return None;
+    }
+    let leaf = entries.last()?;
+    match &leaf.content {
+        Content::Directory => Some(leaf.path.clone()),
+        Content::Text { .. } if leaf.path.ends_with(".md") || leaf.path.ends_with(".mdx") => {
+            Some(leaf.path.clone())
+        }
+        _ => None,
+    }
 }
 
 impl Project {
@@ -305,7 +344,9 @@ impl Project {
                     )
                     .await?;
             }
-            let update = self.materialize_confirmed().await?;
+            let update = self
+                .materialize_confirmed(worktree.map(|(library, _)| library))
+                .await?;
             self.db
                 .execute("UPDATE project SET cursor=?", [page.last().unwrap().cursor])
                 .await?;
@@ -317,10 +358,11 @@ impl Project {
                     .await?;
                 if let Some((library, staging)) = worktree {
                     let current = library.root();
-                    // A single replacement can use exactly the same atomic
-                    // exchange and rollback as a complete tree, at file scope.
+                    // Extracting one entry also stages its parent directories.
                     let only = match &update {
-                        SyncUpdate::ReplacedFile(path) => Some(path.as_str()),
+                        SyncUpdate::AddedPath(path) | SyncUpdate::ReplacedFile(path) => {
+                            Some(path.as_str())
+                        }
                         _ => None,
                     };
                     self.extract_entries(
@@ -331,20 +373,26 @@ impl Project {
                         None,
                     )
                     .await?;
-                    let paths = match only {
+                    let install = match &update {
+                        SyncUpdate::AddedPath(path) => {
+                            Some(library.new_paths(path).last().context("Missing new path")?)
+                        }
+                        _ => only,
+                    };
+                    let paths = match install {
                         Some(path) => (current.join(path), staging.join(path)),
                         None => (current.to_owned(), staging.to_owned()),
                     };
-                    // A previously unopened note has no file to exchange.
-                    // Link the verified staged file without replacing a collision.
-                    let vacant = library.deferred.contains(&paths.0);
+                    // Never overwrite a collision at a new or unopened path.
+                    let vacant = matches!(update, SyncUpdate::AddedPath(_))
+                        || library.deferred.contains(&paths.0);
                     if vacant {
                         let parent = paths.0.parent().context("Missing note parent")?;
                         ensure!(
                             parent.canonicalize()? == parent,
                             "The note directory has changed"
                         );
-                        fs::hard_link(&paths.1, &paths.0)?;
+                        tempfile::TempPath::try_from_path(&paths.1)?.persist_noclobber(&paths.0)?;
                     } else {
                         reconcile_worktree::exchange(&paths.0, &paths.1)?;
                     }
@@ -359,7 +407,7 @@ impl Project {
             let _ = self.db.execute("ROLLBACK", ()).await;
             if let Some(((current, staging), vacant)) = swapped {
                 if vacant {
-                    fs::remove_file(current)?;
+                    fs::rename(current, staging)?;
                 } else {
                     reconcile_worktree::exchange(&current, &staging)?;
                 }
@@ -367,7 +415,7 @@ impl Project {
         }
         result
     }
-    async fn materialize_confirmed(&self) -> Result<SyncUpdate> {
+    async fn materialize_confirmed(&self, library: Option<&Library>) -> Result<SyncUpdate> {
         // A remote rename can arrive while a different local entry still owns
         // its destination. Keep the remote head until that local write settles.
         let mut rows = self
@@ -478,7 +526,7 @@ impl Project {
             changed.push(revision);
         }
         // Count actual changes, including heads released from earlier pages.
-        // Renames, directory changes and batches must remain atomic as a tree.
+        // Renames, removals and independent changes still swap the entire tree.
         let update = match changed.as_slice() {
             [] => SyncUpdate::Unchanged,
             [revision]
@@ -489,7 +537,9 @@ impl Project {
             {
                 SyncUpdate::ReplacedFile(entry.path.clone())
             }
-            _ => SyncUpdate::Rebuilt,
+            _ => library
+                .and_then(|lib| added_path(&changed, &occupied, lib))
+                .map_or(SyncUpdate::Rebuilt, SyncUpdate::AddedPath),
         };
         for revision in changed {
             if let Some(entry) = &revision.result {
@@ -758,6 +808,13 @@ impl Transfer {
 }
 
 impl Library {
+    fn new_paths<'a>(&self, path: &'a str) -> impl Iterator<Item = &'a str> {
+        std::iter::successors(Some(path), |path| {
+            path.rsplit_once('/').map(|(parent, _)| parent)
+        })
+        .take_while(|path| !self.known.contains_key(*path))
+    }
+
     pub fn sync_status(&self) -> Result<serde_json::Value> {
         let p = &self.project;
         let endpoint = p.sync_endpoint();
@@ -825,7 +882,9 @@ impl Library {
         if page.is_empty() {
             return Ok(SyncUpdate::Unchanged);
         }
-        self.commit_changes()?;
+        if self.unchanged_live_files(|_, _| true).is_none() {
+            self.commit_changes()?;
+        }
         let p = &self.project;
         let staging = tempfile::tempdir_in(
             self.root
@@ -836,6 +895,11 @@ impl Library {
             p.rt.block_on(p.apply_page(page, Some((self, staging.path()))))?;
         match &update {
             SyncUpdate::Unchanged => {}
+            SyncUpdate::AddedPath(path) => {
+                for added in self.new_paths(path).collect::<Vec<_>>() {
+                    self.record_materialized(added)?;
+                }
+            }
             SyncUpdate::ReplacedFile(path) => self.record_materialized(path)?,
             SyncUpdate::Rebuilt => {
                 self.deferred.clear();
@@ -900,6 +964,7 @@ pub struct CloudPoller {
     watch: Option<Completion<i64>>,
     wake: Wake,
     next: std::time::Instant,
+    retry_on_edit: Option<Instant>,
     watch_retry: std::time::Instant,
     watch_stale: bool,
     reconnect_requested: bool,
@@ -921,6 +986,7 @@ impl CloudPoller {
             watch: None,
             wake: std::sync::Arc::new(wake),
             next: now,
+            retry_on_edit: None,
             watch_retry: now,
             watch_stale: false,
             reconnect_requested: false,
@@ -952,6 +1018,11 @@ impl CloudPoller {
     fn failed(&mut self, reason: &anyhow::Error, now: std::time::Instant) {
         self.sign_in_required = castle_sync::is_unauthorized(reason);
         self.error = Some(format!("{reason:#}"));
+        // A new local edit can shorten an idle network backoff. Limit the
+        // retry rate during continuous editing and respect host refusals.
+        self.retry_on_edit = castle_sync::response_status(reason)
+            .is_none()
+            .then_some(now + Duration::from_secs(2));
         let seconds = if self.sign_in_required || castle_sync::is_forbidden(reason) {
             60
         } else {
@@ -959,6 +1030,15 @@ impl CloudPoller {
         };
         self.failures = self.failures.saturating_add(1);
         self.next = now + Duration::from_secs(seconds);
+    }
+
+    fn transfer_due(&self, now: Instant, upload_requested: bool) -> bool {
+        self.worker.is_none()
+            && (self.reconnect_requested
+                || now >= self.next
+                || (upload_requested
+                    && (self.error.is_none()
+                        || self.retry_on_edit.is_some_and(|retry| now >= retry))))
     }
 
     pub fn tick(&mut self, library: &mut Library) -> Result<bool> {
@@ -971,10 +1051,14 @@ impl CloudPoller {
             if result.is_err() && !self.watch_stale {
                 self.watch_retry = now + Duration::from_secs(5);
             }
-            self.watch_stale = false;
-            if self.error.is_none() {
+            // A successful watch is evidence that the host is reachable
+            // again, even if a separate transfer failed in the meantime.
+            if self.error.is_none()
+                || (result.is_ok() && !self.watch_stale && self.retry_on_edit.is_some())
+            {
                 self.next = now;
             }
+            self.watch_stale = false;
         }
         if let Some(result) = completed(&mut self.worker) {
             match result {
@@ -983,6 +1067,7 @@ impl CloudPoller {
                         self.client = Some(client.clone());
                     }
                     self.error = None;
+                    self.retry_on_edit = None;
                     self.sign_in_required = false;
                     self.failures = 0;
                     library.cloud_error = None;
@@ -994,7 +1079,8 @@ impl CloudPoller {
                         (self.wake)();
                         return Ok(update);
                     }
-                    if self.watch.is_none()
+                    if !self.reconnect_requested
+                        && self.watch.is_none()
                         && now >= self.watch_retry
                         && let Some(t) = library.transfer()?
                     {
@@ -1023,8 +1109,7 @@ impl CloudPoller {
                 }
             }
         }
-        let upload_due = library.upload_requested && self.error.is_none();
-        if self.worker.is_none() && (self.reconnect_requested || upload_due || now >= self.next) {
+        if self.transfer_due(now, library.upload_requested) {
             self.reconnect_requested = false;
             self.next = now + Duration::from_secs(3);
             if let Some(transfer) = library.transfer()? {
@@ -1220,6 +1305,36 @@ impl Library {
 mod poller_tests {
     use super::*;
     use std::{sync::mpsc::channel, time::Instant};
+
+    #[test]
+    fn new_edits_and_watch_recovery_shorten_idle_network_backoff() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("test.castle");
+        Project::create(&path)?;
+        let mut library = Library::open(&path)?;
+        let mut poll = CloudPoller::default();
+        let now = Instant::now();
+        for _ in 0..6 {
+            poll.failed(&anyhow::anyhow!("offline"), now);
+        }
+        assert_eq!(poll.next - now, Duration::from_secs(30));
+        assert!(!poll.transfer_due(now, true));
+        let retry = now + Duration::from_secs(2);
+        assert!(!poll.transfer_due(retry, false));
+        assert!(poll.transfer_due(retry, true));
+        // A refusal from the server keeps its own retry deadline.
+        poll.retry_on_edit = None;
+        assert!(!poll.transfer_due(retry, true));
+
+        poll.failed(&anyhow::anyhow!("offline"), now);
+        let (send, watch) = channel();
+        poll.watch = Some(watch);
+        send.send(Ok(7)).unwrap();
+        let backoff = poll.next;
+        poll.tick(&mut library)?;
+        assert!(poll.next < backoff);
+        Ok(())
+    }
 
     #[test]
     fn path_change_bypasses_backoff_and_does_not_duplicate_a_transfer() -> Result<()> {

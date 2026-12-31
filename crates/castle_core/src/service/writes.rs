@@ -62,6 +62,20 @@ impl CastleService {
         self.commit_prepared(edit)
     }
 
+    pub fn commit_calendar_event(
+        &mut self,
+        fields: CalendarEventFields,
+        edit: Option<CalendarEventEdit>,
+    ) -> Result<SaveSourceResult> {
+        // Creating a record uses the in-memory catalog and a fresh path in
+        // events/. A date move can rewrite links in other working files.
+        if edit.is_none() {
+            self.commit_prepared(|service| service.save_calendar_event(fields, None))
+        } else {
+            self.commit_write(|service| service.save_calendar_event(fields, edit))
+        }
+    }
+
     fn commit_prepared<T>(&mut self, edit: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         assert!(self.writes.is_none());
         self.writes = Some(Writes::default());
