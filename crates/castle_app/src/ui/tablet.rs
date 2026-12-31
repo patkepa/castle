@@ -8,8 +8,8 @@ use std::time::Instant;
 
 use gpui::{
     AnimationExt, AnyElement, App, BackGestureEvent, BackGesturePhase, Context, Div, ElementId,
-    MouseButton, RenderOnce, ScrollDelta, ScrollEvent, ScrollSource, SpringAnimation, Stateful,
-    TouchPhase, Window, div, prelude::*, px, rgb,
+    MouseButton, RenderOnce, ScrollDelta, ScrollEvent, ScrollHandle, ScrollSource, SpringAnimation,
+    Stateful, TouchPhase, Window, div, prelude::*, px, rgb,
 };
 
 use super::{CastleApp, brick, motion, route_history::HistoryDirection, sidebar::SIDEBAR_WIDTH};
@@ -133,10 +133,17 @@ pub(super) fn horizontal(travel: &mut Option<f32>, event: &ScrollEvent) -> Optio
 impl CastleApp {
     pub(super) fn swipe_apps(
         &mut self,
+        strip: &ScrollHandle,
         event: &ScrollEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A pan belongs to the scrolling icons for the whole gesture, even
+        // at either end of the strip.
+        if strip.max_offset().x > px(0.) || !self.can_navigate_from_shell() {
+            self.tablet.apps = None;
+            return;
+        }
         let Some(dx) = horizontal(&mut self.tablet.apps, event) else {
             return;
         };

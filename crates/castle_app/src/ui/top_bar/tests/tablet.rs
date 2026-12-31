@@ -3,6 +3,152 @@ use gpui::{
     BackGestureEvent, BackGesturePhase, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point,
 };
 
+fn touch(cx: &mut VisualTestContext, phase: TouchPhase, id: &'static str) {
+    let position = cx.debug_bounds(id).unwrap().center();
+    cx.simulate_event(gpui::TouchEvent {
+        id: gpui::TouchId(1),
+        phase,
+        position,
+        ..Default::default()
+    });
+    draw_frames(cx, 1);
+}
+
+#[gpui::test]
+fn a_hold_switches_apps_under_the_finger_without_tapping_on_release(cx: &mut TestAppContext) {
+    use TouchPhase::{Cancelled, Ended, Moved, Started};
+    let (app, cx, fixture) = open_layout(cx, FormFactor::Tablet, |_| {});
+    for width in [1024., 500.] {
+        cx.simulate_resize(size(px(width), px(800.)));
+        let note = Route::Note("notes/trip".into());
+        app.update(cx, |a, cx| a.navigate(note.clone(), cx));
+        draw_frames(cx, 2);
+        touch(cx, Started, "app-library");
+        crate::ui::motion::advance_frame(cx, 550);
+        assert_eq!(app.read_with(cx, |a, _| a.route.clone()), note);
+        touch(cx, Moved, "app-tasks");
+        assert!(app.read_with(cx, |a, _| a.route.is_tasks()));
+        touch(cx, Moved, "app-calendar");
+        assert!(app.read_with(cx, |a, _| matches!(a.route, Route::Calendar { .. })));
+        touch(cx, Moved, "app-library");
+        touch(cx, Ended, "app-library");
+        assert_eq!(app.read_with(cx, |a, _| a.route.clone()), note);
+
+        touch(cx, Started, "app-tasks");
+        crate::ui::motion::advance_frame(cx, 550);
+        touch(cx, Cancelled, "app-people");
+        assert_eq!(app.read_with(cx, |a, _| a.route.clone()), note);
+        touch(cx, Started, "app-tasks");
+        touch(cx, Ended, "app-tasks");
+        assert!(app.read_with(cx, |a, _| a.route.is_tasks()));
+    }
+    fixture.session.shutdown();
+}
+
+#[gpui::test]
+fn a_hold_uses_the_visible_icons_after_scrolling_in_split_view(cx: &mut TestAppContext) {
+    let (app, cx, fixture) = open_layout(cx, FormFactor::Tablet, |_| {});
+    cx.simulate_resize(size(px(320.), px(800.)));
+    draw_frames(cx, 2);
+    let position = cx.debug_bounds("app-tasks").unwrap().center();
+    let search = cx.debug_bounds("top-bar-search").unwrap();
+    for (phase, dx) in [(TouchPhase::Started, -145.), (TouchPhase::Ended, 0.)] {
+        cx.simulate_event(ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(dx), px(0.))),
+            touch_phase: phase,
+            source: ScrollSource::Touch,
+            ..Default::default()
+        });
+        draw_frames(cx, 1);
+    }
+    assert!(cx.debug_bounds("app-code").unwrap().right() <= search.left());
+    assert_eq!(cx.debug_bounds("top-bar-search").unwrap(), search);
+    assert_eq!(
+        app.read_with(cx, |a, _| a.route.clone()),
+        Route::library_root()
+    );
+    touch(cx, TouchPhase::Started, "app-calendar");
+    crate::ui::motion::advance_frame(cx, 550);
+    touch(cx, TouchPhase::Moved, "app-code");
+    assert!(app.read_with(cx, |a, _| a.route == Route::Code));
+    touch(cx, TouchPhase::Ended, "top-bar-search");
+    assert!(app.read_with(cx, |a, _| a.search_palette.is_none()));
+    fixture.session.shutdown();
+}
+
+#[gpui::test]
+fn search_grows_from_the_button_without_moving_apps_or_reflowing_results(cx: &mut TestAppContext) {
+    let (_, cx, fixture) = open_layout(cx, FormFactor::Tablet, |_| {});
+    let palette = |cx: &mut VisualTestContext| cx.debug_bounds("search-palette").unwrap();
+    for width in [320., 700., 820., 1366.] {
+        cx.simulate_resize(size(px(width), px(900.)));
+        cx.update(|_, cx| cx.set_reduce_motion(false));
+        draw_frames(cx, 2);
+        let button = cx.debug_bounds("top-bar-search").unwrap();
+        let apps = cx.debug_bounds("app-library").unwrap();
+        click(cx, "top-bar-search");
+        assert_eq!(palette(cx), button);
+        if button.size.width == px(44.) {
+            assert_eq!(cx.debug_bounds("top-bar-search").unwrap(), button);
+        }
+        draw_frames(cx, 3);
+        let partial = palette(cx);
+        let row = cx.debug_bounds("search-result-0").unwrap();
+        assert_eq!(partial.top_right(), button.top_right());
+        assert_eq!(cx.debug_bounds("app-library").unwrap(), apps);
+        draw_frames(cx, 36);
+        let open = palette(cx);
+        assert_eq!(open.top_right(), button.top_right());
+        assert!(open.left() >= px(GAP));
+        let final_row = cx.debug_bounds("search-result-0").unwrap();
+        assert_eq!(final_row.size, row.size);
+        assert_eq!(row.left() - partial.left(), final_row.left() - open.left());
+        assert!(button.size.height < partial.size.height && partial.size.height < open.size.height);
+        if button.size.width < px(480.) {
+            assert!(open.left() < partial.left() && partial.left() < button.left());
+        } else {
+            assert_eq!(partial.left(), button.left());
+        }
+        cx.simulate_keystrokes("escape");
+        draw_frames(cx, 36);
+        assert_eq!(cx.debug_bounds("top-bar-search").unwrap(), button);
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        click(cx, "top-bar-search");
+        assert_eq!(palette(cx), open);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+    }
+    fixture.session.shutdown();
+}
+
+#[gpui::test]
+fn search_fits_above_the_keyboard_and_can_reverse_while_closing(cx: &mut TestAppContext) {
+    let (_, cx, fixture) = open_layout(cx, FormFactor::Tablet, |_| {});
+    cx.simulate_resize(size(px(820.), px(800.)));
+    cx.update(|_, cx| cx.set_reduce_motion(false));
+    draw_frames(cx, 2);
+    let button = cx.debug_bounds("top-bar-search").unwrap();
+    let panel = |cx: &mut VisualTestContext| cx.debug_bounds("search-palette").unwrap();
+    cx.simulate_keystrokes("cmd-k");
+    draw_frames(cx, 2);
+    let window = cx.update(|window, _| window.window_handle());
+    let visible = gpui::Bounds::new(Point::default(), size(px(820.), px(375.)));
+    cx.simulate_window_visual_viewport_change(window, visible);
+    draw_frames(cx, 36);
+    let open = panel(cx);
+    assert!(open.bottom() <= visible.bottom());
+    assert_eq!(open.top_right(), button.top_right());
+    cx.simulate_keystrokes("escape");
+    draw_frames(cx, 3);
+    click(cx, "top-bar-search");
+    let again = panel(cx);
+    assert!(open.left() < again.left() && again.left() < button.left());
+    draw_frames(cx, 36);
+    assert_eq!(panel(cx), open);
+    fixture.session.shutdown();
+}
+
 #[gpui::test]
 fn tablet_targets_lift_return_to_rest_and_respect_reduced_motion(cx: &mut TestAppContext) {
     let (_, cx, fixture) = open_layout(cx, FormFactor::Tablet, |_| {});

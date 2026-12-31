@@ -1,6 +1,8 @@
 //! The bar across the top of the window. It switches between Castle's apps
 //! and doubles as the window's title bar on macOS.
 
+mod scrub;
+
 use gpui::{
     Context, Corners, Div, Entity, FontWeight, MouseButton, Pixels, Point, Stateful, Window,
     deferred, div, prelude::*, px, rgb,
@@ -101,18 +103,7 @@ impl CastleApp {
                     } else {
                         Spacing::Close
                     };
-                    let apps = self.app_tabs(names, spacing, document.is_none(), cx);
-                    // The section icons scroll in a narrow split view, so the
-                    // drop target and search stay on screen.
-                    div()
-                        .id("scrollable-apps")
-                        .h_full()
-                        .min_w(px(40.))
-                        .overflow_x_scroll()
-                        .child(apps)
-                        .when(tablet && self.can_navigate_from_shell(), |apps| {
-                            apps.on_scroll(cx.listener(Self::swipe_apps))
-                        })
+                    self.app_tabs(names, spacing, document.is_none(), window, cx)
                 })
             })
             .when(tabs, |bar| {
@@ -207,8 +198,15 @@ impl CastleApp {
         names: bool,
         spacing: Spacing,
         highlight_app: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> Stateful<Div> {
+        // The scroll position and hold belong to the bar. Changing apps
+        // resets the gestures of the page underneath it.
+        let strip = self
+            .policy()
+            .hold_to_scrub_apps
+            .then(|| window.use_keyed_state("top-bar-apps", cx, |_, _| scrub::Strip::default()));
         // The parent app remains a drag source and the origin of app shortcuts.
         // Only one button in the whole bar owns the selection highlight.
         let current = self.current_app_index();
@@ -235,11 +233,31 @@ impl CastleApp {
                         .when(current == Some(index), |bar| {
                             self.document_drag_source(bar, cx)
                         })
+                        .when_some(strip.as_ref(), |bar, strip| {
+                            bar.child(scrub::target(app, strip.clone(), cx))
+                        })
                 }),
         );
-        self.brick
+        let apps = self
+            .brick
             .tabs(buttons, selected, self.preview_app(selected))
+            .h_full();
+        // Measure the full row as a non-shrinking flex item. In Split View
+        // only the icons scroll, leaving Search and the drop target in place.
+        div()
+            .id("scrollable-apps")
+            .flex()
             .h_full()
+            .min_w(px(40.))
+            .overflow_x_scroll()
+            .child(apps)
+            .when_some(strip, |apps, strip| {
+                let scroll = strip.read(cx).scroll.clone();
+                apps.track_scroll(&scroll)
+                    .on_scroll(cx.listener(move |this, event, window, cx| {
+                        this.swipe_apps(&scroll, event, window, cx)
+                    }))
+            })
     }
 
     fn app_button(
@@ -422,7 +440,10 @@ impl CastleApp {
             .h_full()
             .when(wide, |stone| stone.flex_1().min_w(px(120.)))
             .when(!wide, |stone| {
+                // Keep room for the palette to unfold to the left even when
+                // the row of icons doesn't fill the window.
                 stone
+                    .ml_auto()
                     .flex_none()
                     .w(px(if self.on_tablet() { 44. } else { 42. }))
             })
@@ -430,6 +451,7 @@ impl CastleApp {
                 top_right: brick::OUTER_CORNER,
                 ..Corners::all(brick::CORNER)
             }))
+            .child(self.search_unfolding.measure_stone())
             .when(!open, |stone| {
                 stone.child(self.lift("search-target", button))
             })

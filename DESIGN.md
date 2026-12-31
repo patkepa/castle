@@ -232,6 +232,11 @@ uses the same theme with bottom tabs and per-tab history. Use
 [`self.metrics()` and `self.policy()`](crates/castle_app/src/ui/form_factor.rs)
 for device sizes and behavior.
 
+Open [Search](crates/castle_app/src/ui/search_palette/view.rs) from the exact
+bounds of its top bar stone. Keep the top right corner fixed and reveal any
+extra width over the neighboring stones as the results unfold. Keep results
+at their final width throughout. **Reduce Motion** shows the full panel at once.
+
 On desktop, [interface zoom](crates/castle_app/src/ui/zoom.rs) scales the
 whole layout. Keep Brick measurements in logical pixels and use
 `window.viewport_size()` for breakpoints. Convert bounds to native window
@@ -254,6 +259,10 @@ plus buttons. Press the percentage to return to 100%.
 - Keep iPad on the shared desktop layout at every width. Below 800 pt the
   sidebar becomes an overlay. Dismissing it restores the prior focus.
   Reserve space for touch controls that are revealed on hover on Mac.
+- On iPad, [hold an app and slide](crates/castle_app/src/ui/top_bar/scrub.rs)
+  across the top bar to switch as the finger reaches each app. Lifting
+  keeps the last app open. A quick swipe still steps one app or scrolls
+  the strip when the icons don't fit.
 
 ## Before merging
 
