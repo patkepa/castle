@@ -225,9 +225,22 @@ stroke ID replaces its preview.
 The project owner reconciles all ready changes, including deferred revisions,
 before updating the editor's working directory. Matching acknowledgements
 leave files alone. A single replacement at the same path swaps just that file.
-The app can then recompile the affected note if the rest of the library
-is unchanged. Structural changes and multi-file updates still swap a complete
-staged directory. Both swaps can be reversed if the transaction fails.
+A new Markdown file and its new parent directories can be installed together
+without overwriting an existing path. The app reuses parsed notes when the
+rest of the library is unchanged. Renames, deletions and changes to several
+files still swap a complete staged directory. All three operations can be
+reversed if the transaction fails.
+
+An open project watches the host for commits. A new edit can shorten the
+retry delay after a network failure. On a reused connection, a pull or a
+push of up to 64 KiB waits up to four seconds for response headers before
+giving up that connection. A fresh connection, the response body and the
+long-running watch keep their normal timeouts.
+
+Run `cargo test --locked --release -p castle-server --test replicas measure_live_calendar_sync -- --ignored --nocapture`
+to time Calendar creation through publication on a second replica. The
+test uses a temporary 1,000-note project and an Iroh host on loopback.
+It excludes initial setup, screen rendering and physical network latency.
 
 ## Development
 

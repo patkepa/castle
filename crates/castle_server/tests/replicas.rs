@@ -802,6 +802,132 @@ fn a_downgraded_editor_can_pull_and_recover_pending_edits() -> Result<()> {
 }
 
 #[test]
+fn new_calendar_events_reach_an_open_phone_without_polling() -> Result<()> {
+    sync_calendar_events(1)
+}
+
+#[test]
+#[ignore = "publishes a 1,000-note library to a local Iroh host"]
+fn measure_live_calendar_sync() -> Result<()> {
+    sync_calendar_events(1000)
+}
+
+fn sync_calendar_events(notes: usize) -> Result<()> {
+    use castle_core::{CalendarEventFields, CastleService, ServiceOptions};
+    use castle_project::CloudPoller;
+    use std::{
+        sync::{Arc, mpsc},
+        time::{Duration, Instant},
+    };
+
+    let temp = tempfile::tempdir()?;
+    let db = temp.path().join("store");
+    let desktop = register(&db, "owner")?;
+    let tablet = register(&db, "owner")?;
+    let phone = register(&db, "owner")?;
+    let (_service, url) = launch(&db)?;
+    let (desktop, _) = connect(&url, desktop)?;
+    let source = temp.path().join("source");
+    fs::create_dir_all(source.join("events/2026"))?;
+    fs::create_dir_all(source.join("notes"))?;
+    for i in 0..notes {
+        fs::write(
+            source.join(format!("notes/n-{i}.md")),
+            format!("# Note {i}\n"),
+        )?;
+    }
+    let original = temp.path().join("desktop.castle");
+    Project::import(&source, &original)?;
+    let mut origin = Project::open(&original)?;
+    origin.publish(&desktop, "Calendar")?;
+    let id = origin.project_id()?;
+    let (wake, events) = mpsc::channel();
+    let mut devices = Vec::new();
+    for (index, registration) in [tablet, phone].into_iter().enumerate() {
+        let (client, _) = connect(&url, registration)?;
+        let path = temp.path().join(format!("{index}.castle"));
+        Project::download(&client, &id, &path)?;
+        let mut service = CastleService::open_app(
+            ServiceOptions {
+                library_root: path,
+                repository_root: temp.path().to_owned(),
+                daemon_cache: None,
+            },
+            &temp.path().join(format!("cache-{index}")),
+        )?;
+        let send = wake.clone();
+        let mut poller = CloudPoller::new(move || {
+            let _ = send.send(index);
+        })
+        .with_client(Arc::new(client));
+        poller.tick(&mut service.project_library)?;
+        devices.push((service, poller));
+    }
+    let receive = |devices: &mut [(CastleService, CloudPoller)]| -> Result<usize> {
+        let index = events.recv_timeout(Duration::from_secs(5))?;
+        let (service, poller) = &mut devices[index];
+        let update = poller.tick_update(&mut service.project_library)?;
+        ensure!(poller.error.is_none(), "{:?}", poller.error);
+        service.refresh_after_sync(update)?;
+        Ok(index)
+    };
+    // Both initial pulls finish and arm their watches before the edit.
+    for _ in 0..2 {
+        receive(&mut devices)?;
+    }
+    for (title, date) in [
+        ("Walk", "2026-12-10"),
+        ("Lunch", "2026-12-10"),
+        ("Dinner", "2026-12-10"),
+        ("Breakfast", "2027-01-01"),
+    ] {
+        let fields = CalendarEventFields {
+            title: title.into(),
+            description: String::new(),
+            date: date.into(),
+            start_time: "09:00".into(),
+            end_time: "10:00".into(),
+            end_date: String::new(),
+            recurrence: None,
+            repeat_until: String::new(),
+            kind: castle_contracts::CalendarEventKind::Work,
+            color: None,
+            people_ids: Vec::new(),
+        };
+        let (ipad, poller) = &mut devices[0];
+        let start = Instant::now();
+        let saved = ipad.commit_calendar_event(fields, None)?;
+        let committed = start.elapsed();
+        let update = poller.tick_update(&mut ipad.project_library)?;
+        ipad.refresh_after_sync(update)?;
+        loop {
+            if receive(&mut devices)? == 1
+                && devices[1]
+                    .0
+                    .publication_compilation()
+                    .knowledge_base
+                    .calendar_events
+                    .iter()
+                    .any(|e| e.note_id == saved.note_id && e.title == title && e.date == date)
+            {
+                break;
+            }
+        }
+        if notes >= 512 {
+            eprintln!(
+                "{notes} notes, {title}, save {committed:?}, through phone publication {:?}",
+                start.elapsed()
+            );
+            for (device, _) in &devices {
+                assert!(device.project_library.has_deferred_notes());
+                assert!(!device.library_changed_since_publication()?);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn offline_calendar_edits_and_date_moves_leave_one_valid_event() -> Result<()> {
     use castle_core::{CalendarEventEdit, CalendarEventFields, CastleService, ServiceOptions};
     let temp = tempfile::tempdir()?;

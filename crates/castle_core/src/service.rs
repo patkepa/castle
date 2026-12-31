@@ -263,12 +263,38 @@ impl CastleService {
         Ok(true)
     }
 
-    /// Sync knows which file it exchanged even if the new version has
-    /// exactly the same timestamp and length as the previous one.
+    /// Sync knows which file it installed, even if a replacement has the
+    /// same timestamp and length. Reuse the parsed library for an isolated
+    /// Markdown insertion just as we do for a locally created record.
     pub fn refresh_after_sync(&mut self, update: castle_project::SyncUpdate) -> Result<bool> {
         use castle_project::SyncUpdate;
         if update == SyncUpdate::Unchanged {
             return Ok(false);
+        }
+        if let SyncUpdate::AddedPath(file) = &update
+            && let Some(section) = file.split('/').next()
+            && crate::compiler::is_source_section(section)
+            && (!crate::is_custom_collection(section)
+                || library_creation::has_collection_marker(&self.library_root.join(section)))
+        {
+            let path = self.library_root.join(file);
+            let fingerprint = LibraryFingerprint::read(&self.library_root)?;
+            if fingerprint.only_added_path(&self.fingerprint, &path) {
+                if path.is_file() {
+                    self.publish(crate::compiler::compile_added_source(
+                        &self.compilation,
+                        &path,
+                    )?)?;
+                    self.fingerprint = fingerprint;
+                    return Ok(true);
+                }
+                // A year folder can arrive one page ahead of its event.
+                // Empty record folders have no Library browser entry.
+                if !crate::is_library_section(section) {
+                    self.fingerprint = fingerprint;
+                    return Ok(false);
+                }
+            }
         }
         if let SyncUpdate::ReplacedFile(file) = &update
             && self
@@ -744,12 +770,18 @@ impl CastleService {
         }
 
         let validation = (|| -> Result<()> {
-            let fingerprint = self.scan_for_source_edit()?;
+            let mut fingerprint = self.scan_for_source_edit()?;
             let compilation = if source_file.ends_with(".md")
-                && fingerprint.only_added_file(&self.fingerprint, &source_path)
+                && fingerprint.only_added_path(&self.fingerprint, &source_path)
             {
                 crate::compiler::compile_added_source(&self.compilation, &source_path)?
             } else {
+                // A concurrent edit can invalidate a single-file creation.
+                // A full file-based compile also needs any unopened notes.
+                if self.project_library.has_deferred_notes() {
+                    self.project_library.materialize_all()?;
+                    fingerprint = self.scan_for_source_edit()?;
+                }
                 compile_library(&self.compile_options())?
             };
             if compilation.source_files_by_note_id.get(&input.note_id) != Some(&source_file) {

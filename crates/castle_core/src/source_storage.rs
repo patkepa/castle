@@ -525,10 +525,20 @@ impl LibraryFingerprint {
         self.changed_except(root, None)
     }
 
-    pub(crate) fn only_added_file(&self, previous: &Self, path: &Path) -> bool {
-        self.entries.len() == previous.entries.len() + 1
+    pub(crate) fn only_added_path(&self, previous: &Self, path: &Path) -> bool {
+        // A first event for a year can add its parent directories too.
+        // Count only new ancestors, never an unrelated folder or file.
+        let parents = path
+            .ancestors()
+            .skip(1)
+            .take_while(|parent| {
+                !previous.entries.contains_key(*parent)
+                    && matches!(self.entries.get(*parent), Some(EntryStamp::Directory))
+            })
+            .count();
+        self.entries.len() == previous.entries.len() + 1 + parents
             && !previous.entries.contains_key(path)
-            && matches!(self.entries.get(path), Some(EntryStamp::File(..)))
+            && self.entries.contains_key(path)
             && previous
                 .entries
                 .iter()

@@ -561,13 +561,18 @@ impl Client {
             _ => (60, 256 * 1024 * 1024),
         };
         let data = serde_json::to_vec(request)?;
+        let route = match request {
+            Request::Pull { .. } => peer::Route::Feed,
+            Request::Push { .. } if data.len() <= 64 * 1024 => peer::Route::Feed,
+            _ => peer::Route::Json,
+        };
         let body = peer::call(
             self.peer,
             &self.credential,
             data,
             std::time::Duration::from_secs(timeout),
             limit,
-            peer::Route::Json,
+            route,
         )?;
         Ok(serde_json::from_slice(&body)?)
     }

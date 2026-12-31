@@ -1538,8 +1538,7 @@ fn run_library_session(
                 edit,
                 reply,
             } => {
-                let result =
-                    service.commit_write(|service| service.save_calendar_event(fields, edit));
+                let result = service.commit_calendar_event(fields, edit);
                 updates.finish_mutation(&service, reply, result);
             }
             LibraryCommand::SaveSource { input, reply } => {
