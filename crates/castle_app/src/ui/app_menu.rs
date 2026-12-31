@@ -128,6 +128,9 @@ impl CastleApp {
         if !self.confirm_code_close(quit, window, cx) {
             return false;
         }
+        if self.flush_calendar_edits(super::calendar::AfterEdit::CloseWindow { quit }, cx) {
+            return false;
+        }
         if self.may_close(cx) {
             self.stop_playback(cx);
             self.ink_saves.finish();

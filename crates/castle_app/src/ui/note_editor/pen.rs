@@ -80,7 +80,9 @@ fn next(text: &str, offset: usize) -> Next {
 impl NoteEditor {
     /// Whether the cursor shows in the text, rather than a selection.
     pub(super) fn writes(&self, window: &Window) -> bool {
-        self.field.is_none() && self.focus.is_focused(window) && self.state.selection().is_caret()
+        self.compact_field().is_none()
+            && self.focus.is_focused(window)
+            && self.state.selection().is_caret()
     }
 
     /// Where the cursor is. New text stands in front of it while it is composed.
@@ -119,7 +121,7 @@ impl NoteEditor {
     /// Asks for the white where the text ended up in this frame.
     pub(super) fn place_pen(&mut self, window: &Window) {
         self.pen.bounds = None;
-        if self.field.is_some() || !self.focus.is_focused(window) {
+        if self.compact_field().is_some() || !self.focus.is_focused(window) {
             return;
         }
         let Some(bounds) = self.pen_bounds() else {

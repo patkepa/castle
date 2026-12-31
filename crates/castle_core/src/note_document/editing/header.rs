@@ -9,10 +9,21 @@ use crate::{
     compiler::{normalize_aliases, note_title, repeats_title},
     frontmatter::{parse_markdown, split_frontmatter},
     normalization::{clean_inline_markdown, normalize_list, normalize_lookup},
-    note_document::{Content, Frame, NoteTitle},
+    note_document::{Block, Content, Frame, NoteTitle},
     read_properties, set_property,
 };
 use anyhow::{Context, Result, ensure};
+
+fn heading_lines(blocks: &[Block]) -> &str {
+    blocks
+        .first()
+        .filter(|block| {
+            block.containers.is_empty()
+                && matches!(block.content, Content::Heading { level: 1, .. })
+        })
+        .and_then(|block| block.origin.as_ref()?.lines.as_deref())
+        .unwrap_or_default()
+}
 
 impl NoteDocument {
     pub(super) fn lift_title(&mut self, file: &str) {
@@ -22,19 +33,23 @@ impl NoteDocument {
         let fields = parse_markdown(&self.frame.head)
             .map(|p| p.frontmatter)
             .unwrap_or_default();
-        let first = self.blocks.first().filter(|block| {
-            block.containers.is_empty()
-                && matches!(block.content, Content::Heading { level: 1, .. })
+        let (text, source) = note_title(&fields, heading_lines(&self.blocks), file);
+        let has_heading = self.lift_matching_heading(&text);
+        self.frame.title = Some(NoteTitle {
+            text,
+            source,
+            has_heading,
+            file: file.into(),
         });
-        let lines = first
-            .and_then(|block| block.origin.as_ref()?.lines.as_deref())
-            .unwrap_or_default();
-        let (text, source) = note_title(&fields, lines, file);
+    }
+
+    fn lift_matching_heading(&mut self, title: &str) -> bool {
+        let lines = heading_lines(&self.blocks);
         let has_heading = lines
             .lines()
             .next()
             .and_then(|line| line.strip_prefix("# "))
-            .is_some_and(|heading| !heading.trim().is_empty() && repeats_title(heading, &text));
+            .is_some_and(|heading| !heading.trim().is_empty() && repeats_title(heading, title));
         if has_heading {
             self.frame.head.push_str(lines);
             self.blocks.remove(0);
@@ -48,12 +63,7 @@ impl NoteDocument {
                 origin.after = None;
             }
         }
-        self.frame.title = Some(NoteTitle {
-            text,
-            source,
-            has_heading,
-            file: file.into(),
-        });
+        has_heading
     }
 }
 
@@ -119,6 +129,15 @@ impl EditorState {
     pub fn for_note(source: &str, file: &str) -> Self {
         let mut document = NoteDocument::read(source);
         document.lift_title(file);
+        Self::new(document)
+    }
+
+    /// Edit a note whose title and properties belong to the surrounding form.
+    /// A matching heading stays in the saved Markdown, outside body selections.
+    pub fn for_note_body(source: &str, title: &str) -> Self {
+        let mut document = NoteDocument::read_fragment(source);
+        document.frame.field = true;
+        document.lift_matching_heading(title);
         Self::new(document)
     }
 

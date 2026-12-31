@@ -65,12 +65,7 @@ impl CastleApp {
                 .size(self.metrics().task_relation_row)
                 .flex_grow(1.)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    if !this.calendar.busy()
-                        && let Some(form) = &mut this.calendar.form
-                    {
-                        form.fields.color = choice;
-                        cx.notify();
-                    }
+                    this.change_event_fields(cx, |fields| fields.color = choice);
                 }))
             }))
     }

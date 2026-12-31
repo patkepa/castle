@@ -40,7 +40,7 @@ impl Spot {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Selection {
+pub(in crate::ui) struct Selection {
     anchor: Spot,
     pointer: Spot,
 }
@@ -105,7 +105,7 @@ impl Selection {
 }
 
 /// An unsaved event as the calendar would show it.
-fn draft_event(fields: CalendarEventFields) -> CalendarEvent {
+pub(super) fn draft_event(fields: CalendarEventFields) -> CalendarEvent {
     let filled = |value: String| (!value.is_empty()).then_some(value);
     let mut end_date = filled(fields.end_date);
     // Saved without an end date, a time before the start is on the next day.
@@ -163,7 +163,7 @@ impl CastleApp {
                         cx.notify();
                         return;
                     }
-                    if !this.calendar.busy() && this.can_leave_calendar_form(cx) {
+                    if !this.calendar.busy() && this.can_leave_calendar_form(AfterEdit::Stay, cx) {
                         this.calendar.selection = Some(Selection::at(spot));
                         cx.notify();
                     }

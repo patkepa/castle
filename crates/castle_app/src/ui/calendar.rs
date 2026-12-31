@@ -2,12 +2,14 @@ mod color;
 mod details;
 mod entry;
 mod form;
+pub(super) use form::AfterEdit;
 mod grid;
 pub(super) mod ink;
 mod model;
 pub(in crate::ui) use model::month_days;
 mod month;
 mod phone;
+mod pinch;
 mod popover;
 mod resize;
 mod selection;
@@ -38,7 +40,7 @@ use ink::Strip;
 use model::{DAY_END, Item, ItemKind, View, minutes_label, place, schedule, week_days};
 use selection::{Selection, Spot};
 
-const HOUR_HEIGHT: f32 = 56.0;
+const DEFAULT_HOUR_HEIGHT: f32 = 56.;
 const TIME_LABEL_WIDTH: f32 = 50.0;
 const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 /// Days that belong to the months on either side.
@@ -99,6 +101,9 @@ pub(super) struct CalendarState {
     anchor: NaiveDate,
     view: View,
     time_scroll: ScrollHandle,
+    hour_height: f32,
+    /// Time under the fingers at the start of a pinch, in fractional hours.
+    pinched_hour: Option<f32>,
     /// The height the weeks of a month share, measured as they are drawn.
     month_height: f32,
     selected_event: Option<String>,
@@ -217,13 +222,15 @@ impl CalendarState {
             8
         };
         // The first hour is whole, with its label.
-        let top = (first_hour as f32 * HOUR_HEIGHT - 12.).max(0.);
+        let top = (first_hour as f32 * DEFAULT_HOUR_HEIGHT - 12.).max(0.);
         time_scroll.set_offset(point(px(0.), px(-top)));
         Self {
             tab_return: None,
             anchor,
             view,
             time_scroll,
+            hour_height: DEFAULT_HOUR_HEIGHT,
+            pinched_hour: None,
             month_height: 600.,
             selected_event: None,
             popover: popover::EventAnchor::new(anchor),
@@ -295,6 +302,7 @@ impl CalendarState {
     }
 
     fn clear_selection(&mut self) {
+        self.pinched_hour = None;
         self.selection = None;
         self.touch_event = None;
         if !self.saving {
@@ -422,13 +430,22 @@ impl CastleApp {
             View::Year => Vec::new(),
         };
         let draft = self.calendar_draft(cx);
-        let events = library
-            .calendar_events
-            .iter()
-            .map(|event| match &self.calendar.event_drag {
-                Some(drag) if drag.original.note_id == event.note_id => &drag.preview,
-                _ => event,
-            });
+        let edited = self
+            .calendar
+            .form
+            .as_ref()
+            .and_then(|form| form.preview(cx));
+        let preview = self
+            .calendar
+            .event_drag
+            .as_ref()
+            .map(|drag| &drag.preview)
+            .or(edited.as_ref());
+        let events = library.calendar_events.iter().map(|event| {
+            preview
+                .filter(|p| p.note_id == event.note_id)
+                .unwrap_or(event)
+        });
         let days = schedule(events, &library.tasks, draft.as_ref(), dates);
         match view {
             View::Day | View::Week => {
@@ -458,7 +475,7 @@ impl CastleApp {
         if self.cancel_calendar_selection(cx) || self.calendar.busy() {
             return true;
         }
-        if self.confirm_calendar_discard(cx) {
+        if self.finish_calendar_form(cx) {
             return true;
         }
         self.dismiss_calendar_details(window, cx)
@@ -596,16 +613,17 @@ impl CastleApp {
     fn touch_selected(&self, item: &Item<'_>) -> bool {
         item.kind == ItemKind::Event && self.calendar.touch_event.as_deref() == Some(item.note_id)
     }
-}
 
-fn calendar_button(
-    id: impl Into<gpui::ElementId>,
-    label: impl Into<SharedString>,
-    highlighted: bool,
-) -> Button {
-    compact_button(id, label, highlighted)
-        .h(px(28.))
-        .px(px(11.))
+    fn calendar_button(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        label: impl Into<SharedString>,
+        highlighted: bool,
+    ) -> Button {
+        compact_button(id, label, highlighted)
+            .h(self.metrics().task_relation_row)
+            .px(px(11.))
+    }
 }
 
 /// Split a busy day's dash between its event colors.

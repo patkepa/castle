@@ -634,6 +634,14 @@ impl CastleApp {
             .min_w_0()
             .gap(px(GAP))
             .child(self.people_toolbar(library, view, cx));
+        if let Some(editor) = self
+            .people
+            .editor
+            .as_ref()
+            .filter(|editor| editor.note_expanded)
+        {
+            return page.child(self.render_person_editor(editor, cx));
+        }
         if mode == Mode::Map {
             return page.child(self.render_people_map(library, view, cx));
         }
@@ -683,7 +691,13 @@ impl CastleApp {
         if self.people.editor.is_some() || (mode == Mode::Split && browser != Browser::Graph) {
             return page.child(
                 body.gap(px(GAP))
-                    .child(main.w(px(310.)).flex_none())
+                    .child(
+                        main.w(px(310.))
+                            .flex_none()
+                            .when(self.people.editor.is_some(), |list| {
+                                list.max_w(gpui::relative(1. / 3.))
+                            }),
+                    )
                     .child(self.profile_page(library, &index, selected, cx)),
             );
         }

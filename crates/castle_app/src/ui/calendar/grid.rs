@@ -22,8 +22,6 @@ const TOOTH_DEPTH: f32 = 5.;
 const PASSED: u32 = 0x4c4c4c;
 /// The line at the quarter hour that is pointed at.
 const RULE: u32 = 0x8a8a8a;
-/// Closer than this to the current time, in minutes, an hour has no room.
-const CLEAR: u32 = 20;
 /// The height of an hour's label.
 const LABEL: f32 = 16.;
 
@@ -44,16 +42,12 @@ pub(super) fn day_base(date: NaiveDate, today: NaiveDate) -> f32 {
     }
 }
 
-fn height_of(minutes: u32) -> Pixels {
-    px(minutes as f32 * HOUR_HEIGHT / 60.)
-}
-
-fn time_rule(minute: u32, color: u32) -> Div {
+fn time_rule(at: Pixels, color: u32) -> Div {
     div()
         .absolute()
         .left_0()
         .right_0()
-        .top(height_of(minute))
+        .top(at)
         .h(px(1.))
         .bg(rgb(color))
 }
@@ -103,6 +97,7 @@ impl CastleApp {
     ) -> AnyElement {
         let week = days.len() == 7;
         let view = if week { View::Week } else { View::Day };
+        let height_of = |minutes: u32| px(minutes as f32 * self.calendar.hour_height / 60.);
         let ink = |strip, date| self.calendar_ink.region(view, strip, date);
         let (today, minute) = (sheet.now.date(), sheet.minute());
         let shows_today = days.iter().any(|day| day.date == today);
@@ -240,20 +235,36 @@ impl CastleApp {
                 .right(px(8.))
                 .top(height_of(minute) - px(LABEL / 2.))
         };
-        let is_clear = |minute: u32| !shows_today || minute.abs_diff(sheet.minute()) >= CLEAR;
+        // Leave room for the clock and the quarter hour under the pointer,
+        // even when an hour is only a little taller than its label.
+        let apart = |a: u32, b: u32| height_of(a.abs_diff(b)) >= px(LABEL + GAP);
+        let clear_of_now = |at| !shows_today || apart(at, minute);
+        let pointer = pointed.map(|(_, at)| at).filter(|&at| clear_of_now(at));
+        let is_clear = |at| clear_of_now(at) && pointer.is_none_or(|other| apart(at, other));
+        let interval = [model::SLOT_MINUTES, 30]
+            .into_iter()
+            .find(|&step| height_of(step) >= self.metrics().course)
+            .unwrap_or(60);
+        let ticks = (interval..DAY_END)
+            .step_by(interval as usize)
+            .filter(|&at| is_clear(at));
         let hours = margin()
             .relative()
-            .h(px(HOUR_HEIGHT * 24.))
+            .h(height_of(DAY_END))
             .figures()
             .text_size(px(12.5))
             .line_height(px(LABEL))
             .text_color(rgb(MUTED))
-            .children((1..24).filter(|hour| is_clear(hour * 60)).map(|hour| {
-                label(hour * 60)
-                    .when(shows_today && hour * 60 < minute, |label| {
+            .children(ticks.map(|at| {
+                label(at)
+                    .when(shows_today && at < minute, |label| {
                         label.text_color(rgb(PASSED))
                     })
-                    .child(hour.to_string())
+                    .child(if interval == 60 {
+                        (at / 60).to_string()
+                    } else {
+                        time_label(at)
+                    })
             }))
             .when(shows_today, |hours| {
                 hours.child(
@@ -264,7 +275,7 @@ impl CastleApp {
                         .child(time_label(minute)),
                 )
             })
-            .children(pointed.filter(|(_, at)| is_clear(*at)).map(|(_, at)| {
+            .children(pointer.map(|at| {
                 label(at)
                     .pl(px(6.))
                     .bg(rgb(brick::GROUND))
@@ -279,13 +290,14 @@ impl CastleApp {
                 .iter()
                 .any(|d| self.calendar_ink.holds(view, Strip::Heading, d.date));
         let tracks = self
-            .ends_selection(row(), cx)
+            .ends_selection(row().relative(), cx)
+            .when(sheet.live, |tracks| tracks.child(self.hour_gestures(cx)))
             .child(hours)
             .children(days.into_iter().map(|day| {
                 let date = day.date;
                 let rule = pointed
                     .filter(|(pointed, _)| *pointed == date && selected_slot.is_none())
-                    .map(|(_, at)| time_rule(at, RULE));
+                    .map(|(_, at)| time_rule(height_of(at), RULE));
                 let mut placements = place(
                     day.items
                         .into_iter()
@@ -315,7 +327,7 @@ impl CastleApp {
                     .event_track(date, cx)
                     .id(SharedString::from(format!("calendar-track-{date}")))
                     .relative()
-                    .h(px(HOUR_HEIGHT * 24.))
+                    .h(height_of(DAY_END))
                     .when(date == today, |track| {
                         track.child(used_up(height_of(minute)))
                     })
@@ -335,7 +347,7 @@ impl CastleApp {
                     // Keep the current time visible over events in progress.
                     .when(date == today, |track| {
                         track.child(
-                            time_rule(minute, TEXT_SECONDARY)
+                            time_rule(height_of(minute), TEXT_SECONDARY)
                                 .debug_selector(|| "calendar-now-line".into())
                                 .flex()
                                 .items_center()
@@ -392,7 +404,8 @@ impl CastleApp {
         let slot = div()
             .id(("calendar-slot", time as usize))
             .debug_selector(move || format!("calendar-slot-{date}-{time}"))
-            .h(px(HOUR_HEIGHT / 4.))
+            // A rounded pixel height would accumulate error over 96 slots.
+            .h(relative(model::SLOT_MINUTES as f32 / DAY_END as f32))
             .when(!dragging, |slot| {
                 slot.on_hover(cx.listener(move |this, over: &bool, _, cx| {
                     if *over {
@@ -411,7 +424,7 @@ impl CastleApp {
                     .px(px(6.))
                     .rounded(px(3.))
                     .text_size(px(11.))
-                    .line_height(px(HOUR_HEIGHT / 4.))
+                    .line_height(px(self.calendar.hour_height / 4.))
                     .text_color(gpui::transparent_black())
                     .focus_visible(|slot| slot.bg(rgb(ACTIVE)).text_color(rgb(TEXT)))
                     .aria_label(label.clone())

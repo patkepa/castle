@@ -78,6 +78,57 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
 }
 
 #[gpui::test]
+fn browsing_tasks_fades_one_inspector_without_restarting_on_rapid_clicks(
+    cx: &mut gpui::TestAppContext,
+) {
+    exercise_tasks(cx, |app, cx, _| {
+        cx.simulate_accessibility_activation();
+        settle(cx);
+        let title = stone(cx, "task-edit-title");
+        let opacity = |cx: &mut VisualTestContext| {
+            cx.update(|window, _| {
+                assert_eq!(window.find_all("close-task-inspector").len(), 1);
+                let tree = window.debug_a11y_tree_json().unwrap();
+                assert_eq!(tree.as_str().matches("Edit title").count(), 1);
+                let status = window
+                    .find("inspector-status")
+                    .bounds()
+                    .scale(window.scale_factor());
+                window
+                    .painted_quads()
+                    .iter()
+                    .filter(|quad| status.contains(&quad.bounds.center()))
+                    .map(|quad| quad.border_color.a)
+                    .fold(0., f32::max)
+            })
+        };
+        assert_eq!(opacity(cx), 1.);
+        click(cx, NEXT);
+        let first = opacity(cx);
+        assert!(first > 0. && first < 1.);
+        advance_frame(cx, 50);
+        let partial = opacity(cx);
+        assert!(first < partial && partial < 1.);
+        click(cx, FIRST);
+        assert_eq!(opacity(cx), partial);
+        assert_eq!(stone(cx, "task-edit-title"), title);
+        advance_frame(cx, 100);
+        assert_eq!(opacity(cx), 1.);
+        settle(cx);
+        app.update(cx, |app, _| {
+            app.tasks.selected.as_mut().unwrap().automatic = true
+        });
+        click(cx, FIRST);
+        assert_eq!(opacity(cx), 1.);
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        assert!(app.read_with(cx, |app, _| app.task_selected("task_next")));
+        assert_eq!(opacity(cx), 1.);
+    });
+}
+
+#[gpui::test]
 fn the_white_flies_from_today_to_the_selected_task(cx: &mut gpui::TestAppContext) {
     exercise_tasks(cx, |_, cx, _| {
         click(cx, "app-calendar");

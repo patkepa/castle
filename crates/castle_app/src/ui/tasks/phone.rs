@@ -181,7 +181,7 @@ impl CastleApp {
                     .into_any_element();
             }
             return self
-                .render_task_inspector(task, selection, PanelLayout::FullScreen, cx)
+                .render_task_inspector(task, PanelLayout::FullScreen, 1., cx)
                 .into_any_element();
         }
         self.render_phone_task_list(library, cx).into_any_element()

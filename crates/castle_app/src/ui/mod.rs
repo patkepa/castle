@@ -587,7 +587,7 @@ impl CastleApp {
 
     fn begin_library_switch(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.hide_library_chooser(cx);
-        if !self.can_leave_calendar_form(cx) {
+        if !self.can_leave_calendar_form(calendar::AfterEdit::Library(path.clone()), cx) {
             if self.on_phone() {
                 self.select_phone_tab(phone::PhoneTab::Calendar, cx);
             }
@@ -718,7 +718,9 @@ impl CastleApp {
 
     fn navigate_workspace(&mut self, navigation: Navigation, cx: &mut Context<Self>) -> bool {
         if matches!(self.route, Route::Calendar { .. })
-            && (self.calendar.busy() || !self.can_leave_calendar_form(cx))
+            && (self.calendar.busy()
+                || !self
+                    .can_leave_calendar_form(calendar::AfterEdit::Navigate(navigation.clone()), cx))
         {
             return false;
         }

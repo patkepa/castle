@@ -102,8 +102,10 @@ void *castle_canvas_magnify_start(UIView *view, void *context, CanvasMagnify mag
     monitor.pinch = [[UIPinchGestureRecognizer alloc] initWithTarget:monitor
         action:@selector(handlePinch:)];
     monitor.pinch.delegate = monitor;
-    monitor.pinch.allowedTouchTypes = @[ @(UITouchTypeDirect) ];
+    monitor.pinch.allowedTouchTypes = @[ @(UITouchTypeDirect), @(UITouchTypeIndirectPointer) ];
     [window addGestureRecognizer:monitor.pinch];
+    // Calendar keeps GPUI's scroll, tap and hold handling.
+    if (!pan) return (__bridge_retained void *)monitor;
     monitor.zoomOut = [[UITapGestureRecognizer alloc] initWithTarget:monitor
         action:@selector(handleZoomOut:)];
     monitor.zoomOut.numberOfTouchesRequired = 2;

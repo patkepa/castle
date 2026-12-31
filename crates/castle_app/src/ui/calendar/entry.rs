@@ -152,10 +152,7 @@ impl CastleApp {
         let over = item.over(day, sheet.now);
         let held = self.held(item) || self.touch_selected(item);
         let faded = over && place.is_none() && !held;
-        let color = match &self.calendar.form {
-            Some(form) if self.shows_event(item) => form.fields.color,
-            _ => item.color,
-        };
+        let color = item.color;
         let on_white = place.as_ref().is_some_and(|place| self.brick.is_on(place));
         let words = if on_white {
             Words {
@@ -234,7 +231,10 @@ impl CastleApp {
         sheet: Sheet,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let full = height.map_or(ALL_DAY + GAP, f32::from).max(14.);
+        // Keep consecutive quarter hours separate at compact spacing. The
+        // smallest entries still have their tooltip and accessible name.
+        let minimum = (self.calendar.hour_height / 4.).min(14.);
+        let full = height.map_or(ALL_DAY + GAP, f32::from).max(minimum);
         let (stone, words) = self.calendar_stone(&item, day, sheet);
         let room = full - GAP;
         // The exact times matter while they are being changed.
@@ -257,7 +257,9 @@ impl CastleApp {
                 .font_weight(FontWeight::MEDIUM)
                 .child(item.heading())
         };
-        let content = if room < LOW {
+        let content = if room < 10. {
+            div()
+        } else if room < LOW {
             let tiny = room < 16.;
             div()
                 .size_full()

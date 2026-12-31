@@ -2175,7 +2175,9 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
-    fn an_event_popover_keeps_edits_when_dismissed_or_resized(cx: &mut TestAppContext) {
+    fn an_event_popover_saves_while_open_and_flushes_typing_on_outside_click(
+        cx: &mut TestAppContext,
+    ) {
         let (app, cx, fixture) = open_december(cx);
         let note = app.read_with(cx, |app, _| {
             app.library_state
@@ -2196,21 +2198,29 @@ pub(super) mod tests {
         assert!(popup.left() > cx.debug_bounds(entry).unwrap().right());
         cx.simulate_keystrokes("cmd-a");
         cx.simulate_input("Review");
-        click(cx, "calendar-slot-2026-12-21-555");
-        cx.update(|window, cx| window.click("calendar-keep-editing", cx));
+        cx.executor().advance_clock(Duration::from_millis(400));
+        cx.run_until_parked();
+        let client = fixture.session.client();
+        assert_eq!(
+            client.read_calendar_event(note.clone()).unwrap().0.title,
+            "Review"
+        );
+        assert!(app.read_with(cx, |app, cx| app.may_close(cx)));
         cx.simulate_resize(size(px(500.), px(360.)));
         cx.run_until_parked();
         let popup = cx.debug_bounds("calendar-event-popover").unwrap();
         assert!(popup.left() >= px(0.) && popup.right() <= px(500.));
         assert!(popup.top() >= px(0.) && popup.bottom() <= px(360.));
-        cx.update(|window, cx| {
+        cx.update(|window, _| {
             assert_eq!(window.find("calendar-title").value(), Some("Review"));
-            window.click("calendar-save-event", cx);
+            assert!(window.try_find("calendar-save-event").is_none());
         });
-        cx.run_until_parked();
+        cx.simulate_resize(size(px(1240.), px(800.)));
+        cx.simulate_input(" notes");
+        click(cx, "calendar-slot-2026-12-21-555");
         assert!(cx.debug_bounds("calendar-event-popover").is_none());
-        let (saved, _) = fixture.session.client().read_calendar_event(note).unwrap();
-        assert_eq!(saved.title, "Review");
+        let (saved, _) = client.read_calendar_event(note).unwrap();
+        assert_eq!(saved.title, "Review notes");
         fixture.session.shutdown();
     }
 

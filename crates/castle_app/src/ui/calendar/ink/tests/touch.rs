@@ -2,12 +2,12 @@ use super::*;
 use gpui::TouchPhase::{Cancelled, Ended, Moved, Started};
 
 impl Page<'_> {
-    fn hold(&mut self, position: Spot) {
+    pub(super) fn hold(&mut self, position: Spot) {
         self.touch(gpui::TouchPhase::Started, position);
         crate::ui::motion::advance_frame(self.cx, 550);
     }
 
-    fn review_bounds(&mut self, day: u32) -> gpui::Bounds<Pixels> {
+    pub(super) fn review_bounds(&mut self, day: u32) -> gpui::Bounds<Pixels> {
         self.cx.run_until_parked();
         let id = format!("calendar-entry-2026-12-{day}-{}", self.note()).leak();
         self.cx.debug_bounds(id).unwrap()
@@ -73,7 +73,10 @@ fn tablet_hold_draws_a_calendar_range_and_respects_cancellation(cx: &mut TestApp
 fn tablet_hold_moves_an_event_across_week_columns_without_opening_it(cx: &mut TestAppContext) {
     Project::new().open(cx, FormFactor::Tablet, 1194., 834., |page| {
         let from = page.review_bounds(23).center();
-        let to = point(page.slot(24, 705, 0.5).x, from.y + px(HOUR_HEIGHT * 0.75));
+        let to = point(
+            page.slot(24, 705, 0.5).x,
+            from.y + px(DEFAULT_HOUR_HEIGHT * 0.75),
+        );
         page.hold(from);
         assert!(page.shows("calendar-resize-start"));
         assert!(page.shows("calendar-resize-end"));
@@ -116,7 +119,7 @@ fn phone_hold_leaves_handles_for_resizing_both_ends_and_moving_again(cx: &mut Te
             assert_eq!(event.end_time.as_deref(), Some(end));
         }
         let center = page.review_bounds(23).center();
-        let later = center + point(px(0.), px(HOUR_HEIGHT));
+        let later = center + point(px(0.), px(DEFAULT_HOUR_HEIGHT));
         page.touch(Started, center);
         page.touch(Moved, later);
         page.touch(Ended, later);
@@ -144,7 +147,7 @@ fn a_quarter_hour_event_still_has_room_to_move_between_the_handles(cx: &mut Test
         page.receive_change();
         let short = page.review_bounds(23);
         assert_eq!(short.size.height, px(14.));
-        let later = short.center() + point(px(0.), px(HOUR_HEIGHT));
+        let later = short.center() + point(px(0.), px(DEFAULT_HOUR_HEIGHT));
         page.touch(Started, short.center());
         page.touch(Moved, later);
         assert_eq!(page.review_bounds(23).center(), later);

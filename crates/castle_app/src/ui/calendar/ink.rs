@@ -88,6 +88,10 @@ impl CalendarInk {
         self.tools.tool.is_some()
     }
 
+    pub(super) fn cancel_stroke(&mut self) {
+        self.layer.cancel();
+    }
+
     pub(super) fn stop(&mut self) {
         self.tools.close();
         self.layer.cancel();
@@ -177,14 +181,14 @@ impl CalendarInk {
         date: NaiveDate,
     ) -> impl IntoElement + use<> {
         let regions = self.regions.clone();
-        let height = if strip == Strip::Hours {
-            f64::from(HOUR_HEIGHT) / 60.
-        } else {
-            1.
-        };
         canvas(
             move |bounds, window, _| {
                 let clip = window.content_mask().bounds;
+                let height = if strip == Strip::Hours {
+                    f64::from(f32::from(bounds.size.height)) / f64::from(DAY_END)
+                } else {
+                    1.
+                };
                 let frame = Frame {
                     origin: bounds.origin,
                     scale: (
@@ -311,7 +315,7 @@ impl CastleApp {
             self.calendar_ink.stop();
             self.focus_shell(window, cx);
         } else {
-            if self.calendar.busy() || !self.can_leave_calendar_form(cx) {
+            if self.calendar.busy() || !self.can_leave_calendar_form(AfterEdit::Draw, cx) {
                 return;
             }
             self.dismiss_calendar_details(window, cx);

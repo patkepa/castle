@@ -1,6 +1,5 @@
-//! Native pinch gestures on Apple's GPUI backends, for the Canvas and the
-//! People graph and map. On iPhone and iPad, fingers also pan both surfaces through
-//! UIKit, freely in any direction and along with a pinch.
+//! Native pinch gestures for Canvas, People and Calendar. Canvas and People
+//! also pan freely in any direction alongside a pinch on iPhone and iPad.
 use super::CastleApp;
 use crate::route::Route;
 #[cfg(target_os = "ios")]
@@ -38,7 +37,7 @@ unsafe extern "C" {
         view: *mut c_void,
         context: *mut c_void,
         magnify: MagnifyCallback,
-        pan: PanCallback,
+        pan: Option<PanCallback>,
     ) -> *mut c_void;
     fn castle_canvas_magnify_stop(monitor: *mut c_void);
 }
@@ -46,7 +45,7 @@ unsafe extern "C" {
 struct Handlers {
     magnify: Magnify,
     #[cfg(target_os = "ios")]
-    pan: Pan,
+    pan: Option<Pan>,
 }
 
 struct Monitor {
@@ -82,19 +81,69 @@ unsafe extern "C" fn pan(
     fingers: usize,
     phase: i32,
 ) -> bool {
-    unsafe { ((*context.cast::<Handlers>()).pan)(x, y, dx, dy, fingers, phase) }
+    unsafe { &mut (*context.cast::<Handlers>()).pan }
+        .as_mut()
+        .is_some_and(|pan| pan(x, y, dx, dy, fingers, phase))
+}
+
+fn monitor(window: &Window, handlers: Handlers) -> Option<Monitor> {
+    let handle = HasWindowHandle::window_handle(window).ok()?;
+    let native_view = match handle.as_raw() {
+        #[cfg(target_os = "macos")]
+        RawWindowHandle::AppKit(raw) => raw.ns_view.as_ptr(),
+        #[cfg(target_os = "ios")]
+        RawWindowHandle::UiKit(raw) => raw.ui_view.as_ptr(),
+        _ => return None,
+    };
+    let mut handlers = Box::new(handlers);
+    let context = (&mut *handlers as *mut Handlers).cast();
+    #[cfg(target_os = "macos")]
+    let native = unsafe { castle_canvas_magnify_start(native_view, context, magnify) };
+    #[cfg(target_os = "ios")]
+    let native = unsafe {
+        let pan = handlers.pan.as_ref().map(|_| pan as PanCallback);
+        castle_canvas_magnify_start(native_view, context, magnify, pan)
+    };
+    Some(Monitor {
+        native,
+        _handlers: handlers,
+    })
+}
+
+/// Forward UIKit pinches as the same events GPUI supplies on Mac. Leave
+/// single-finger scrolling and holds to the existing GPUI handlers.
+#[cfg(target_os = "ios")]
+pub(in crate::ui) fn listen_pinch(window: &mut Window, cx: &mut App) {
+    use gpui::{PinchEvent, PlatformInput, TouchPhase};
+
+    window.use_keyed_state("pinch", cx, |window, cx| {
+        let mut app = window.to_async(cx);
+        let magnify: Magnify = Box::new(move |x, y, delta, began, ended| {
+            let event = PinchEvent {
+                position: point(px(x as f32), px(y as f32)),
+                delta: delta as f32,
+                phase: if began {
+                    TouchPhase::Started
+                } else if ended {
+                    TouchPhase::Ended
+                } else {
+                    TouchPhase::Moved
+                },
+                ..Default::default()
+            };
+            app.update(|window, cx| {
+                window
+                    .dispatch_event(PlatformInput::Pinch(event), cx)
+                    .default_prevented
+            })
+            .unwrap_or(false)
+        });
+        monitor(window, Handlers { magnify, pan: None })
+    });
 }
 
 pub(in crate::ui) fn listen(view: WeakEntity<CastleApp>, window: &mut Window, cx: &mut App) {
     window.use_keyed_state("canvas-magnify", cx, move |window, cx| {
-        let handle = HasWindowHandle::window_handle(window).ok()?;
-        let native_view = match handle.as_raw() {
-            #[cfg(target_os = "macos")]
-            RawWindowHandle::AppKit(raw) => raw.ns_view.as_ptr(),
-            #[cfg(target_os = "ios")]
-            RawWindowHandle::UiKit(raw) => raw.ui_view.as_ptr(),
-            _ => return None,
-        };
         let mut app = cx.to_async();
         let pinch_view = view.clone();
         // A pinch that began on a surface follows the fingers until it ends,
@@ -260,19 +309,13 @@ pub(in crate::ui) fn listen(view: WeakEntity<CastleApp>, window: &mut Window, cx
                 .unwrap_or(false)
             })
         };
-        let mut handlers = Box::new(Handlers {
-            magnify: on_magnify,
-            #[cfg(target_os = "ios")]
-            pan: on_pan,
-        });
-        let context = (&mut *handlers as *mut Handlers).cast();
-        #[cfg(target_os = "macos")]
-        let native = unsafe { castle_canvas_magnify_start(native_view, context, magnify) };
-        #[cfg(target_os = "ios")]
-        let native = unsafe { castle_canvas_magnify_start(native_view, context, magnify, pan) };
-        Some(Monitor {
-            native,
-            _handlers: handlers,
-        })
+        monitor(
+            window,
+            Handlers {
+                magnify: on_magnify,
+                #[cfg(target_os = "ios")]
+                pan: Some(on_pan),
+            },
+        )
     });
 }

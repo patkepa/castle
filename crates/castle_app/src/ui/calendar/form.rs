@@ -1,3 +1,7 @@
+mod autosave;
+pub(in crate::ui) use autosave::AfterEdit;
+use autosave::Editing;
+
 use castle_runtime::{
     AppSnapshot, CalendarEvent, CalendarEventEdit, CalendarEventFields, CalendarEventKind,
     CalendarEventRecurrence, DeleteSourceInput, DeleteSourceResult, RestoreSourceInput,
@@ -8,7 +12,7 @@ use gpui::{Context, Div, Entity, Focusable, Stateful, Window, div, prelude::*, p
 
 use gpui_kit::component::input::{Enter, Input, InputState};
 
-use super::{CastleApp, GAP, View, calendar_button, popover::EventAnchor, selection::Selection};
+use super::{CastleApp, GAP, View, popover::EventAnchor, selection::Selection};
 use crate::{
     theme::*,
     ui::{
@@ -25,19 +29,13 @@ const FORM_INSET: f32 = 16.;
 const LABEL: f32 = 56.;
 const TIME: f32 = 88.;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Confirmation {
-    Delete,
-    Discard,
-}
-
 pub(super) struct EventForm {
     initial: CalendarEventFields,
-    pub(super) fields: CalendarEventFields,
+    fields: CalendarEventFields,
     title: Entity<InputState>,
     description: FieldInput,
-    source: Option<SourceDocument>,
-    confirmation: Option<Confirmation>,
+    editing: Option<Editing>,
+    confirm_discard: bool,
     people_input: PeopleInput,
 }
 
@@ -59,14 +57,14 @@ fn line(label: &'static str) -> Div {
 
 enum Mutation {
     Reschedule(Box<CalendarEvent>, CalendarEventFields),
-    Save(CalendarEventFields, Option<CalendarEventEdit>),
+    Create(CalendarEventFields),
     Delete(DeleteSourceInput, String),
     Restore(RestoreSourceInput),
 }
 
 enum MutationResult {
     Rescheduled,
-    Saved(NaiveDate),
+    Created(NaiveDate),
     Deleted(TrashedEvent),
     Restored,
 }
@@ -85,13 +83,14 @@ impl EventForm {
         });
         let note_id = source.as_ref().map_or("", |source| source.note_id.as_str());
         let description = FieldInput::markdown(&fields.description, "Description", note_id, cx);
+        let editing = source.map(|source| Editing::new(source, &title, &description, window, cx));
         Self {
             initial: fields.clone(),
             fields,
             title,
             description,
-            source,
-            confirmation: None,
+            editing,
+            confirm_discard: false,
             people_input: PeopleInput::new(window, cx),
         }
     }
@@ -106,7 +105,18 @@ impl EventForm {
 
     /// The event as filled in so far, unless it edits a saved one.
     pub(super) fn new_event_values(&self, cx: &gpui::App) -> Option<CalendarEventFields> {
-        self.source.is_none().then(|| self.values(cx))
+        self.editing.is_none().then(|| self.values(cx))
+    }
+
+    /// Keep the grid in step with the editor while typing or waiting for the
+    /// library snapshot. An incomplete schedule leaves the saved entry in place.
+    pub(super) fn preview(&self, cx: &gpui::App) -> Option<CalendarEvent> {
+        let edit = self.editing.as_ref()?;
+        let values = self.values(cx);
+        values.validate().ok()?;
+        let mut event = super::selection::draft_event(values);
+        event.note_id.clone_from(&edit.note_id);
+        Some(event)
     }
 
     /// The title is the heading of its own form.
@@ -138,14 +148,20 @@ impl CastleApp {
                 .calendar
                 .form
                 .as_ref()
-                .is_some_and(|form| form.values(cx) != form.initial)
+                .is_some_and(|form| form.writing() || form.values(cx) != form.initial)
     }
 
-    pub(in crate::ui) fn can_leave_calendar_form(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(in crate::ui) fn can_leave_calendar_form(
+        &mut self,
+        then: AfterEdit,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.calendar.saving {
             self.calendar.error = Some("Wait for the calendar save to finish.".into());
+        } else if self.flush_calendar_edits(then, cx) {
+            return false;
         } else if self.calendar_has_unsaved(cx) {
-            self.calendar.error = Some("Save or close the event draft before leaving.".into());
+            self.calendar.error = Some("Create or close the event draft before leaving.".into());
         } else {
             return true;
         }
@@ -153,11 +169,14 @@ impl CastleApp {
         false
     }
 
-    pub(super) fn confirm_calendar_discard(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(super) fn finish_calendar_form(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.flush_calendar_edits(AfterEdit::Close, cx) {
+            return true;
+        }
         if let Some(form) = &mut self.calendar.form
             && form.values(cx) != form.initial
         {
-            form.confirmation = Some(Confirmation::Discard);
+            form.confirm_discard = true;
             cx.notify();
             return true;
         }
@@ -170,7 +189,7 @@ impl CastleApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.calendar.busy() || !self.can_leave_calendar_form(cx) {
+        if self.calendar.busy() || !self.can_leave_calendar_form(AfterEdit::New(selection), cx) {
             return;
         }
         self.calendar_ink.stop();
@@ -192,7 +211,9 @@ impl CastleApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.calendar.busy() || !self.can_leave_calendar_form(cx) {
+        if self.calendar.busy()
+            || !self.can_leave_calendar_form(AfterEdit::Open(note_id.clone(), day), cx)
+        {
             return;
         }
         self.calendar_ink.stop();
@@ -258,10 +279,10 @@ impl CastleApp {
         let Some(form) = &mut self.calendar.form else {
             return false;
         };
-        if form.confirmation.is_none() {
+        if !form.confirm_discard {
             return false;
         }
-        form.confirmation = None;
+        form.confirm_discard = false;
         cx.notify();
         true
     }
@@ -274,7 +295,11 @@ impl CastleApp {
         let Some(form) = &self.calendar.form else {
             return;
         };
-        if form.confirmation.is_some() || self.calendar.busy() {
+        if form.confirm_discard || self.calendar.busy() {
+            return;
+        }
+        if form.editing.is_some() {
+            self.close_calendar_details(window, cx);
             return;
         }
         let values = form.values(cx);
@@ -283,18 +308,17 @@ impl CastleApp {
             cx.notify();
             return;
         }
-        let edit = form.source.as_ref().map(|source| CalendarEventEdit {
-            note_id: source.note_id.clone(),
-            expected_revision: source.revision.clone(),
-        });
-        self.mutate_calendar(Mutation::Save(values, edit), window, cx);
+        self.mutate_calendar(Mutation::Create(values), window, cx);
     }
 
     fn delete_calendar_event(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.calendar.busy() || self.flush_calendar_edits(AfterEdit::Delete, cx) {
+            return;
+        }
         let Some(form) = &self.calendar.form else {
             return;
         };
-        let Some(source) = &form.source else { return };
+        let Some(source) = &form.editing else { return };
         self.mutate_calendar(
             Mutation::Delete(
                 DeleteSourceInput {
@@ -302,7 +326,7 @@ impl CastleApp {
                     source_file: source.source_file.clone(),
                     expected_revision: source.revision.clone(),
                 },
-                form.fields.title.clone(),
+                form.initial.title.trim().to_owned(),
             ),
             window,
             cx,
@@ -310,6 +334,9 @@ impl CastleApp {
     }
 
     fn undo_calendar_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.calendar.busy() || self.flush_calendar_edits(AfterEdit::Restore, cx) {
+            return;
+        }
         let Some(event) = &self.calendar.trashed else {
             return;
         };
@@ -366,10 +393,10 @@ impl CastleApp {
                             client.save_calendar_event(fields, Some(edit))?;
                             Ok(MutationResult::Rescheduled)
                         }
-                        Mutation::Save(values, edit) => {
+                        Mutation::Create(values) => {
                             let date = NaiveDate::parse_from_str(&values.date, "%Y-%m-%d")?;
-                            client.save_calendar_event(values, edit)?;
-                            Ok(MutationResult::Saved(date))
+                            client.save_calendar_event(values, None)?;
+                            Ok(MutationResult::Created(date))
                         }
                         Mutation::Delete(input, title) => {
                             let source = client.delete_source(input)?;
@@ -392,7 +419,7 @@ impl CastleApp {
                     Ok(MutationResult::Rescheduled) => {
                         this.dismiss_calendar_details(window, cx);
                     }
-                    Ok(MutationResult::Saved(date)) => {
+                    Ok(MutationResult::Created(date)) => {
                         this.calendar.browse(date, this.calendar.view);
                         this.dismiss_calendar_details(window, cx);
                     }
@@ -421,24 +448,20 @@ impl CastleApp {
         let weekly = form.fields.recurrence.is_some();
         let busy = self.calendar.busy();
         let floating = self.calendar.uses_popover();
-        let height = self.metrics().task_relation_row;
         let repeats = [
             (false, "Does not repeat", "Never"),
             (true, "Every week", "Weekly"),
         ]
         .map(|(repeat, id, label)| {
-            calendar_button(id, label, weekly == repeat)
-                .h(height)
+            self.calendar_button(id, label, weekly == repeat)
                 .toggled(weekly == repeat)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    let Some(form) = &mut this.calendar.form else {
-                        return;
-                    };
-                    form.fields.recurrence = repeat.then_some(CalendarEventRecurrence::Weekly);
-                    if !repeat {
-                        form.fields.repeat_until.clear();
-                    }
-                    cx.notify();
+                    this.change_event_fields(cx, |fields| {
+                        fields.recurrence = repeat.then_some(CalendarEventRecurrence::Weekly);
+                        if !repeat {
+                            fields.repeat_until.clear();
+                        }
+                    });
                 }))
         });
         let kinds = [
@@ -446,26 +469,17 @@ impl CastleApp {
             (CalendarEventKind::Social, "Social"),
         ]
         .map(|(kind, text)| {
-            calendar_button(text, text, form.fields.kind == kind)
-                .h(height)
+            self.calendar_button(text, text, form.fields.kind == kind)
                 .toggled(form.fields.kind == kind)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(form) = &mut this.calendar.form {
-                        form.fields.kind = kind;
-                        cx.notify();
-                    }
+                    this.change_event_fields(cx, |fields| fields.kind = kind);
                 }))
         });
         let field = |picker: Picker, set: fn(&mut CalendarEventFields, &str)| {
             div().min_w_0().flex_1().child(picker.on_pick(
                 self.metrics(),
                 cx.listener(move |app, choice: &str, _, cx| {
-                    if !app.calendar.busy()
-                        && let Some(form) = &mut app.calendar.form
-                    {
-                        set(&mut form.fields, choice);
-                        cx.notify();
-                    }
+                    app.change_event_fields(cx, |fields| set(fields, choice));
                 }),
             ))
         };
@@ -537,12 +551,10 @@ impl CastleApp {
                         &values.people_ids,
                         self.metrics(),
                         cx,
-                        |app, choice, _| {
-                            if !app.calendar.busy()
-                                && let Some(form) = &mut app.calendar.form
-                            {
-                                choice.apply(&mut form.fields.people_ids);
-                            }
+                        |app, choice, cx| {
+                            app.change_event_fields(cx, |fields| {
+                                choice.apply(&mut fields.people_ids)
+                            });
                         },
                     ))),
             )
@@ -573,37 +585,40 @@ impl CastleApp {
                     .when_some(self.calendar.error.as_ref(), |body, error| {
                         body.child(
                             div()
+                                .id("calendar-form-error")
+                                .debug_selector(|| "calendar-form-error".into())
+                                .role(gpui::Role::Alert)
+                                .aria_label(error.clone())
                                 .mb(px(8.))
                                 .text_color(rgb(DANGER))
                                 .child(error.clone()),
                         )
                     })
-                    // Remove every interactive field while the submitted values
-                    // are in flight. The entities retain their text on failure.
+                    // Creation and trash operations lock the form. Autosaving
+                    // keeps the inputs mounted and preserves keyboard focus.
                     .when(!busy, |body| body.child(fields))
                     .when(busy, |body| {
                         body.child(form.title.read(cx).value().to_string())
                     }),
             )
-            .child(self.event_form_footer(form, busy, cx))
+            .when(
+                !busy && (form.editing.is_none() || form.confirm_discard),
+                |panel| panel.child(self.event_form_footer(form, cx)),
+            )
     }
 
     fn event_form_header(&self, form: &EventForm, busy: bool, cx: &mut Context<Self>) -> Div {
-        let delete = (form.source.is_some() && !busy && form.confirmation.is_none()).then(|| {
-            panel_button("calendar-trash-event", "trash", "Delete event", cx).on_click(cx.listener(
-                |this, _, _, cx| {
-                    if let Some(form) = &mut this.calendar.form {
-                        form.confirmation = Some(Confirmation::Delete);
-                        cx.notify();
-                    }
-                },
-            ))
+        let size = self.metrics().task_relation_row;
+        let delete = (form.editing.is_some() && !busy && !form.confirm_discard).then(|| {
+            panel_button("calendar-trash-event", "trash", "Delete event", cx)
+                .size(size)
+                .on_click(cx.listener(|this, _, window, cx| this.delete_calendar_event(window, cx)))
         });
-        let close = panel_button("calendar-close-form", "cross", "Close", cx).on_click(
-            cx.listener(|this, _, window, cx| {
+        let close = panel_button("calendar-close-form", "cross", "Close", cx)
+            .size(size)
+            .on_click(cx.listener(|this, _, window, cx| {
                 this.close_calendar_details(window, cx);
-            }),
-        );
+            }));
         div()
             .flex_none()
             .pl(px(FORM_INSET))
@@ -621,11 +636,17 @@ impl CastleApp {
             } else {
                 form.title()
             })
-            .child(div().flex_none().flex().children(delete).child(close))
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .gap(px(GAP))
+                    .children(delete)
+                    .child(close),
+            )
     }
 
-    /// The buttons that end editing, or ask whether to.
-    fn event_form_footer(&self, form: &EventForm, busy: bool, cx: &mut Context<Self>) -> Div {
+    fn event_form_footer(&self, form: &EventForm, cx: &mut Context<Self>) -> Div {
         let footer = div()
             .flex_none()
             .px(px(FORM_INSET))
@@ -635,44 +656,33 @@ impl CastleApp {
             .items_center()
             .justify_end()
             .gap(px(8.));
-        let question = |words| div().flex_1().text_color(rgb(QUIET)).child(words);
-        let keep = |id, label, cx: &mut Context<Self>| {
-            calendar_button(id, label, false).on_click(cx.listener(|this, _, _, cx| {
-                this.cancel_calendar_confirmation(cx);
-            }))
-        };
-        match form.confirmation {
-            _ if busy => footer,
-            Some(Confirmation::Discard) => footer
-                .child(question("Discard your changes?"))
-                .child(keep("calendar-keep-editing", "Keep editing", cx))
+        if form.confirm_discard {
+            footer
                 .child(
-                    calendar_button("calendar-discard", "Discard", true).on_click(cx.listener(
-                        |this, _, window, cx| {
-                            this.dismiss_calendar_details(window, cx);
-                        },
-                    )),
-                ),
-            Some(Confirmation::Delete) => footer
-                .child(question("Move it to the trash?"))
-                .child(keep("calendar-cancel-trash", "Cancel", cx))
-                .child(
-                    calendar_button("calendar-confirm-trash", "Move to Trash", true).on_click(
-                        cx.listener(|this, _, window, cx| this.delete_calendar_event(window, cx)),
-                    ),
-                ),
-            None => footer.child(
-                calendar_button(
-                    "calendar-save-event",
-                    if form.source.is_some() {
-                        "Save event"
-                    } else {
-                        "Create event"
-                    },
-                    true,
+                    div()
+                        .flex_1()
+                        .text_color(rgb(QUIET))
+                        .child("Discard your changes?"),
                 )
-                .on_click(cx.listener(|this, _, window, cx| this.save_calendar_form(window, cx))),
-            ),
+                .child(
+                    self.calendar_button("calendar-keep-editing", "Keep editing", false)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.cancel_calendar_confirmation(cx);
+                        })),
+                )
+                .child(
+                    self.calendar_button("calendar-discard", "Discard", true)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.dismiss_calendar_details(window, cx);
+                        })),
+                )
+        } else {
+            footer.child(
+                self.calendar_button("calendar-save-event", "Create event", true)
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.save_calendar_form(window, cx)),
+                    ),
+            )
         }
     }
 
@@ -710,20 +720,18 @@ impl CastleApp {
                 .when(!self.calendar.busy(), |toast| {
                     toast
                         .child(
-                            calendar_button("calendar-dismiss-trash", "Dismiss", false).on_click(
-                                cx.listener(|this, _, _, cx| {
+                            self.calendar_button("calendar-dismiss-trash", "Dismiss", false)
+                                .on_click(cx.listener(|this, _, _, cx| {
                                     this.calendar.trashed = None;
                                     this.calendar.error = None;
                                     cx.notify();
-                                }),
-                            ),
+                                })),
                         )
                         .child(
-                            calendar_button("calendar-undo-trash", "Undo", true).on_click(
-                                cx.listener(|this, _, window, cx| {
+                            self.calendar_button("calendar-undo-trash", "Undo", true)
+                                .on_click(cx.listener(|this, _, window, cx| {
                                     this.undo_calendar_trash(window, cx)
-                                }),
-                            ),
+                                })),
                         )
                 })
         });

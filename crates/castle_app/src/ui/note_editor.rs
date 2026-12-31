@@ -579,7 +579,7 @@ impl NoteEditor {
         let composing = composing.map(|composing| (head.cell, &composing.range));
         let is_shown = |block: &&Block| !blocks::is_hidden(block);
         let previous = blocks[..index].iter().rfind(is_shown);
-        let metrics = blocks::RowMetrics::new(block, previous, self.field.as_ref());
+        let metrics = blocks::RowMetrics::new(block, previous, self.compact_field());
         let leaves = self.rows[index]
             .get_or_insert_with(|| {
                 blocks::leaves(block, &self.host, &self.numbering, metrics, composing).into()
@@ -625,9 +625,9 @@ impl NoteEditor {
 }
 
 impl NoteEditor {
-    /// The gray of a block's words. In a field they keep one color.
+    /// The gray of a block's words. In compact fields they keep one color.
     fn reading_gray(&self, block: &Block) -> Option<u32> {
-        if self.field.is_some() {
+        if self.compact_field().is_some() {
             return None;
         }
         let key = |(cell, _)| self.geometry.get(&blocks::leaf_key(block.id(), cell));
@@ -641,7 +641,7 @@ impl NoteEditor {
     /// The parts of a block's texts that are on white: what is selected or
     /// found, and the letter under the cursor.
     fn on_white(&self, index: usize, window: &Window) -> Vec<(blocks::Cell, Range<usize>)> {
-        if self.field.is_some() {
+        if self.compact_field().is_some() {
             return Vec::new();
         }
         let block = &self.document().blocks()[index];

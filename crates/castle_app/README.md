@@ -462,9 +462,16 @@ your position and zoom for the rest of the session.
 
 ## Calendar events
 
-Open an event or choose **New event**. Pick a [color](../../DESIGN.md#calendar-colors)
-and choose **Save event** or **Create event**. The first swatch, **Default**,
-clears the color. A weekly event uses the same color for every occurrence.
+Open an event and edit it in place. Castle saves choices immediately and
+text when you pause typing or close the editor. For a new event, choose
+**New event**, fill in the details and choose **Create event**.
+
+The trash button moves the event to Trash immediately. Choose
+[**Undo**](../../docs/screenshots/calendar-phone-undo.png) to bring it back.
+Editing or deleting a weekly event affects the whole series.
+
+Pick a [color](../../DESIGN.md#calendar-colors) to use it for every
+occurrence. The first swatch, **Default**, clears the color.
 
 See the color picker on [Mac](../../docs/screenshots/calendar-mac.png)
 and [iPhone](../../docs/screenshots/calendar-phone.png).
@@ -472,6 +479,13 @@ and [iPhone](../../docs/screenshots/calendar-phone.png).
 Castle saves the color in a YAML comment so earlier format 5 clients can open
 the project and show the event in its default color. Removing comments in
 another Markdown editor also clears the color.
+
+### Adjusting hour spacing
+
+In **Day** or **Week**, pinch two fingers together over the hours to see
+more of the day. Spread them apart for more detail. On a trackpad, place
+the pointer over the time you want to keep in view. Both views share the
+[hour spacing](../../DESIGN.md#motion-and-layout).
 
 ### Moving calendar events by touch
 
@@ -740,6 +754,11 @@ toggles inline code.
 Task and event descriptions and profile notes use the same formatting tools.
 Select text to format it, type `/` to insert a block or `[[` to link a note.
 Save the form to keep your changes. Task notes on iPhone save automatically.
+
+In **People**, choose **Edit profile** and scroll to **Profile notes**.
+Choose **Expand** for more room to write or **Collapse** to see the other
+fields again. Edit the person's name in **Name**. **Save changes** saves
+the note and profile together.
 
 Choose **Copy Image** in a browser, then press **⌘V** or tap **Paste** in the
 editor. Castle saves the image in the project so you can view it offline.

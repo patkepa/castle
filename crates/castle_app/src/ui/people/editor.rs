@@ -13,7 +13,8 @@ use crate::{
     theme::*,
     ui::{
         Navigation,
-        controls::{Picker, compact_button},
+        brick::Brick,
+        controls::{Picker, button, compact_button},
         note_editor::FieldInput,
         panel::PANEL_INSET,
         text_input::{TextInput, TextInputKind},
@@ -82,7 +83,7 @@ impl Field {
         ("person-departments", "Departments", "Engineering, Platform"),
         ("person-avatar", "Avatar path", "/assets/avatars/name.jpg"),
         ("person-tags", "Tags", ""),
-        ("person-body", "Markdown", ""),
+        ("person-body", "Profile notes", ""),
     ];
 }
 
@@ -103,6 +104,7 @@ pub(super) struct PersonEditor {
     saving: bool,
     error: Option<String>,
     pending: Option<LeavePersonEditor>,
+    pub(super) note_expanded: bool,
     scroll: ScrollHandle,
 }
 
@@ -121,6 +123,7 @@ impl Draft {
         fields: PersonFields,
         revision: String,
         note_id: &str,
+        brick: Brick,
         cx: &mut Context<CastleApp>,
     ) -> Self {
         let initial_text = [
@@ -141,9 +144,16 @@ impl Draft {
         ];
         let inputs = Field::ALL.map(|field| {
             let index = field as usize;
-            let (id, _, placeholder) = Field::META[index];
+            let (id, label, placeholder) = Field::META[index];
             if matches!(field, Field::Body) {
-                return FieldInput::markdown(&fields.body, "Profile notes", note_id, cx);
+                return FieldInput::note_body(
+                    &fields.body,
+                    label,
+                    note_id,
+                    &fields.name,
+                    brick.clone(),
+                    cx,
+                );
             }
             let input = cx.new(|cx| {
                 let mut input = TextInput::new(cx, TextInputKind::FormField(id), placeholder);
@@ -219,15 +229,7 @@ impl Draft {
             .flex_1()
             .gap(px(4.))
             .child(muted(Field::META[index].1))
-            .child(
-                div()
-                    .h(px(if matches!(field, Field::Body) {
-                        176.
-                    } else {
-                        28.
-                    }))
-                    .child(self.inputs[index].clone()),
-            )
+            .child(div().h(px(28.)).child(self.inputs[index].clone()))
     }
 }
 
@@ -267,13 +269,17 @@ impl CastleApp {
     }
 
     pub(super) fn cancel_person_editor(&mut self, cx: &mut Context<Self>) {
-        if let Some(editor) = &mut self.people.editor
-            && editor.pending.take().is_some()
-        {
-            cx.notify();
+        let Some(editor) = &mut self.people.editor else {
             return;
+        };
+        if editor.pending.take().is_some() {
+            cx.notify();
+        } else if editor.note_expanded {
+            editor.note_expanded = false;
+            cx.notify();
+        } else {
+            self.leave_person_editor(LeavePersonEditor::Close, cx);
         }
-        self.leave_person_editor(LeavePersonEditor::Close, cx);
     }
 
     fn confirm_discard_person(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -316,6 +322,7 @@ impl CastleApp {
             saving: false,
             error: None,
             pending: None,
+            note_expanded: false,
             scroll: ScrollHandle::new(),
         });
         let epoch = client.epoch();
@@ -342,7 +349,8 @@ impl CastleApp {
                 editor.loading = false;
                 match result {
                     Ok((fields, revision)) => {
-                        let draft = Draft::new(fields, revision, &editor.note_id, cx);
+                        let draft =
+                            Draft::new(fields, revision, &editor.note_id, this.brick.clone(), cx);
                         draft.inputs[Field::Name as usize]
                             .focus_handle(cx)
                             .focus(window, cx);
@@ -433,40 +441,48 @@ impl CastleApp {
         let dirty = editor.draft.as_ref().is_some_and(|draft| draft.dirty(cx));
         let confirm = editor.pending.is_some();
         let ready = editor.draft.is_some() && !editor.saving && !confirm;
-        let head = div()
-            .flex()
-            .items_center()
-            .gap(px(12.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .font_family(HEAD_FONT)
-                    .text_size(px(21.))
-                    .line_height(px(27.))
-                    .child(format!("Edit {}", editor.title)),
-            )
-            .when(!editor.saving && !confirm, |actions| {
-                actions.child(
-                    people_button("person-cancel-edit", "Cancel", false).on_click(cx.listener(
-                        |this, _, window, cx| {
+        let action = |id, label, selected| {
+            people_button(id, label, selected).when(!self.policy().hover_actions, |button| {
+                button.h(self.metrics().note_touch_target)
+            })
+        };
+        let head =
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(HEAD_FONT)
+                        .text_size(px(21.))
+                        .line_height(px(27.))
+                        .child(if self.on_phone() {
+                            editor.title.clone()
+                        } else {
+                            format!("Edit {}", editor.title)
+                        }),
+                )
+                .when(!editor.saving && !confirm, |actions| {
+                    actions.child(action("person-cancel-edit", "Cancel", false).on_click(
+                        cx.listener(|this, _, window, cx| {
                             if this.leave_person_editor(LeavePersonEditor::Close, cx) {
                                 this.focus_shell(window, cx);
                             }
-                        },
-                    )),
-                )
-            })
-            .when(ready, |actions| {
-                actions.child(
-                    people_button("person-save-profile", "Save changes", dirty)
-                        .disabled(!dirty)
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.save_person_editor(window, cx)),
-                        ),
-                )
-            });
+                        }),
+                    ))
+                })
+                .when(ready, |actions| {
+                    actions.child(
+                        action("person-save-profile", "Save changes", dirty)
+                            .disabled(!dirty)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.save_person_editor(window, cx)
+                            })),
+                    )
+                });
         let question = confirm.then(|| {
             div()
                 .flex()
@@ -475,22 +491,27 @@ impl CastleApp {
                 .gap(px(8.))
                 .child(div().flex_1().child("Discard your changes to this person?"))
                 .child(
-                    people_button("person-keep-editing", "Keep editing", false).on_click(
-                        cx.listener(|this, _, window, cx| {
+                    action("person-keep-editing", "Keep editing", false).on_click(cx.listener(
+                        |this, _, window, cx| {
                             if let Some(editor) = this.people.editor.as_mut() {
                                 editor.pending = None;
                                 if let Some(draft) = &editor.draft {
-                                    draft.inputs[Field::Name as usize]
+                                    let field = if editor.note_expanded {
+                                        Field::Body
+                                    } else {
+                                        Field::Name
+                                    };
+                                    draft.inputs[field as usize]
                                         .focus_handle(cx)
                                         .focus(window, cx);
                                 }
                                 cx.notify();
                             }
-                        }),
-                    ),
+                        },
+                    )),
                 )
                 .child(
-                    people_button("person-discard-changes", "Discard changes", true).on_click(
+                    action("person-discard-changes", "Discard changes", true).on_click(
                         cx.listener(|this, _, window, cx| {
                             this.confirm_discard_person(window, cx);
                         }),
@@ -500,13 +521,15 @@ impl CastleApp {
         let retry = (!editor.loading && editor.draft.is_none()).then(|| {
             let id = editor.note_id.clone();
             let title = editor.title.clone();
-            div().flex().child(
-                people_button("person-retry-open", "Try again", false).on_click(cx.listener(
-                    move |this, _, window, cx| {
-                        this.open_person_editor(id.clone(), title.clone(), window, cx)
-                    },
-                )),
-            )
+            div()
+                .flex()
+                .child(
+                    action("person-retry-open", "Try again", false).on_click(cx.listener(
+                        move |this, _, window, cx| {
+                            this.open_person_editor(id.clone(), title.clone(), window, cx)
+                        },
+                    )),
+                )
         });
         let error = editor
             .error
@@ -540,6 +563,21 @@ impl CastleApp {
                 ),
             )
             .when_some(editor.draft.as_ref().filter(|_| ready), |pane, draft| {
+                if editor.note_expanded {
+                    return pane.child(
+                        div()
+                            .mx_auto()
+                            .w_full()
+                            .max_w(px(COLUMN + 2. * PANEL_INSET))
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .px(px(PANEL_INSET))
+                            .pb(px(PANEL_INSET))
+                            .child(self.person_note_editor(draft, true, cx)),
+                    );
+                }
                 pane.child(
                     div()
                         .id("person-editor-fields")
@@ -679,7 +717,50 @@ impl CastleApp {
                     .child(draft.field(Avatar))
                     .child(draft.field(Tags)),
             )
-            .child(profile_section("Profile notes").child(draft.field(Body)))
+            .child(self.person_note_editor(draft, false, cx))
+    }
+
+    fn person_note_editor(&self, draft: &Draft, expanded: bool, cx: &mut Context<Self>) -> Div {
+        let index = Field::Body as usize;
+        let note = draft.inputs[index].clone();
+        let label = if expanded { "Collapse" } else { "Expand" };
+        let toggle = button("person-note-size", label)
+            .accessibility_label(if expanded {
+                "Collapse profile notes"
+            } else {
+                "Expand profile notes"
+            })
+            .when(!self.policy().hover_actions, |button| {
+                button.h(self.metrics().note_touch_target)
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if let Some(editor) = &mut this.people.editor {
+                    editor.note_expanded = !expanded;
+                    note.focus_handle(cx).focus(window, cx);
+                    cx.notify();
+                }
+            }));
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .when(expanded, |section| section.flex_1().min_h_0())
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_between()
+                    .child(profile_heading(Field::META[index].1))
+                    .child(toggle),
+            )
+            .child(
+                div()
+                    .min_h_0()
+                    .when(expanded, |body| body.flex_1())
+                    .when(!expanded, |body| body.flex_none().h(px(240.)))
+                    .child(draft.inputs[index].clone()),
+            )
     }
 }
 
@@ -689,13 +770,19 @@ fn people_button(id: &'static str, label: &'static str, selected: bool) -> Butto
 }
 
 fn profile_section(label: &'static str) -> Div {
-    div().flex().flex_col().gap(px(10.)).child(
-        div()
-            .font_family(HEAD_FONT)
-            .text_size(px(15.))
-            .line_height(px(20.))
-            .child(label),
-    )
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .child(profile_heading(label))
+}
+
+fn profile_heading(label: &'static str) -> Div {
+    div()
+        .font_family(HEAD_FONT)
+        .text_size(px(15.))
+        .line_height(px(20.))
+        .child(label)
 }
 
 fn person_validation(fields: &PersonFields) -> Option<&'static str> {

@@ -26,7 +26,7 @@ These shortcuts follow the current search and filters. Text fields, forms and me
 | E | Edit the selected task. |
 | C | Create a task. |
 
-On the board, the [selected card](../DESIGN.md#motion-and-layout) glides into place and keeps keyboard focus. Turn on **Reduce Motion** to move cards instantly.
+On Mac and iPad, selecting a row or card updates the [task details](../DESIGN.md#motion-and-layout) in place. The title and details fade in together. On the board, a card you move glides into place and keeps keyboard focus. Turn on **Reduce Motion** to make both changes instant.
 
 ## Status
 

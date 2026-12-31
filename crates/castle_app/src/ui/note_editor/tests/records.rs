@@ -75,6 +75,63 @@ fn profile_markdown_keeps_the_heading_and_saves_only_with_the_form(cx: &mut Test
 }
 
 #[gpui::test]
+fn profile_notes_keep_formatting_and_undo_when_expanded(cx: &mut TestAppContext) {
+    let path = "people/alex.md";
+    let (library, cx) = open_file(path, "person_alex", PERSON, cx);
+    press("note-record-form", cx);
+    cx.simulate_resize(gpui::size(gpui::px(1240.), gpui::px(1800.)));
+    library.settle(cx);
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("Alex Reed");
+    let inline = cx.debug_bounds("note-editor").unwrap();
+    press("person-note-size", cx);
+    library.settle(cx);
+    assert!(cx.debug_bounds("note-editor").unwrap().size.height > inline.size.height);
+    cx.simulate_resize(gpui::size(gpui::px(834.), gpui::px(1100.)));
+    library.settle(cx);
+    assert!(cx.debug_bounds("note-editor").unwrap().size.width > gpui::px(500.));
+    cx.simulate_keystrokes("cmd-a");
+    library.settle(cx);
+    press("note-Bold", cx);
+    cx.simulate_keystrokes("cmd-down enter");
+    cx.simulate_input("/head");
+    assert!(cx.debug_bounds("note-commands").is_some());
+    cx.simulate_keystrokes("down enter");
+    cx.simulate_input("Plans");
+    cx.simulate_resize(gpui::size(gpui::px(1240.), gpui::px(1800.)));
+    press("person-note-size", cx);
+    library.settle(cx);
+    assert_eq!(
+        cx.debug_bounds("note-editor").unwrap().size.height,
+        inline.size.height
+    );
+    cx.simulate_keystrokes("cmd-z shift-cmd-z");
+    assert_eq!(library.read(path, cx), PERSON);
+    cx.simulate_keystrokes("cmd-s");
+    library.settle(cx);
+    let saved = library.read(path, cx);
+    assert!(
+        saved.ends_with("# Alex Reed\n\n**Body**\n\n## Plans\n"),
+        "{saved}"
+    );
+    assert!(saved.contains("profession: Guide"));
+    press("person-edit-profile", cx);
+    library.settle(cx);
+    assert!(
+        !library
+            .app
+            .read_with(cx, |app, cx| app.has_dirty_person_editor(cx))
+    );
+    press("note-editor", cx);
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("Replacement");
+    cx.simulate_keystrokes("cmd-s");
+    library.settle(cx);
+    let saved = library.read(path, cx);
+    assert!(saved.ends_with("# Alex Reed\n\nReplacement\n"), "{saved}");
+}
+
+#[gpui::test]
 fn the_task_form_can_save_after_opening_from_an_edited_note(cx: &mut TestAppContext) {
     let (library, cx) = open_file("tasks/walk.md", "task_walk", TASK, cx);
     press("note-properties", cx);
@@ -117,26 +174,27 @@ fn the_calendar_form_keeps_the_edited_note_and_its_other_properties(cx: &mut Tes
     assert!(cx.debug_bounds("calendar-title").is_some());
     cx.simulate_keystrokes("cmd-a");
     cx.simulate_input("Evening walk");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(400));
+    library.settle(cx);
+    assert!(library.read(EVENT_FILE, cx).contains("Evening walk"));
     press("note-editor", cx);
     cx.simulate_keystrokes("cmd-a");
     cx.simulate_input("**Meet outside**");
     cx.update(|window, cx| {
         library.app.update(cx, |app, cx| {
             assert!(!app.may_close(cx));
-            let epoch = app.library_state.active_epoch();
-            app.begin_library_switch("different.castle".into(), cx);
-            assert_eq!(app.library_state.active_epoch(), epoch);
-            assert!(!app.switching_library);
             app.navigate(Route::Tasks, cx);
             assert!(matches!(app.route, Route::Calendar { .. }));
-            app.save_calendar_form(window, cx);
-            assert!(app.calendar.saving);
             assert!(!app.may_close(cx));
         });
         window.render_frame(cx);
     });
-    assert!(cx.debug_bounds("calendar-title").is_none());
     library.settle(cx);
+    assert_eq!(
+        library.app.read_with(cx, |app, _| app.route.clone()),
+        Route::Tasks
+    );
     assert!(library.app.read_with(cx, |app, cx| app.may_close(cx)));
     let text = library.read(EVENT_FILE, cx);
     assert!(text.contains("Evening walk"), "{text}");
