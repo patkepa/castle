@@ -3,6 +3,7 @@
 mod picker;
 mod storage;
 mod widget;
+pub(super) use storage::AddedStroke;
 use storage::{Erasures, Stored};
 pub(super) use widget::NoteLayout;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]

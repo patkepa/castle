@@ -132,12 +132,39 @@ impl JsonCanvas {
 
     pub fn serialize(&self) -> Result<String> {
         self.validate()?;
-        let source = format!("{}\n", serde_json::to_string_pretty(self)?);
+        let mut source = serde_json::to_string_pretty(self)?;
+        Self::check_size(source.len())?;
+        source.push('\n');
+        Ok(source)
+    }
+
+    /// Validate an edit before adding it to history without allocating a
+    /// second copy of the entire board for a string that would be discarded.
+    pub fn validate_for_save(&self) -> Result<()> {
+        #[derive(Default)]
+        struct Count(usize);
+        impl Write for Count {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0 += buf.len();
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        self.validate()?;
+        let mut bytes = Count::default();
+        serde_json::to_writer_pretty(&mut bytes, self)?;
+        Self::check_size(bytes.0)
+    }
+
+    fn check_size(json_bytes: usize) -> Result<()> {
+        // The serialized file also has a trailing newline.
         ensure!(
-            source.len() as u64 <= MAXIMUM_CANVAS_BYTES,
+            json_bytes < MAXIMUM_CANVAS_BYTES as usize,
             "This canvas exceeds the 8 MB limit."
         );
-        Ok(source)
+        Ok(())
     }
 
     fn validate(&self) -> Result<()> {

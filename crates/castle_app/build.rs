@@ -24,7 +24,7 @@ fn main() {
                 "platform/ios/app_swipe.m",
                 "platform/ios/canvas_magnify.m",
                 "platform/ios/haptics.m",
-                "platform/ios/cloud_network.m",
+                "platform/ios/system_events.m",
             ];
             for source in sources {
                 println!("cargo:rerun-if-changed={source}");

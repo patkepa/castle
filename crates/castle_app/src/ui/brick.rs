@@ -451,7 +451,7 @@ impl Brick {
             move |_, window, cx| {
                 let state = &mut *measured.0.borrow_mut();
                 let now = cx.background_executor().now();
-                state.block.glitch = Glitch::current(cx);
+                state.block.glitch = Glitch::effects(cx);
                 state.moving = state.block.step(
                     state.offer.take(),
                     std::mem::take(&mut state.role),

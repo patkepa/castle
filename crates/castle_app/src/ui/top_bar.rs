@@ -1600,6 +1600,74 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn tablet_batches_index_work_and_resumes_it_after_backgrounding(cx: &mut TestAppContext) {
+        let (app, cx, fixture) = open_layout(cx, FormFactor::Tablet, |_| {});
+        app.update(cx, |app, cx| app.update_search_index(true, cx));
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(750));
+        let client = fixture.session.client();
+        let created = client
+            .create_titled_note("notes".into(), "Cobalt chevron".into())
+            .unwrap();
+        let change = loop {
+            let event = fixture
+                .events
+                .recv_timeout(Duration::from_secs(30))
+                .unwrap();
+            if matches!(event, RuntimeEvent::ContentChanged { .. }) {
+                break event;
+            }
+        };
+        app.update(cx, |app, cx| {
+            assert!(app.search_index_update.is_some());
+            app.apply_runtime_event(change, cx);
+            app.lifecycle_changed(gpui::AppLifecyclePhase::Background, cx);
+        });
+        cx.executor().advance_clock(Duration::from_millis(250));
+        cx.run_until_parked();
+        app.update(cx, |app, cx| {
+            assert!(app.search_index_update.is_none());
+            assert!(app.search_index_pending);
+            app.lifecycle_changed(gpui::AppLifecyclePhase::Active, cx);
+            assert!(!app.search_index_pending);
+            assert!(app.search_index_update.is_some());
+        });
+        cx.run_until_parked();
+        app.read_with(cx, |app, _| {
+            assert!(app.search_index_update.is_none());
+            let indexed = client
+                .search_if_ready(
+                    app.library_state.snapshot().unwrap(),
+                    castle_runtime::SearchRequest {
+                        query: "cobalt chevron".into(),
+                        ..Default::default()
+                    },
+                    castle_runtime::SearchScope::AllNotes,
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(indexed.results[0].note_id, created.note_id);
+        });
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
+    fn sync_events_only_update_the_current_project(cx: &mut TestAppContext) {
+        let (app, cx, fixture) = open_layout(cx, FormFactor::Tablet, |_| {});
+        let offline = |epoch| RuntimeEvent::CloudStatusChanged {
+            epoch,
+            status: serde_json::json!({"enabled":true, "project":"test", "error":"offline"}),
+        };
+        app.update(cx, |app, cx| {
+            app.apply_runtime_event(offline(castle_runtime::SessionEpoch::next()), cx);
+            assert!(!app.project_cloud.linked());
+            app.apply_runtime_event(offline(fixture.session.epoch()), cx);
+            assert!(app.project_cloud.offline());
+        });
+        fixture.session.shutdown();
+    }
+
+    #[gpui::test]
     fn project_menu_shows_live_sync_and_opens_devices(cx: &mut TestAppContext) {
         use castle_runtime::{LivePeer, LiveView};
 

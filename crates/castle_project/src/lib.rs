@@ -937,6 +937,7 @@ fn destination_parent(path: &Path) -> Result<PathBuf> {
 pub struct Library {
     pending_checkpoint: Option<PendingCheckpoint>,
     upload_requested: bool,
+    sync_revision: u64,
     cloud_error: Option<String>,
     server: Option<media::MediaServer>,
     root: PathBuf,
@@ -1039,6 +1040,7 @@ impl Library {
             server,
             cloud_error: None,
             upload_requested: false,
+            sync_revision: 0,
             root,
             project,
             _directory: dir,
@@ -1275,7 +1277,7 @@ impl Library {
             if self.project.apply(&self.root, &old, &new, &self.moves)?
                 && self.project.sync_endpoint.is_some()
             {
-                self.upload_requested = true;
+                self.request_upload();
             }
             self.known.insert(relative, stamp);
         }
@@ -1287,6 +1289,12 @@ impl Library {
         self.pending_checkpoint
             .as_ref()
             .map(|pending| pending.warning.as_str())
+    }
+
+    pub fn checkpoint_deadline(&self) -> Option<Instant> {
+        self.pending_checkpoint
+            .as_ref()
+            .map(|pending| pending.retry_at)
     }
 
     /// Called by both live session loops, including when there are no edits.
@@ -1350,7 +1358,7 @@ impl Library {
             .apply(&self.root, &self.known, &current, &self.moves)?
             && self.project.sync_endpoint.is_some()
         {
-            self.upload_requested = true;
+            self.request_upload();
         }
         self.moves.clear();
         self.known = current;

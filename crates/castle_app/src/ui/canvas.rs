@@ -152,8 +152,13 @@ struct OpenCanvas {
     blur: Option<gpui::Subscription>,
     activation: Option<gpui::Subscription>,
     autosave: Option<gpui::Task<()>>,
-    undo: VecDeque<JsonCanvas>,
-    redo: Vec<JsonCanvas>,
+    undo: VecDeque<HistoryStep>,
+    redo: Vec<HistoryStep>,
+}
+
+enum HistoryStep {
+    Board(JsonCanvas),
+    Stroke(drawing::AddedStroke),
 }
 
 impl CanvasState {
@@ -268,7 +273,7 @@ impl OpenCanvas {
     /// Validate the complete candidate, including size and references, before
     /// publishing one history step. Rejection keeps both history stacks intact.
     fn validate_edit(&mut self, previous: JsonCanvas) -> anyhow::Result<()> {
-        if let Err(error) = self.document.data.serialize() {
+        if let Err(error) = self.document.data.validate_for_save() {
             self.document.data = previous;
             return Err(error);
         }
@@ -277,13 +282,17 @@ impl OpenCanvas {
     }
 
     fn remember_version(&mut self, version: JsonCanvas) {
+        self.remember_step(HistoryStep::Board(version));
+    }
+
+    fn remember_step(&mut self, step: HistoryStep) {
         self.typing_batch = None;
         let capacity = ((32 * 1024 * 1024) / self.document.file.size.max(1)).clamp(1, 50) as usize;
         while self.undo.len() >= capacity {
             self.undo.pop_front();
         }
         self.redo.clear();
-        self.undo.push_back(version);
+        self.undo.push_back(step);
     }
 
     fn step_history(&mut self, redo: bool) -> bool {
@@ -292,8 +301,20 @@ impl OpenCanvas {
         } else {
             self.undo.pop_back()
         };
-        let Some(version) = version else { return false };
-        let previous = std::mem::replace(&mut self.document.data, version);
+        let Some(mut previous) = version else {
+            return false;
+        };
+        match &mut previous {
+            HistoryStep::Board(version) => std::mem::swap(&mut self.document.data, version),
+            HistoryStep::Stroke(stroke) => {
+                if !stroke.swap(&mut self.document.data) {
+                    // A replaced board must never lose an unrelated stroke.
+                    self.undo.clear();
+                    self.redo.clear();
+                    return false;
+                }
+            }
+        }
         self.drawing.restore(&self.document.data);
         if redo {
             self.undo.push_back(previous);
@@ -312,7 +333,9 @@ impl OpenCanvas {
         } else {
             self.undo.back()
         };
-        let Some(version) = version else { return false };
+        let Some(HistoryStep::Board(version)) = version else {
+            return false;
+        };
         let original = self.document.data.nodes[index].clone();
         self.document.data.nodes[index].set_text("text", text);
         let matches = self.document.data == *version;
@@ -765,6 +788,7 @@ impl CastleApp {
 
     fn schedule_canvas_save(&mut self, cx: &mut Context<Self>) {
         let shared = self.project_cloud.linked();
+        let live = shared && (!self.policy().batch_updates || !self.project_cloud.peers.is_empty());
         let Some(active) = &mut self.canvas.active else {
             return;
         };
@@ -775,13 +799,13 @@ impl CastleApp {
         let background = cx.background_executor().clone();
         active.autosave = Some(cx.spawn(async move |this, cx| {
             background
-                .timer(Duration::from_millis(if shared { 90 } else { 450 }))
+                .timer(Duration::from_millis(if live { 90 } else { 450 }))
                 .await;
             let _ = this.update(cx, |this, cx| this.save_canvas(cx));
         }));
     }
 
-    fn save_canvas(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn save_canvas(&mut self, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else {
             return;
         };

@@ -12,6 +12,7 @@ mod dictation;
 mod document_tabs;
 mod editor;
 mod elastic;
+mod energy;
 mod file_dialog;
 mod focus_regions;
 mod folder_removal;
@@ -138,6 +139,8 @@ pub struct CastleApp {
     cloud: Option<cloud::CloudPanel>,
     trash: Option<trash::TrashPanel>,
     project_cloud: cloud::ProjectCloud,
+    backgrounded: bool,
+    _lifecycle: gpui::Subscription,
     chooser_open: bool,
     switching_library: bool,
     route: Route,
@@ -174,6 +177,7 @@ pub struct CastleApp {
     #[cfg(target_os = "macos")]
     controller: steam_controller::Controller,
     search_index_update: Option<Task<()>>,
+    search_index_pending: bool,
     editor: Option<editor::NoteEditor>,
     open_note: Option<note_editor::session::OpenNote>,
     allow_close: bool,
@@ -225,7 +229,7 @@ impl CastleApp {
         form_factor: form_factor::FormFactor,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::observe_cloud(cx);
+        let lifecycle = Self::observe_lifecycle(cx);
         let show_chooser = matches!(runtime, Ok(None));
         let (session, events, library_error) = match runtime {
             Ok(Some((session, events))) => (Some(session), Some(events), None),
@@ -312,6 +316,8 @@ impl CastleApp {
             cloud: None,
             trash: None,
             project_cloud: Default::default(),
+            backgrounded: false,
+            _lifecycle: lifecycle,
             chooser_open: false,
             switching_library: false,
             route,
@@ -344,6 +350,7 @@ impl CastleApp {
             coding: coding::Coding::default(),
             remote_agents: Default::default(),
             search_index_update: None,
+            search_index_pending: false,
             editor: None,
             open_note: None,
             allow_close: false,
@@ -372,6 +379,12 @@ impl CastleApp {
     }
 
     fn apply_runtime_event(&mut self, event: RuntimeEvent, cx: &mut Context<Self>) {
+        if let RuntimeEvent::CloudStatusChanged { epoch, status } = event {
+            if self.library_state.active_epoch() == Some(epoch) {
+                self.update_cloud_status(&status, cx);
+            }
+            return;
+        }
         if let RuntimeEvent::FilesSynced { epoch, path } = event {
             if self.library_state.active_epoch() == Some(epoch) {
                 self.synced_canvas(path.as_deref(), cx);
@@ -398,7 +411,7 @@ impl CastleApp {
             }
             if opened_library.is_some() || content_changed {
                 self.sync_task_reminders(false, cx);
-                self.update_search_index(cx);
+                self.update_search_index(content_changed, cx);
             }
             if content_changed {
                 self.reconcile_playlist_playback(cx);
@@ -437,8 +450,28 @@ impl CastleApp {
         }
     }
 
-    fn update_search_index(&mut self, cx: &mut Context<Self>) {
+    fn update_search_index(&mut self, batch: bool, cx: &mut Context<Self>) {
         if self.search_index_update.is_some() {
+            return;
+        }
+        if self.backgrounded {
+            self.search_index_pending = true;
+            return;
+        }
+        self.search_index_pending = false;
+        if batch && self.policy().batch_updates && self.search_palette.is_none() {
+            // Take one snapshot at the end of a bounded window. Further edits
+            // join this batch without pushing the deadline back.
+            let timer = cx
+                .background_executor()
+                .timer(std::time::Duration::from_secs(1));
+            self.search_index_update = Some(cx.spawn(async move |this, cx| {
+                timer.await;
+                let _ = this.update(cx, |app, cx| {
+                    app.search_index_update = None;
+                    app.update_search_index(false, cx);
+                });
+            }));
             return;
         }
         let (Some(client), Some(snapshot)) = (&self.client, self.library_state.snapshot()) else {
@@ -463,7 +496,7 @@ impl CastleApp {
                     .snapshot()
                     .is_some_and(|snapshot| snapshot.sequence() != sequence)
                 {
-                    this.update_search_index(cx);
+                    this.update_search_index(true, cx);
                 } else if indexed {
                     this.rank_palette_results(cx);
                     this.refresh_phone_results(cx);
@@ -615,6 +648,7 @@ impl CastleApp {
         self.switching_library = true;
         self.library_notice = None;
         self.project_cloud = Default::default();
+        self.monitor_network();
         self.library_state.begin_switch(&path.to_string_lossy());
         self.library_motion = LibraryMotion::default();
         self.desktop_history = RouteHistory::default();
@@ -642,6 +676,7 @@ impl CastleApp {
         self.note_media_error = None;
         self.people.reset(cx);
         self.search_index_update = None;
+        self.search_index_pending = false;
         self.expanded_backlink = None;
         self.note_placement = None;
         self.note_scroll = ScrollHandle::new();
@@ -687,6 +722,7 @@ impl CastleApp {
         self.switching_library = false;
         match runtime {
             Ok((session, events)) => {
+                session.set_cloud_paused(self.backgrounded);
                 self.library_state.activate(session.epoch());
                 self.client = Some(session.client());
                 self.session = Some(session);

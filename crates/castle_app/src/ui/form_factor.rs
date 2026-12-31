@@ -164,6 +164,8 @@ const PHONE_METRICS: Metrics = Metrics {
 /// Behaviour that differs between layouts.
 #[derive(Debug)]
 pub(in crate::ui) struct Policy {
+    /// Batch derived work and solo updates while keeping direct input responsive.
+    pub batch_updates: bool,
     pub remote_agents: bool,
     /// Secondary actions can wait for pointer hover or keyboard focus.
     pub hover_actions: bool,
@@ -192,6 +194,7 @@ pub(in crate::ui) struct Policy {
 }
 
 const DESKTOP_POLICY: Policy = Policy {
+    batch_updates: false,
     remote_agents: false,
     hover_actions: true,
     starts_on_today: false,
@@ -207,6 +210,7 @@ const DESKTOP_POLICY: Policy = Policy {
 };
 
 const TABLET_POLICY: Policy = Policy {
+    batch_updates: true,
     remote_agents: true,
     hover_actions: false,
     requests_virtual_keyboard: true,
@@ -217,6 +221,7 @@ const TABLET_POLICY: Policy = Policy {
 };
 
 const PHONE_POLICY: Policy = Policy {
+    batch_updates: true,
     remote_agents: true,
     hover_actions: false,
     starts_on_today: true,

@@ -37,7 +37,7 @@ fn cut(beat: usize) -> Option<(f32, f32)> {
 
 impl RenderOnce for Mark {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let amount = super::Glitch::current(cx).amount();
+        let amount = super::Glitch::effects(cx).amount();
         let beat = if !self.running {
             4
         } else if cx.reduce_motion() || amount == 0. || !window.is_window_active() {

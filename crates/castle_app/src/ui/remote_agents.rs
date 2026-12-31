@@ -349,7 +349,12 @@ impl CastleApp {
     pub(super) fn ensure_remote_agents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.route == Route::Code && self.remote_agents.activation.is_none() {
             self.remote_agents.activation =
-                Some(cx.observe_window_activation(window, |_, _, cx| cx.notify()));
+                Some(cx.observe_window_activation(window, |app, window, cx| {
+                    if !window.is_window_active() {
+                        app.remote_agents.watch = None;
+                    }
+                    cx.notify();
+                }));
         }
         if self.route != Route::Code || !window.is_window_active() {
             let remote = &mut self.remote_agents;

@@ -257,11 +257,12 @@ fn canvas_marquee_group_resize_and_pointer_zoom(cx: &mut TestAppContext) {
     });
     let group = cx.debug_bounds("group-canvas-selection").unwrap().center();
     cx.simulate_click(group, Modifiers::default());
-    cx.read(|cx| {
+    let original = cx.read(|cx| {
         let active = app.read(cx).canvas.active.as_ref().unwrap();
         let group = active.selected_node().unwrap();
         assert_eq!(group.kind, CanvasNodeKind::Group);
         assert!(group.x < 0 && group.y < 0 && group.width > 500);
+        group.clone()
     });
     let corner = cx
         .debug_bounds("canvas-selected-bottom-right")
@@ -273,7 +274,6 @@ fn canvas_marquee_group_resize_and_pointer_zoom(cx: &mut TestAppContext) {
     cx.simulate_mouse_up(release, MouseButton::Left, shift);
     cx.read(|cx| {
         let active = app.read(cx).canvas.active.as_ref().unwrap();
-        let original = &active.undo.back().unwrap().nodes[0];
         let resized = active.selected_node().unwrap();
         assert!(resized.width > original.width);
         assert!(
