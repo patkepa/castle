@@ -44,7 +44,7 @@ impl LibraryState {
             return false;
         }
         match event {
-            RuntimeEvent::FilesSynced { .. } => {}
+            RuntimeEvent::FilesSynced { .. } | RuntimeEvent::CloudStatusChanged { .. } => {}
             RuntimeEvent::CheckpointChanged { pending, .. } => self.checkpoint_pending = pending,
             RuntimeEvent::LibraryReady {
                 snapshot,

@@ -89,6 +89,9 @@ default [Glitch](crates/castle_app/src/ui/brick/glitch.rs) setting.
 Reserve neon green and magenta for moving edges. **Glitch Off** moves one piece.
 **Reduce Motion** skips the trip. Inactive windows outline the selection.
 Offline sync dims the light. Stop requesting frames when movement ends.
+On iPhone and iPad, use **Glitch Off** effects during Low Power Mode or
+serious or critical thermal pressure. Keep the saved choice in Settings and
+restore its effects automatically. Reduce Motion still takes precedence.
 
 On Canvas, [dissolve the white in place](crates/castle_app/src/ui/brick/dissolve.rs)
 when the first card is selected or the selection clears. Let the strips

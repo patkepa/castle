@@ -1,18 +1,17 @@
-//! Castle configures the GPUI display link for ProMotion while the window draws.
+//! A demand-driven display link for each connected scene.
 
 use super::{CallbackSlot, platform::IosPlatformState, window::IosWindowState};
 use gpui::{AppLifecyclePhase, WindowVisibility};
-use gpui_platform_apple::main_thread_marker;
+use gpui_platform_apple::{display_link::DisplayLinkFrames, main_thread_marker};
 use objc2::{
     ClassType, DefinedClass, MainThreadOnly, Message, define_class, extern_class, extern_methods,
     msg_send,
     rc::{Allocated, Retained},
     runtime::AnyObject,
-    sel,
 };
 use objc2_foundation::{
-    NSDictionary, NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes, NSSet, NSString,
-    NSUserActivity, NSUserActivityTypeBrowsingWeb,
+    NSDictionary, NSObject, NSObjectProtocol, NSSet, NSString, NSUserActivity,
+    NSUserActivityTypeBrowsingWeb,
 };
 use objc2_quartz_core::{CADisplayLink, CAFrameRateRange, CAFrameRateRangeDefault};
 use objc2_ui_kit::{
@@ -23,25 +22,18 @@ use objc2_ui_kit::{
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
-    time::{Duration, Instant},
 };
 
 #[derive(Default)]
 pub(super) struct IosApplicationState {
     running: Cell<bool>,
-    pub(super) last_draw: Cell<Option<Instant>>,
-    // Release the high-rate hint when GPUI stops drawing, even though UIKit
-    // continues ticking the foreground scene’s display link.
-    high_refresh: Cell<bool>,
-    maximum_refresh: Cell<f32>,
     finish_launching: CallbackSlot<Box<dyn FnOnce()>>,
     pub(super) quit: CallbackSlot<Box<dyn FnMut()>>,
     pub(super) open_urls: CallbackSlot<Box<dyn FnMut(Vec<String>)>>,
     pub(super) app_lifecycle: CallbackSlot<Box<dyn FnMut(AppLifecyclePhase)>>,
     pub(super) memory_warning: CallbackSlot<Box<dyn FnMut()>>,
     scene: RefCell<Option<Retained<UIWindowScene>>>,
-    // The link retains its delegate target, which only weakly references this state.
-    display_link: RefCell<Option<Retained<CADisplayLink>>>,
+    display_link: RefCell<Option<Rc<SceneFrames>>>,
     windows: RefCell<Vec<Weak<IosWindowState>>>,
 }
 
@@ -78,18 +70,82 @@ pub(super) fn run(platform: &Rc<IosPlatformState>, on_finish_launching: Box<dyn 
     UIApplication::main(None, Some(&delegate_class), main_thread);
 }
 
+struct SceneFrames {
+    frames: DisplayLinkFrames,
+    // GPUI owns the run loop and pause state. Keep a handle for ProMotion hints.
+    link: Retained<CADisplayLink>,
+    maximum: f32,
+    high_refresh: Cell<bool>,
+}
+
+impl SceneFrames {
+    fn set_interactive(&self, interactive: bool) {
+        if self.maximum <= 60. || self.high_refresh.replace(interactive) == interactive {
+            return;
+        }
+        let range = if interactive {
+            CAFrameRateRange {
+                minimum: 60.,
+                maximum: self.maximum,
+                preferred: self.maximum,
+            }
+        } else {
+            unsafe { CAFrameRateRangeDefault }
+        };
+        self.link.setPreferredFrameRateRange(range);
+        if interactive {
+            // Even a move that changes no view needs a tick to drop the hint.
+            self.frames.wake();
+        }
+    }
+}
+
 impl IosApplicationState {
+    fn render_frame(&self) {
+        // A callback may close a window or disconnect the scene.
+        let Some(source) = self.display_link.borrow().clone() else {
+            return;
+        };
+        source.frames.begin_frame();
+        self.with_windows(IosWindowState::request_frame);
+        // Keep ticking through momentum, animations and throttled frame retries.
+        if source.frames.end_frame() {
+            source.set_interactive(false);
+        }
+    }
+
+    pub(super) fn wake(&self) {
+        if let Some(source) = self.display_link.borrow().as_ref() {
+            source.frames.wake();
+        }
+    }
+
+    pub(super) fn did_present(&self) {
+        if let Some(source) = self.display_link.borrow().as_ref() {
+            source.frames.did_present();
+        }
+    }
+
+    pub(super) fn interactive_motion(&self) {
+        if let Some(source) = self.display_link.borrow().as_ref() {
+            source.set_interactive(true);
+        }
+    }
+
     fn set_display_link_paused(&self, paused: bool) {
-        let display_link = self.display_link.borrow().clone();
-        if let Some(display_link) = display_link {
-            display_link.setPaused(paused);
+        if let Some(source) = self.display_link.borrow().as_ref() {
+            if paused {
+                source.frames.stop();
+                source.set_interactive(false);
+            } else {
+                source.frames.resume();
+            }
         }
     }
 
     fn stop_display_link(&self) {
-        let display_link = self.display_link.borrow_mut().take();
-        if let Some(display_link) = display_link {
-            display_link.invalidate();
+        if let Some(source) = self.display_link.borrow_mut().take() {
+            source.frames.invalidate();
         }
     }
 
@@ -295,28 +351,6 @@ define_class!(
             let this = this.set_ivars(platform);
             unsafe { msg_send![super(this), init] }
         }
-
-        #[unsafe(method(renderFrame:))]
-        fn render_frame(&self, display_link: &CADisplayLink) {
-            if let Some(platform) = self.ivars().upgrade() {
-                let app = &platform.application;
-                app.with_windows(IosWindowState::request_frame);
-                let maximum = app.maximum_refresh.get();
-                if maximum > 60.0 {
-                    let active = app.last_draw.get().is_some_and(|last| {
-                        last.elapsed() < Duration::from_millis(100)
-                    });
-                    if active != app.high_refresh.replace(active) {
-                        let range = if active {
-                            CAFrameRateRange { minimum: 60.0, maximum, preferred: maximum }
-                        } else {
-                            unsafe { CAFrameRateRangeDefault }
-                        };
-                        display_link.setPreferredFrameRateRange(range);
-                    }
-                }
-            }
-        }
     }
 
     unsafe impl UISceneDelegate for SceneDelegate {
@@ -352,20 +386,28 @@ define_class!(
             }
 
             application.stop_display_link();
-            application.maximum_refresh.set(scene.screen().maximumFramesPerSecond() as f32);
-            application.high_refresh.set(false);
-            application.last_draw.set(None);
-            let display_link = unsafe {
-                let display_link =
-                    CADisplayLink::displayLinkWithTarget_selector(self, sel!(renderFrame:));
-                display_link.setPaused(true);
-                display_link.addToRunLoop_forMode(
-                    &NSRunLoop::mainRunLoop(),
-                    NSRunLoopCommonModes,
-                );
-                display_link
-            };
-            *application.display_link.borrow_mut() = Some(display_link);
+            let weak = Rc::downgrade(&platform);
+            let mut native = None;
+            let frames = DisplayLinkFrames::new(
+                self.mtm(),
+                |target, selector| {
+                    // DisplayLinkFrames supplies the target implementing this selector.
+                    let link = unsafe { CADisplayLink::displayLinkWithTarget_selector(target, selector) };
+                    native = Some(link.clone());
+                    link
+                },
+                move || {
+                    if let Some(platform) = weak.upgrade() {
+                        platform.application.render_frame();
+                    }
+                },
+            );
+            *application.display_link.borrow_mut() = Some(Rc::new(SceneFrames {
+                frames,
+                link: native.expect("GPUI creates the display link synchronously"),
+                maximum: scene.screen().maximumFramesPerSecond() as f32,
+                high_refresh: Cell::new(false),
+            }));
         }
 
         #[unsafe(method(sceneDidDisconnect:))]

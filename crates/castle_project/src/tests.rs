@@ -543,6 +543,30 @@ fn rewriting_a_source_before_renaming_it_preserves_sync_identity() -> Result<()>
 }
 
 #[test]
+fn local_projects_have_no_poll_deadline_and_sync_edits_change_status() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("idle.castle");
+    Project::create(&path)?;
+    let mut library = Library::open(&path)?;
+    let poller = CloudPoller::default();
+    assert!(library.checkpoint_deadline().is_none());
+    assert!(poller.deadline(&library).is_none());
+    assert!(library.sync_revision().is_none());
+    library.project.enable_sync(TEST_HOST)?;
+    assert!(
+        poller
+            .deadline(&library)
+            .is_some_and(|at| at <= Instant::now())
+    );
+    let initial = library.sync_revision().unwrap();
+    fs::write(library.root().join("notes/plan.md"), "Plan")?;
+    library.commit_created_file("notes/plan.md")?;
+    assert_eq!(library.sync_revision(), Some(initial + 1));
+    assert!(poller.status(&library)?["pending"].as_u64().unwrap() > 0);
+    Ok(())
+}
+
+#[test]
 fn a_busy_checkpoint_retries_only_the_checkpoint_after_an_edit() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("busy.castle");
@@ -566,6 +590,7 @@ fn a_busy_checkpoint_retries_only_the_checkpoint_after_an_edit() -> Result<()> {
     library.commit_created_file(file)?;
     assert_eq!(library.project.header()?.1, before + 1);
     assert!(library.checkpoint_warning().is_some());
+    assert!(library.checkpoint_deadline().is_some());
     library
         .project
         .rt
@@ -576,6 +601,7 @@ fn a_busy_checkpoint_retries_only_the_checkpoint_after_an_edit() -> Result<()> {
     library.pending_checkpoint.as_mut().unwrap().retry_at = Instant::now();
     library.retry_checkpoint();
     assert!(library.checkpoint_warning().is_none());
+    assert!(library.checkpoint_deadline().is_none());
     assert_eq!(library.project.header()?.1, before + 1);
     let copy = temp.path().join("copy.castle");
     fs::copy(&path, &copy)?;

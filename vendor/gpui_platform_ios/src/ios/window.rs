@@ -1,5 +1,4 @@
 //! iOS Window implementation using UIWindow and UIViewController.
-//! Castle records the last draw to release the ProMotion request while idle.
 //!
 //! iOS windows are fundamentally different from desktop windows:
 //! - Always fullscreen (or split-screen on iPad)
@@ -577,6 +576,11 @@ impl IosWindowState {
 
     /// Delivers a UIKit touch through GPUI's platform-neutral touch API.
     pub fn handle_touch(&self, touch: &UITouch, event: Option<&UIEvent>) {
+        if touch_phase(touch) == TouchPhase::Moved
+            && let Some(platform) = self.platform.upgrade()
+        {
+            platform.application.interactive_motion();
+        }
         if self.hovering.get()
             && touch_phase(touch) == TouchPhase::Started
             && touch.r#type() != UITouchType::IndirectPointer
@@ -662,6 +666,9 @@ impl IosWindowState {
         let Some(event) = scroll_event(recognizer, &self.view) else {
             return;
         };
+        if let Some(platform) = self.platform.upgrade() {
+            platform.application.interactive_motion();
+        }
         self.mouse_position.set(event.position);
         self.modifiers.set(event.modifiers);
         self.input_callback
@@ -1067,6 +1074,22 @@ impl PlatformWindow for IosWindow {
         true
     }
 
+    fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
+        // Resolve the current scene at wake time, including after reconnection.
+        let platform = self.platform.clone();
+        Some(Rc::new(move || {
+            if let Some(platform) = platform.upgrade() {
+                platform.application.wake();
+            }
+        }))
+    }
+
+    fn schedule_frame(&self) {
+        if let Some(platform) = self.platform.upgrade() {
+            platform.application.wake();
+        }
+    }
+
     fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>) {
         self.request_frame_callback.set(callback);
     }
@@ -1118,7 +1141,7 @@ impl PlatformWindow for IosWindow {
     fn draw(&self, scene: &Scene) {
         self.renderer.lock().draw(scene);
         if let Some(platform) = self.platform.upgrade() {
-            platform.application.last_draw.set(Some(std::time::Instant::now()));
+            platform.application.did_present();
         }
     }
 

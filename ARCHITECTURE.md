@@ -202,6 +202,13 @@ in flight and samples the latest pending state when space opens.
 Larger frames use the last frame on that stream as an LZ4 dictionary.
 The host rechecks authorization after role, membership or device changes.
 
+The app's library worker sleeps until a command, a transfer or watch
+completion, or the next retry deadline. A quiet watch renews without
+pulling the project again. The worker publishes status when the outbox,
+server cursor or connection state changes. A hidden mobile scene drops
+presence and pauses new transfers while local saves and checkpoint retries
+continue. On return it reconnects and publishes the current view.
+
 The [v2 schema](crates/castle_sync/src/presence_stream/wire.rs) uses
 Protobuf field numbers declared directly in Rust with `prost`. Each
 stream starts with a full snapshot. Later frames can reference peers and
@@ -236,4 +243,6 @@ developer commands listed in the [README](README.md). Platform-specific
 packaging lives alongside the app and in `xtask/src/gpui_bundle.rs`. Castle
 and GPUI Kit use the same official `gpui` crate. In `vendor/gpui_platform_ios`,
 Castle patches the matching iOS backend for native Files dialogs, file
-export and adaptive ProMotion refresh rates.
+export and adaptive ProMotion refresh rates. GPUI wakes a paused display
+link when a window needs another frame. Touch movement and trackpad
+scrolling request high refresh until the scene settles.

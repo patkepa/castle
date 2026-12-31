@@ -2,6 +2,7 @@
 //! whole command. A command may touch both ends of a relation or move a
 //! rewritten record into a newly created directory.
 use super::*;
+use crate::drawings::{DrawingChange, DrawingFile, DrawingPage};
 use crate::source_storage::CreatedParents;
 
 #[derive(Default)]
@@ -60,6 +61,22 @@ impl CastleService {
     ) -> Result<T> {
         self.prepare_editor(note_id)?;
         self.commit_prepared(edit)
+    }
+
+    /// A standalone ink edit only touches its drawing file. In particular it
+    /// never needs to extract the Markdown of other notes, even on Calendar.
+    pub fn commit_drawings(
+        &mut self,
+        page: &DrawingPage,
+        change: DrawingChange,
+    ) -> Result<DrawingFile> {
+        self.commit_prepared(|service| {
+            // Reuse the single-file transaction on subsequent strokes. The
+            // first stroke may also create directories and needs a fresh scan.
+            let scan = service.project_library.unchanged_live_files(|_, _| true);
+            service.writes.as_mut().unwrap().scan = scan;
+            service.edit_drawings(page, change)
+        })
     }
 
     fn commit_prepared<T>(&mut self, edit: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {

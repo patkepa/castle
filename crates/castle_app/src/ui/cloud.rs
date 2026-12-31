@@ -613,57 +613,25 @@ impl CastleApp {
 }
 
 impl CastleApp {
-    /// Keep project status current and resume transfers after network changes.
-    pub(super) fn observe_cloud(cx: &mut Context<Self>) {
-        #[cfg(target_os = "ios")]
-        let mut network_revision = 0;
-        let bg = cx.background_executor().clone();
-        cx.spawn(async move |this, cx| {
-            let mut first = true;
-            loop {
-                if !first {
-                    bg.timer(std::time::Duration::from_secs(2)).await;
-                }
-                first = false;
-                let Ok(client) = this.update(cx, |app, _| app.client.clone()) else {
-                    break;
-                };
-                let Some(client) = client else { continue };
-                #[cfg(target_os = "ios")]
-                if this
-                    .update(cx, |app, _| app.project_cloud.status.endpoint.is_some())
-                    .unwrap_or(false)
-                {
-                    unsafe extern "C" {
-                        fn castle_cloud_network_revision() -> u64;
-                    }
-                    // Called by the GPUI foreground executor on the main queue.
-                    let current = unsafe { castle_cloud_network_revision() };
-                    if current != network_revision && client.reconnect_cloud().is_ok() {
-                        network_revision = current;
-                    }
-                }
-                let epoch = client.epoch();
-                let result = bg.spawn(async move { client.cloud_status() }).await;
-                let Ok(status) = result else { continue };
-                let status = SyncStatus::from_response(&status);
-                if this
-                    .update(cx, |app, cx| {
-                        if app.library_state.active_epoch() != Some(epoch) {
-                            return;
-                        }
-                        if app.project_cloud.update(status) {
-                            cx.notify();
-                        }
-                        app.schedule_presence(cx);
-                    })
-                    .is_err()
-                {
-                    break;
-                }
+    pub(super) fn update_cloud_status(
+        &mut self,
+        status: &serde_json::Value,
+        cx: &mut Context<Self>,
+    ) {
+        let offline = self.project_cloud.offline();
+        if self.project_cloud.update(SyncStatus::from_response(status)) {
+            if offline && !self.project_cloud.offline() {
+                // Open fresh presence streams without waiting out offline backoff.
+                self.suspend_presence();
             }
-        })
-        .detach();
+            self.monitor_network();
+            cx.notify();
+        }
+    }
+
+    pub(super) fn suspend_presence(&mut self) {
+        self.project_cloud.live = None;
+        self.project_cloud.peers.clear();
     }
 
     pub(super) fn agent_endpoint(&self) -> Option<String> {
