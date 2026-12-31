@@ -30,6 +30,8 @@ mod interaction_tests;
 mod magnify;
 #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
 pub(super) use magnify::listen as listen_magnify;
+#[cfg(all(target_os = "ios", not(test)))]
+pub(super) use magnify::listen_pinch;
 mod map_card;
 mod markdown;
 mod media;

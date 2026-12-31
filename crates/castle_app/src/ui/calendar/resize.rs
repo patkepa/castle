@@ -67,8 +67,8 @@ impl EventDrag {
         self.part == Part::Body && !self.moved
     }
 
-    fn update(&mut self, day: NaiveDate, y: Pixels) -> bool {
-        let delta = f32::from(y - self.origin) * 60. / HOUR_HEIGHT;
+    fn update(&mut self, day: NaiveDate, y: Pixels, hour_height: f32) -> bool {
+        let delta = f32::from(y - self.origin) * 60. / hour_height;
         let slot = SLOT_MINUTES as f32;
         // A horizontal drag preserves off-grid times. Midnight at the bottom
         // of a column is 24:00 for positioning, 00:00 on the next date on disk.
@@ -178,20 +178,27 @@ impl CastleApp {
                 continue;
             }
             let id = item.note_id.to_owned();
-            let handle = div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .h((height / 4.).clamp(px(3.), px(8.)))
-                .flex()
-                .justify_center()
-                .when(edge == Part::Start, |area| {
-                    area.top_0().items_start().pt(px(2.))
-                })
-                // The stone ends before the gap to the next one.
-                .when(edge == Part::End, |area| {
-                    area.bottom_0().items_end().pb(px(GAP + 2.))
-                })
+            let handle = div().absolute().left_0().right_0().flex().justify_center();
+            let handle = if height < px(14.) {
+                // Stagger the grips like the touch handles so the middle of
+                // a compact entry can still be clicked or dragged.
+                handle
+                    .top_0()
+                    .bottom(px(GAP))
+                    .items_center()
+                    .when(edge == Part::Start, |area| area.left(relative(0.75)))
+                    .when(edge == Part::End, |area| area.right(relative(0.75)))
+            } else {
+                handle
+                    .h((height / 4.).min(px(8.)))
+                    .when(edge == Part::Start, |area| {
+                        area.top_0().items_start().pt(px(2.))
+                    })
+                    .when(edge == Part::End, |area| {
+                        area.bottom_0().items_end().pb(px(GAP + 2.))
+                    })
+            };
+            let handle = handle
                 .cursor(CursorStyle::ResizeUpDown)
                 .child(
                     div()
@@ -227,7 +234,7 @@ impl CastleApp {
         y: Pixels,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.calendar.busy() || !self.can_leave_calendar_form(cx) {
+        if self.calendar.busy() || !self.can_leave_calendar_form(AfterEdit::Stay, cx) {
             return false;
         }
         let Some(event) = self.library_state.snapshot().and_then(|library| {
@@ -253,7 +260,11 @@ impl CastleApp {
         let changed = if self.calendar.view == View::Month {
             drag.apply_shift(day - drag.day, true)
         } else {
-            drag.update(day, y - self.calendar.time_scroll.offset().y)
+            drag.update(
+                day,
+                y - self.calendar.time_scroll.offset().y,
+                self.calendar.hour_height,
+            )
         };
         if changed {
             cx.notify();
@@ -263,7 +274,7 @@ impl CastleApp {
     fn finish_event_drag(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
         if let Some(drag) = &self.calendar.event_drag
             && drag.preview != drag.original
-            && self.can_leave_calendar_form(cx)
+            && self.can_leave_calendar_form(AfterEdit::Stay, cx)
         {
             self.save_calendar_drag(window, cx);
         } else {
@@ -342,12 +353,16 @@ mod tests {
         event.end_date = Some("2026-12-26".into());
         let later = day() + TimeDelta::weeks(1);
         let mut drag = EventDrag::new(&event, Part::Start, later, px(0.)).unwrap();
-        drag.update(later + TimeDelta::days(1), px(HOUR_HEIGHT / 2.));
+        drag.update(
+            later + TimeDelta::days(1),
+            px(DEFAULT_HOUR_HEIGHT / 2.),
+            DEFAULT_HOUR_HEIGHT,
+        );
         assert_eq!(drag.preview.date, "2026-12-25");
         assert_eq!(drag.preview.start_time, "23:00");
         assert_eq!(drag.preview.end_date, event.end_date);
         assert_eq!(drag.preview.end_time, event.end_time);
-        drag.update(later + TimeDelta::days(3), px(0.));
+        drag.update(later + TimeDelta::days(3), px(0.), DEFAULT_HOUR_HEIGHT);
         assert_eq!(drag.preview.date, "2026-12-26");
         assert_eq!(drag.preview.start_time, "23:15");
         assert!(drag.preview.end_date.is_none());
@@ -360,7 +375,7 @@ mod tests {
         event.end_date = Some("2026-12-26".into());
         let middle = day() + TimeDelta::days(1);
         let mut drag = EventDrag::new(&event, Part::Body, middle, px(0.)).unwrap();
-        drag.update(day(), px(HOUR_HEIGHT));
+        drag.update(day(), px(DEFAULT_HOUR_HEIGHT), DEFAULT_HOUR_HEIGHT);
         assert_eq!(drag.preview.date, "2026-12-23");
         assert_eq!(drag.preview.start_time, "23:30");
         assert_eq!(drag.preview.end_date.as_deref(), Some("2026-12-26"));
@@ -374,7 +389,7 @@ mod tests {
     fn resizing_the_end_to_midnight_keeps_the_weekly_series_on_its_original_dates() {
         let event = event();
         let mut drag = EventDrag::new(&event, Part::End, day(), px(0.)).unwrap();
-        assert!(drag.update(day(), px(HOUR_HEIGHT)));
+        assert!(drag.update(day(), px(DEFAULT_HOUR_HEIGHT), DEFAULT_HOUR_HEIGHT));
         let mut expected = event.clone();
         expected.end_time = Some("00:00".into());
         expected.end_date = Some("2026-12-25".into());
@@ -382,7 +397,7 @@ mod tests {
         CalendarEventFields::from(&drag.preview).validate().unwrap();
 
         let mut earlier = EventDrag::new(&drag.preview, Part::End, day(), px(0.)).unwrap();
-        earlier.update(day(), px(-HOUR_HEIGHT / 2.));
+        earlier.update(day(), px(-DEFAULT_HOUR_HEIGHT / 2.), DEFAULT_HOUR_HEIGHT);
         assert_eq!(earlier.preview, event);
     }
 
@@ -391,14 +406,14 @@ mod tests {
         let mut event = event();
         event.start_time = "22:35".into();
         let mut drag = EventDrag::new(&event, Part::Start, day(), px(100.)).unwrap();
-        assert!(!drag.update(day(), px(102.)));
-        assert!(drag.update(day(), px(200.)));
+        assert!(!drag.update(day(), px(102.), DEFAULT_HOUR_HEIGHT));
+        assert!(drag.update(day(), px(200.), DEFAULT_HOUR_HEIGHT));
         assert_eq!(drag.preview.start_time, "23:15");
-        assert!(drag.update(day(), px(100.)));
+        assert!(drag.update(day(), px(100.), DEFAULT_HOUR_HEIGHT));
         assert_eq!(drag.preview, event);
 
         let mut drag = EventDrag::new(&event, Part::End, day(), px(100.)).unwrap();
-        drag.update(day(), px(0.));
+        drag.update(day(), px(0.), DEFAULT_HOUR_HEIGHT);
         assert_eq!(drag.preview.end_time.as_deref(), Some("22:50"));
     }
 }

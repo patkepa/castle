@@ -21,9 +21,9 @@ impl CastleApp {
     pub(in crate::ui::tasks) fn render_task_panel(
         &self,
         library: &AppSnapshot,
+        opacity: f32,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
-        let selection = self.tasks.selected.as_ref();
         let task = self.selected_task();
         if let Some(form) = self.tasks.form.as_ref()
             && form.editing.is_some()
@@ -31,14 +31,14 @@ impl CastleApp {
         {
             return Some(self.render_task_form(form, library, PanelLayout::Sidebar, cx));
         }
-        Some(self.render_task_inspector(task?, selection?, PanelLayout::Sidebar, cx))
+        Some(self.render_task_inspector(task?, PanelLayout::Sidebar, opacity, cx))
     }
 
     pub(in crate::ui::tasks) fn render_task_inspector(
         &self,
         task: &Task,
-        selection: &SelectedTask,
         layout: PanelLayout,
+        opacity: f32,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let editable = layout != PanelLayout::Closing
@@ -53,6 +53,7 @@ impl CastleApp {
         let written = !task.description.is_empty() && task.description != NO_EXCERPT;
         let details = div()
             .id(SharedString::from(format!("task-detail-{}", task.id)))
+            .opacity(opacity)
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -77,12 +78,12 @@ impl CastleApp {
                     .flex_none()
                     .mt(px(14.)),
             )
-            .child(self.inspector_checklist(task, selection, editable, cx))
+            .child(self.inspector_checklist(task, editable, cx))
             .when(layout != PanelLayout::Closing, |details| {
                 details.child(self.render_inspector_relations(task, tasks, cx))
             });
         self.task_panel("task-inspector", layout)
-            .child(self.inspector_header(task, layout, editable, cx))
+            .child(self.inspector_header(task, layout, editable, opacity, cx))
             .child(details)
     }
 
@@ -92,6 +93,7 @@ impl CastleApp {
         task: &Task,
         layout: PanelLayout,
         editable: bool,
+        opacity: f32,
         cx: &mut Context<Self>,
     ) -> Div {
         div()
@@ -102,7 +104,7 @@ impl CastleApp {
             .pr(px(10.))
             .flex()
             .items_center()
-            .child(self.inspector_status(task, editable, cx))
+            .child(self.inspector_status(task, editable, opacity, cx))
             .child(div().flex_1())
             .child(self.inspector_actions(task, editable, cx))
             .when(layout == PanelLayout::Sidebar, |row| {
@@ -146,7 +148,7 @@ impl CastleApp {
                     .font_family(HEAD_FONT)
                     .text_size(px(21.))
                     .line_height(px(27.))
-                    .child(crate::ui::brick::heading(task.title.clone())),
+                    .child(task.title.clone()),
             )
             .when(editable, |title| {
                 title
@@ -223,6 +225,7 @@ impl CastleApp {
         &self,
         task: &Task,
         editable: bool,
+        opacity: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let status = task.status;
@@ -235,6 +238,7 @@ impl CastleApp {
                     .flex()
                     .items_center()
                     .gap(px(9.))
+                    .opacity(opacity)
                     .child(task_mark(task, false))
                     .child(
                         words(readable_status(status))
@@ -351,13 +355,8 @@ impl CastleApp {
             })
     }
 
-    fn inspector_checklist(
-        &self,
-        task: &Task,
-        selection: &SelectedTask,
-        editable: bool,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    fn inspector_checklist(&self, task: &Task, editable: bool, cx: &mut Context<Self>) -> Div {
+        let selection = self.tasks.selected.as_ref().filter(|_| editable);
         let done = task.subtasks.iter().filter(|step| step.completed).count();
         let count = match task.subtasks.len() {
             0 => String::new(),
@@ -373,7 +372,7 @@ impl CastleApp {
                     .iter()
                     .map(|step| self.checklist_step(task, step, editable, cx)),
             )
-            .when(editable, |section| {
+            .when_some(selection, |section, selection| {
                 section.child(
                     div()
                         .flex()

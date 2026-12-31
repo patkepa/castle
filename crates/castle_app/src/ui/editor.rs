@@ -598,10 +598,6 @@ impl CastleApp {
             self.close_note_placement(window, cx);
         } else if self.library_creation.is_some() {
             self.cancel_library_creation(window, cx);
-        } else if self.note_history_open {
-            self.note_history_open = false;
-            self.focus_shell(window, cx);
-            cx.notify();
         } else if self.route.is_tasks() {
             self.close_task_overlays(cx);
             self.task_search_input

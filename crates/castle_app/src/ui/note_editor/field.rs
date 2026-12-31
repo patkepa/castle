@@ -12,11 +12,13 @@ use gpui::{
 use super::{Host, NoteEditor, NoteEvent};
 use crate::{
     theme::*,
-    ui::{CastleApp, controls::TINT, text_input::TextInput},
+    ui::{CastleApp, brick::Brick, controls::TINT, text_input::TextInput},
 };
 
 pub(super) struct Field {
     pub(super) label: &'static str,
+    /// Full note bodies use the page layout. Their form owns the title.
+    note_title: Option<String>,
     /// Includes the editor's floating tools, link form and find input.
     pub(super) scope: FocusHandle,
     pub(super) card_zoom: Option<f32>,
@@ -27,6 +29,15 @@ pub(super) struct Field {
     pub(super) markdown: OnceCell<String>,
 }
 
+impl Field {
+    fn state(&self, source: &str) -> EditorState {
+        match &self.note_title {
+            Some(title) => EditorState::for_note_body(source, title),
+            None => EditorState::for_field(source),
+        }
+    }
+}
+
 impl NoteEditor {
     pub(in crate::ui) fn field(
         source: &str,
@@ -34,19 +45,37 @@ impl NoteEditor {
         note_id: &str,
         cx: &mut Context<CastleApp>,
     ) -> Entity<Self> {
+        Self::embedded(source, label, note_id, None, cx)
+    }
+
+    fn embedded(
+        source: &str,
+        label: &'static str,
+        note_id: &str,
+        note_title: Option<&str>,
+        cx: &mut Context<CastleApp>,
+    ) -> Entity<Self> {
         let host = Host::new(cx.weak_entity(), note_id.to_owned(), String::new(), None);
         cx.new(|cx| {
-            let mut editor = Self::from_state(EditorState::for_field(source), host, cx);
-            editor.field = Some(Field {
+            let field = Field {
                 label,
+                note_title: note_title.map(str::to_owned),
                 scope: cx.focus_handle(),
                 card_zoom: None,
                 auto_height: None,
                 min_height: px(0.),
                 markdown: OnceCell::from(source.to_owned()),
-            });
+            };
+            let mut editor = Self::from_state(field.state(source), host, cx);
+            editor.field = Some(field);
             editor
         })
+    }
+
+    pub(super) fn compact_field(&self) -> Option<&Field> {
+        self.field
+            .as_ref()
+            .filter(|field| field.note_title.is_none())
     }
 
     pub(in crate::ui) fn markdown(&self) -> &str {
@@ -122,7 +151,8 @@ impl NoteEditor {
         let Some(mut field) = self.field.take() else {
             return;
         };
-        let mut editor = Self::from_state(EditorState::for_field(&source), self.host.clone(), cx);
+        let mut editor = Self::from_state(field.state(&source), self.host.clone(), cx);
+        editor.pen = std::mem::take(&mut self.pen);
         field.markdown = OnceCell::from(source);
         editor.field = Some(field);
         editor.focus = self.focus.clone();
@@ -148,6 +178,19 @@ pub(in crate::ui) enum FieldInput {
 }
 
 impl FieldInput {
+    pub(in crate::ui) fn note_body(
+        source: &str,
+        label: &'static str,
+        note_id: &str,
+        title: &str,
+        brick: Brick,
+        cx: &mut Context<CastleApp>,
+    ) -> Self {
+        let editor = NoteEditor::embedded(source, label, note_id, Some(title), cx);
+        editor.update(cx, |editor, _| editor.pen.borrow(brick));
+        Self::observe_markdown(editor, cx)
+    }
+
     pub(in crate::ui) fn markdown(
         source: &str,
         label: &'static str,
@@ -155,6 +198,10 @@ impl FieldInput {
         cx: &mut Context<CastleApp>,
     ) -> Self {
         let editor = NoteEditor::field(source, label, note_id, cx);
+        Self::observe_markdown(editor, cx)
+    }
+
+    fn observe_markdown(editor: Entity<NoteEditor>, cx: &mut Context<CastleApp>) -> Self {
         cx.subscribe(&editor, |_, _, _: &NoteEvent, cx| cx.notify())
             .detach();
         Self::Markdown(editor)

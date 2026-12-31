@@ -167,7 +167,7 @@ impl CastleApp {
             let top = at.y - bounds.top();
             let bottom = bounds.bottom() - at.y;
             let edge = |distance: Pixels| (1. - f32::from(distance) / 44.).clamp(0., 1.);
-            let speed = (edge(top) - edge(bottom)) * HOUR_HEIGHT * 4.;
+            let speed = (edge(top) - edge(bottom)) * this.calendar.hour_height * 4.;
             let seconds = (cx.background_executor().now() - last)
                 .as_secs_f32()
                 .min(0.05);

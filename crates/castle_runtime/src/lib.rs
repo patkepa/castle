@@ -756,7 +756,7 @@ enum LibraryCommand {
     SaveCalendarEvent {
         fields: CalendarEventFields,
         edit: Option<CalendarEventEdit>,
-        reply: Reply<()>,
+        reply: Reply<SaveSourceResult>,
     },
     SaveSource {
         input: SaveSourceInput,
@@ -1123,7 +1123,7 @@ impl LibraryClient {
         &self,
         fields: CalendarEventFields,
         edit: Option<CalendarEventEdit>,
-    ) -> Result<()> {
+    ) -> Result<SaveSourceResult> {
         self.request(|reply| LibraryCommand::SaveCalendarEvent {
             fields,
             edit,

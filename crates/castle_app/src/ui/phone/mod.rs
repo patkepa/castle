@@ -21,7 +21,7 @@ use std::time::Duration;
 use super::{
     CastleApp,
     brick::GAP,
-    calendar::CalendarState,
+    calendar::{AfterEdit, CalendarState},
     route_history::{Destination, Navigation},
 };
 use crate::{route::Route, theme::*};
@@ -65,6 +65,7 @@ impl CastleApp {
                 self.calendar.start_clock(cx);
             }
             if old == PhoneTab::Calendar {
+                self.flush_calendar_edits(AfterEdit::Stay, cx);
                 self.calendar.stop_clock();
             }
             self.stop_playback(cx);
@@ -84,7 +85,10 @@ impl CastleApp {
         self.select_phone_tab(tab, cx);
         if let Route::Calendar { date, event } = &destination.route {
             if date.is_some() || event.is_some() {
-                if !self.can_leave_calendar_form(cx) {
+                if !self.can_leave_calendar_form(
+                    AfterEdit::Navigate(Navigation::Push(destination.clone())),
+                    cx,
+                ) {
                     return false;
                 }
                 self.calendar = CalendarState::phone_day(*date, event.clone(), cx);

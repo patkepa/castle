@@ -1,3 +1,4 @@
+mod pinch;
 mod touch;
 
 use super::super::*;
@@ -210,6 +211,26 @@ impl Page<'_> {
             }
         }
     }
+}
+
+#[gpui::test]
+fn calendar_lasso_selects_and_moves_without_opening_actions(cx: &mut TestAppContext) {
+    Project::new().desktop(cx, 1400., |page| {
+        page.click("calendar-draw");
+        let start = page.slot(22, 540, 0.5);
+        let end = page.slot(22, 660, 0.5);
+        page.draw(&[start, end]);
+        page.click("calendar-ink-lasso");
+        page.draw(&[start]);
+        assert!(!page.shows("ink-copy"));
+        page.click("calendar-ink-lasso");
+        assert!(!page.shows("ink-copy"));
+        let target = page.slot(23, 540, 0.5);
+        page.draw(&[start, target]);
+        assert!(!page.shows("ink-copy"));
+        assert!(!page.erases(start));
+        assert!(page.erases(target));
+    });
 }
 
 #[gpui::test]
@@ -608,7 +629,9 @@ fn calendar_menu_edits_and_links_to_the_event_in_calendar(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn calendar_event_colors_can_be_previewed_discarded_saved_and_cleared(cx: &mut TestAppContext) {
+fn calendar_colors_are_drafts_for_new_events_and_save_immediately_for_edits(
+    cx: &mut TestAppContext,
+) {
     use gpui_kit::test::TestWindowExt;
 
     let project = Project::new();
@@ -641,12 +664,12 @@ fn calendar_event_colors_can_be_previewed_discarded_saved_and_cleared(cx: &mut T
             assert_eq!(window.find("calendar-color-default").checked(), Some(true));
         });
         page.click("calendar-color-blue");
-        page.cx.update(|window, cx| {
+        page.cx.update(|window, _| {
             let blue = window.find("calendar-color-blue");
             assert_eq!(blue.label(), Some("Blue color"));
             assert_eq!(blue.checked(), Some(true));
             assert_eq!(window.find("calendar-color-default").checked(), Some(false));
-            window.click("calendar-save-event", cx);
+            assert!(window.try_find("calendar-save-event").is_none());
         });
         page.receive_change();
         let (event, source) = page.review();
@@ -666,12 +689,125 @@ fn calendar_event_colors_can_be_previewed_discarded_saved_and_cleared(cx: &mut T
         page.touch(gpui::TouchPhase::Started, reset.center());
         page.touch(gpui::TouchPhase::Ended, reset.center());
         page.cx.run_until_parked();
-        page.cx
-            .update(|window, cx| window.click("calendar-save-event", cx));
+        assert!(page.shows("calendar-title"));
         page.receive_change();
         let (event, source) = page.review();
         assert_eq!(event.color, None);
         assert!(!source.markdown.contains("color:"));
+    });
+}
+
+#[gpui::test]
+fn deleting_an_event_waits_for_edits_and_undo_restores_the_latest_version(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+
+    Project::new().desktop(cx, 1240., |page| {
+        let note = page.note();
+        let entry = format!("calendar-entry-2026-12-23-{note}").leak();
+        page.click(entry);
+        page.cx.update(|window, cx| {
+            // Make a second change and press Delete before the move returns.
+            page.app.update(cx, |app, cx| {
+                app.change_event_fields(cx, |fields| fields.date = "2026-12-24".into());
+                app.change_event_fields(cx, |fields| fields.kind = CalendarEventKind::Social);
+                assert!(app.calendar_has_unsaved(cx));
+            });
+            window.render_frame(cx);
+            window.click("calendar-trash-event", cx);
+        });
+        page.cx.run_until_parked();
+        assert!(!page.shows("calendar-title"));
+        assert!(page.session.client().read_source(note.clone()).is_err());
+        page.cx
+            .update(|window, cx| window.click("calendar-undo-trash", cx));
+        page.cx.run_until_parked();
+        let (restored, source) = page.session.client().read_calendar_event(note).unwrap();
+        assert_eq!(restored.kind, CalendarEventKind::Social);
+        assert_eq!(restored.date, "2026-12-24");
+        assert_eq!(source.source_file, "events/2026/2026_12_24_review.md");
+    });
+}
+
+#[gpui::test]
+fn incomplete_event_edits_keep_the_saved_event_until_corrected(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+
+    Project::new().desktop(cx, 1240., |page| {
+        let entry = format!("calendar-entry-2026-12-23-{}", page.note()).leak();
+        page.click(entry);
+        page.cx.simulate_keystrokes("cmd-a backspace");
+        page.cx.executor().advance_clock(Duration::from_millis(400));
+        page.cx.run_until_parked();
+        assert_eq!(page.review().0.title, "Review");
+        page.app.read_with(page.cx, |app, cx| {
+            assert!(app.calendar_has_unsaved(cx));
+            assert!(app.calendar.error.as_ref().unwrap().contains("title"));
+        });
+        page.cx.simulate_input("Review meeting");
+        page.cx.simulate_keystrokes("escape");
+        assert!(!page.shows("calendar-title"));
+        assert_eq!(page.review().0.title, "Review meeting");
+        page.cx.update(|window, _| {
+            assert!(window.try_find("calendar-discard").is_none());
+        });
+    });
+}
+
+#[gpui::test]
+fn closing_the_window_flushes_the_last_calendar_keystrokes(cx: &mut TestAppContext) {
+    Project::new().desktop(cx, 1240., |page| {
+        let note = page.note();
+        let entry = format!("calendar-entry-2026-12-23-{note}").leak();
+        page.click(entry);
+        page.cx.simulate_keystrokes("cmd-a");
+        page.cx.simulate_input("Wrap up");
+        let close_now = page.app.update_in(page.cx, |app, window, cx| {
+            app.prepare_window_close(false, window, cx)
+        });
+        assert!(!close_now);
+        page.cx.run_until_parked();
+        assert!(page.cx.windows().is_empty());
+        let (saved, _) = page.session.client().read_calendar_event(note).unwrap();
+        assert_eq!(saved.title, "Wrap up");
+    });
+}
+
+#[gpui::test]
+fn a_conflicting_calendar_edit_stays_open_and_preserves_the_other_change(cx: &mut TestAppContext) {
+    use castle_runtime::{CalendarEventEdit, CalendarEventFields};
+    use gpui_kit::test::TestWindowExt;
+
+    Project::new().desktop(cx, 1240., |page| {
+        let entry = format!("calendar-entry-2026-12-23-{}", page.note()).leak();
+        page.click(entry);
+        let (event, source) = page.review();
+        let mut fields = CalendarEventFields::from(&event);
+        fields.title = "Other window".into();
+        page.session
+            .client()
+            .save_calendar_event(
+                fields,
+                Some(CalendarEventEdit {
+                    note_id: source.note_id,
+                    expected_revision: source.revision,
+                }),
+            )
+            .unwrap();
+        page.receive_change();
+        page.cx.simulate_keystrokes("cmd-a");
+        page.cx.simulate_input("My changes");
+        page.click("calendar-close-form");
+        assert!(page.shows("calendar-form-error"));
+        assert!(
+            page.app
+                .read_with(page.cx, |app, cx| app.calendar_has_unsaved(cx))
+        );
+        page.cx.update(|window, cx| {
+            assert_eq!(window.find("calendar-title").value(), Some("My changes"));
+            window.click("calendar-discard", cx);
+        });
+        assert!(!page.shows("calendar-title"));
+        assert_eq!(page.review().0.title, "Other window");
     });
 }
 

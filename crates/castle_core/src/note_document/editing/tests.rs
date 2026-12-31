@@ -109,6 +109,32 @@ fn markdown_fields_keep_their_first_heading_and_dividers_without_file_metadata()
     assert_eq!(field.document().try_write().unwrap(), source);
 }
 
+#[test]
+fn a_note_body_protects_only_the_heading_that_repeats_its_title() {
+    let source = "# Alex\r\n\r\nMet at **lunch**.\r\n";
+    let mut body = EditorState::for_note_body(source, "Alex");
+    assert_eq!(body.text_of(body.selection().head), "Met at lunch.");
+    body.select_all();
+    body.paste("## Plans\n\n- Walk");
+    assert_eq!(
+        body.document().try_write().unwrap(),
+        "# Alex\r\n\r\n## Plans\r\n\r\n- Walk\r\n"
+    );
+    assert!(body.undo());
+    assert_eq!(body.document().try_write().unwrap(), source);
+
+    for (source, text) in [
+        ("# Alexandra\n", "Alexandra"),
+        ("## Alex\n", "Alex"),
+        ("# Alex\n", ""),
+        ("", ""),
+    ] {
+        let body = EditorState::for_note_body(source, "Alex");
+        assert_eq!(body.text_of(body.selection().head), text);
+        assert_eq!(body.document().try_write().unwrap(), source);
+    }
+}
+
 /// Reads a note with the caret at `|`, or the selection between two of them.
 fn state(source: &str) -> EditorState {
     let mut state = EditorState::new(NoteDocument::read(&source.replace('|', "")));

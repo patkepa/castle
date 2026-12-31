@@ -216,9 +216,8 @@ impl CastleApp {
         let mode = self.library_state.preferences().task_view_mode;
         let content_width = self.task_content_width(window);
         let compact = content_width < COMPACT_WIDTH;
-        let position = self
-            .selected_task()
-            .map(|task| (task.status, task.sort_order));
+        let selected = self.selected_task();
+        let position = selected.map(|task| (task.status, task.sort_order));
         let moved = self.tasks.selected_position.replace(position) != position;
         let reveal = self.tasks.reveal_selection.take()
             || (moved && self.task_list_focus.is_focused(window));
@@ -244,29 +243,28 @@ impl CastleApp {
                 self.render_task_board(&visible, today, reveal, narrowing, cx)
             }
         };
-        let panel = if compact && !covered {
-            None
-        } else {
-            self.render_task_panel(library, cx)
-        };
-        let selection = self
-            .tasks
-            .selected
-            .as_ref()
-            .filter(|_| panel.is_some() && !editing)
-            .cloned();
-        let swap = motion::change(selection.clone(), motion::FADE, window, cx);
+        let show_panel = !compact || covered;
+        let selection = selected
+            .filter(|_| show_panel && !editing)
+            .map(|task| task.id.as_str());
+        let transition = motion::inspector_change(selection, window, cx);
         let width = if compact {
             content_width
         } else {
             INSPECTOR_WIDTH
         };
         let inside = width - brick::GAP;
+        let panel = if show_panel {
+            self.render_task_panel(library, transition.opacity, cx)
+                .map(|panel| panel.w(px(inside)).occlude())
+        } else {
+            None
+        };
         let exit = if self.tasks.inspector_dismissed
             && panel.is_none()
             && self.tasks.selected.is_none()
-            && let Some((Some(old), t)) = &swap
-            && let Some(task) = library.tasks.iter().find(|task| task.id == old.id)
+            && let Some((id, opacity)) = transition.closing
+            && let Some(index) = library.task_index_by_id(&id)
         {
             Some(
                 div()
@@ -275,44 +273,18 @@ impl CastleApp {
                     .flex()
                     .flex_none()
                     .w(px(inside))
-                    .opacity(1. - gpui::ease_in_out(*t))
-                    .child(
-                        self.render_task_inspector(task, old, PanelLayout::Closing, cx)
-                            .w_full(),
-                    )
+                    .opacity(opacity)
+                    .child(self.render_task_inspector(
+                        &library.tasks[index],
+                        PanelLayout::Closing,
+                        1.,
+                        cx,
+                    ))
                     .child(div().absolute().inset_0().occlude()),
             )
         } else {
             None
         };
-        let panel = panel.map(|panel| {
-            let mut layers = div()
-                .relative()
-                .flex()
-                .w(px(inside))
-                .bg(rgb(brick::GROUND))
-                .occlude();
-            let mut opacity = 1.;
-            if selection.is_some()
-                && let Some((Some(old), t)) = swap
-                && let Some(task) = library.tasks.iter().find(|task| task.id == old.id)
-            {
-                opacity = gpui::ease_in_out(t);
-                layers = layers.child(
-                    div()
-                        .id("prior-task")
-                        .absolute()
-                        .inset_0()
-                        .flex()
-                        .opacity(1. - opacity)
-                        .child(
-                            self.render_task_inspector(task, &old, PanelLayout::Sidebar, cx)
-                                .w_full(),
-                        ),
-                );
-            }
-            layers.child(panel.w_full().occlude().opacity(opacity))
-        });
         div()
             .id("tasks-page")
             .min_h_0()

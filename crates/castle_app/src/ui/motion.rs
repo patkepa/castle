@@ -79,6 +79,40 @@ pub(super) fn change<T: Clone + PartialEq + 'static>(
     })
 }
 
+pub(super) struct InspectorChange {
+    pub opacity: f32,
+    pub closing: Option<(String, f32)>,
+}
+
+/// Keep the surface and actions still. Only the current item's text and
+/// controls are mounted, even on the first frame of a selection change.
+#[track_caller]
+pub(super) fn inspector_change(
+    selected: Option<&str>,
+    window: &mut Window,
+    cx: &mut App,
+) -> InspectorChange {
+    let mut result = InspectorChange {
+        opacity: 1.,
+        closing: None,
+    };
+    let Some((Some(old), t)) = change(selected.map(str::to_owned), FADE, window, cx) else {
+        return result;
+    };
+    if selected.is_none() {
+        result.closing = Some((old, 1. - gpui::ease_in_out(t)));
+    } else {
+        // A burst of clicks shares one fade. Replacing the words again
+        // shouldn't keep dimming the panel while someone browses.
+        let now = cx.background_executor().now();
+        let start = window.use_state(cx, |_, _| now);
+        let elapsed = now.duration_since(*start.read(cx));
+        let remaining = (1. - elapsed.as_secs_f32() / FADE.as_secs_f32()).max(0.);
+        result.opacity = 1. - 0.5 * remaining.powi(2);
+    }
+    result
+}
+
 /// Keep the content laid out at full width while the page gives up space
 /// for it. A closing panel releases its controls as soon as it is dismissed.
 pub(super) fn inspector(

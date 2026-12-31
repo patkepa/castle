@@ -611,7 +611,7 @@ impl CastleService {
         &mut self,
         fields: CalendarEventFields,
         edit: Option<CalendarEventEdit>,
-    ) -> Result<()> {
+    ) -> Result<SaveSourceResult> {
         fields.validate()?;
         self.refresh_if_changed()?;
         let knowledge = &self.compilation.knowledge_base;
@@ -635,27 +635,33 @@ impl CastleService {
             let destination = fields.destination(&source.source_file);
             // Imported events can have undated filenames that other notes link to.
             if fields.date == event.date || destination == source.source_file {
-                self.save_source(SaveSourceInput {
+                return self.save_source(SaveSourceInput {
                     note_id: source.note_id,
                     source_file: source.source_file,
                     markdown,
                     expected_revision: edit.expected_revision,
-                })?;
-            } else {
-                let parents = prepare_parent(&self.library_root, &destination)?;
-                self.move_source_impl(
-                    MoveSourceInput {
-                        note_id: source.note_id,
-                        source_file: source.source_file,
-                        destination_source_file: destination,
-                        expected_revision: edit.expected_revision,
-                    },
-                    Some(markdown),
-                    true,
-                )?;
-                self.keep_parents(parents);
+                });
             }
-            return Ok(());
+            let parents = prepare_parent(&self.library_root, &destination)?;
+            let moved = self.move_source_impl(
+                MoveSourceInput {
+                    note_id: source.note_id,
+                    source_file: source.source_file,
+                    destination_source_file: destination,
+                    expected_revision: edit.expected_revision,
+                },
+                Some(markdown),
+                true,
+            )?;
+            self.keep_parents(parents);
+            return Ok(SaveSourceResult {
+                note_id: moved.note_id,
+                source_file: moved.source_file,
+                revision: moved.revision,
+                generated_at: moved.generated_at,
+                source_generation: moved.source_generation,
+                publication_pending: moved.publication_pending,
+            });
         }
 
         let base = format!("{}_{}", fields.date_slug(), fields.title_slug());
@@ -684,13 +690,13 @@ impl CastleService {
             .expect("unbounded event filenames")?;
         let markdown = fields.markdown(&note_id, &people, "")?;
         let parents = prepare_parent(&self.library_root, &source_file)?;
-        self.create_source(CreateSourceInput {
+        let saved = self.create_source(CreateSourceInput {
             note_id,
             source_file,
             markdown,
         })?;
         self.keep_parents(parents);
-        Ok(())
+        Ok(saved)
     }
 
     pub fn create_titled_note(&mut self, directory: &str, title: &str) -> Result<SaveSourceResult> {
@@ -1998,9 +2004,12 @@ mod tests {
         assert_eq!(fs::read_to_string(&old_path).unwrap(), original);
 
         fs::remove_dir(&new_path).unwrap();
-        service.save_calendar_event(updated, Some(edit)).unwrap();
+        let saved = service.save_calendar_event(updated, Some(edit)).unwrap();
         assert!(!old_path.exists());
         let (event, moved) = service.read_calendar_event(id).unwrap();
+        assert_eq!(saved.note_id, moved.note_id);
+        assert_eq!(saved.source_file, moved.source_file);
+        assert_eq!(saved.revision, moved.revision);
         assert_eq!(event.id, id);
         assert_eq!(event.title, "Evening review");
         assert_eq!(event.date, "2027-01-07");

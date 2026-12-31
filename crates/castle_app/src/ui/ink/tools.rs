@@ -189,6 +189,7 @@ pub(in crate::ui) struct Eraser {
 pub(in crate::ui) struct Tools {
     pub(in crate::ui) tool: Option<Tool>,
     pub(super) panel: Option<Panel>,
+    selection_actions: bool,
     saved_page: usize,
     pub(in crate::ui) selection: Selection,
     pub(super) filled: bool,
@@ -206,6 +207,7 @@ impl Default for Tools {
         Self {
             tool: None,
             panel: None,
+            selection_actions: true,
             saved_page: 0,
             selection: Selection::default(),
             filled: false,
@@ -241,6 +243,17 @@ pub(in crate::ui) enum Action {
 }
 
 impl Tools {
+    pub(in crate::ui) fn with_move_only_lasso() -> Self {
+        Self {
+            selection_actions: false,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn selection_panel(&self) -> Option<Panel> {
+        (self.selection_actions && !self.selection.keys.is_empty()).then_some(Panel::Selection)
+    }
+
     pub(in crate::ui) fn eraser(&self, zoom: f64) -> Eraser {
         let diameter = if self.partial_eraser {
             self.styles.get(Tool::Erase).width()
@@ -499,7 +512,7 @@ fn tool_button(
         Tool::Draw(Kind::Pen) => Some(Panel::Pens),
         Tool::Shape(_) => Some(Panel::Shapes),
         Tool::Laser => Some(Panel::More),
-        Tool::Lasso if !tools.selection.keys.is_empty() => Some(Panel::Selection),
+        Tool::Lasso => tools.selection_panel(),
         Tool::Erase => Some(Panel::Eraser),
         _ => None,
     };
@@ -627,9 +640,10 @@ impl<'a> Toolbar<'a> {
                 {
                     Action::Panel(Panel::Pens)
                 }
-                Tool::Lasso if !self.tools.selection.keys.is_empty() => {
-                    Action::Panel(Panel::Selection)
-                }
+                Tool::Lasso => self
+                    .tools
+                    .selection_panel()
+                    .map_or(Action::Tool(Tool::Lasso), Action::Panel),
                 Tool::Erase if self.tools.panel != Some(Panel::Eraser) => Action::Eraser,
                 t => Action::Tool(t),
             },

@@ -76,6 +76,11 @@ white so the color survives selection. Keep the title neutral and name
 the color in the event's accessible label. In the [color picker](crates/castle_app/src/ui/calendar/color.rs),
 check the selected swatch and put **Default** first to clear the color.
 
+Keep the [event editor](crates/castle_app/src/ui/calendar/form.rs) open
+and preserve keyboard focus while edits save. Preview changes on the grid.
+Reserve **Create event** for new drafts. Move a deleted event straight to
+Trash and offer **Undo** beside the event name.
+
 ## Motion and layout
 
 The [white block](crates/castle_app/src/ui/brick/block.rs) travels in horizontal
@@ -100,10 +105,17 @@ inside the board so the card can cross column edges as its neighbors make
 room. Start a second move from the card's current position. **Reduce Motion**
 places every card in its new slot immediately.
 
-Use [`brick::heading`](crates/castle_app/src/ui/brick/flick.rs) for changing
-inspector titles. Letters change weight briefly while keeping their positions
-and line breaks. When a task becomes unblocked, its crack closes and the title
-regains that space. Skip both effects with Glitch Off or Reduce Motion.
+In the [task inspector](crates/castle_app/src/ui/tasks/form/inspector.rs),
+keep the surface and action buttons steady. Show only the selected task.
+Keep the title in Castle Head and [fade in](crates/castle_app/src/ui/motion.rs)
+the status, title and details together over 150 ms. Rapid selections share
+one fade. **Reduce Motion** shows the new details immediately.
+
+Use [`brick::heading`](crates/castle_app/src/ui/brick/flick.rs) for Calendar
+and People inspector titles. Letters change weight briefly while keeping
+their positions and line breaks. When a task becomes unblocked, its crack
+closes and the title regains that space. Skip both effects with Glitch Off
+or Reduce Motion.
 
 On Mac and iPad, compose a [new task](crates/castle_app/src/ui/tasks/form/entry.rs)
 in a centered [dialog](crates/castle_app/src/ui/panel.rs). Keep the list or
@@ -135,13 +147,19 @@ active tool's [color and size](crates/castle_app/src/ui/ink/tools/styles.rs)
 on the rail. Remember them per tool across all three surfaces in the project.
 Preview wheel adjustments during the drag and save the choice on release.
 
-Outline selected ink with a dashed line. Open actions on selection and let
-the lasso button bring them back. Keep the laser and selection out of saved
+Outline selected ink with a dashed line. In Calendar, use the lasso only to
+select and move ink. On Canvas and in notes, open actions on selection and
+let the lasso button bring them back. Keep the laser and selection out of saved
 drawings and undo history. Fade each [laser trail](crates/castle_app/src/ui/ink/mark/laser.rs)
 in place on release, including on shared canvases. Stop requesting frames
 when the last trail disappears. Require an explicit choice to start an event
 draft. Let the user review recognized handwriting in the regular task form
 before saving.
+
+In Calendar's **Day** and **Week** views, [pinching the hours](crates/castle_app/src/ui/calendar/pinch.rs)
+changes their vertical spacing. Keep the time under the pointer or between
+the fingers as long as the ends of the day allow. Keep headings and all-day
+entries fixed. Timed entries, ink and quarter-hour targets scale together.
 
 In Calendar's [Year view](crates/castle_app/src/ui/calendar/year.rs), keep
 the grid and its drawing surface clear of the [pencil](crates/castle_app/src/ui/ink/dock.rs).
@@ -154,6 +172,11 @@ confirm a time to change the field. Offer **Clear** for optional values.
 In [People fields](crates/castle_app/src/ui/controls/people.rs), keep selected
 names visible above the search box. Return adds the highlighted match and
 leaves the form open.
+
+Use the [Notes editor](crates/castle_app/src/ui/note_editor/field.rs) for the
+body of a [person’s profile](crates/castle_app/src/ui/people/editor.rs). Keep
+the name in its own field. **Expand** and **Collapse** resize the same editor
+so the selection, formatting and undo history stay with the draft.
 
 In [Agents](crates/castle_app/src/ui/coding/transcript/message.rs), give each
 message a full-width stone with the same body type and padding for both

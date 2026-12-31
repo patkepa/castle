@@ -198,7 +198,7 @@ impl CastleApp {
             }
             return;
         }
-        if self.view_settings.open || self.library_context.is_some() || self.note_history_open {
+        if self.view_settings.open || self.library_context.is_some() {
             if command == Back {
                 self.cancel(&actions::Cancel, window, cx);
             }

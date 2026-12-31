@@ -403,7 +403,7 @@ impl NoteEditor {
     }
 
     fn selection_color(&self) -> Hsla {
-        match self.field {
+        match self.compact_field() {
             Some(_) => rgba(SELECTED_IN_FIELD).into(),
             None => rgb(WHITE).into(),
         }
@@ -412,7 +412,7 @@ impl NoteEditor {
     /// The color behind each part of a selected text.
     fn selected(&self, text: &str, range: Range<usize>) -> Vec<(Range<usize>, Hsla)> {
         let color = self.selection_color();
-        if self.field.is_some() || range.is_empty() {
+        if self.compact_field().is_some() || range.is_empty() {
             return vec![(range, color)];
         }
         let mut parts = Vec::new();
@@ -536,9 +536,9 @@ impl Element for Surface {
         } else {
             None
         };
-        // A field has a thin line for a cursor, and so has a place for a drop.
+        // A compact field has a thin line for a cursor, and so has a place for a drop.
         let line = drop_hit.or_else(|| {
-            let shown = view.field.is_some() && view.state.selection().is_caret();
+            let shown = view.compact_field().is_some() && view.state.selection().is_caret();
             (shown && focus.is_focused(window)).then(|| view.head())
         });
         if let Some(hit) = line
