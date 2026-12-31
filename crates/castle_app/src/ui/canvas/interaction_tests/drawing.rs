@@ -254,6 +254,61 @@ fn touch_adjusts_the_wheel_and_size_without_drawing_on_the_board(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn stroke_history_preserves_prior_board_and_card_ink(cx: &mut TestAppContext) {
+    let (app, cx, _fixture) = canvas_window(cx);
+    app.update(cx, |app, _| {
+        let board = app.canvas.active.as_mut().unwrap();
+        board
+            .document
+            .data
+            .extensions
+            .insert("castleDrawings".into(), json!([]));
+        board.document.data.nodes[0].properties.insert(
+            "castleDrawings".into(),
+            json!([{"version":99,"future":"kept"}]),
+        );
+    });
+    let before = data(&app, cx);
+    click(cx, "canvas-pen");
+    let start = position(&app, cx, 50, 60);
+    let card = position(&app, cx, 90, 60);
+    let elsewhere = position(&app, cx, 420, 60);
+    drag(cx, start, card);
+    let first = data(&app, cx);
+    assert_eq!(
+        first.nodes[0].properties["castleDrawings"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    drag(cx, start, elsewhere);
+    let both = data(&app, cx);
+    assert_eq!(
+        both.extensions["castleDrawings"].as_array().unwrap().len(),
+        1
+    );
+    app.update(cx, |app, _| {
+        let board = app.canvas.active.as_mut().unwrap();
+        assert!(
+            board
+                .undo
+                .iter()
+                .all(|edit| matches!(edit, HistoryStep::Stroke(_)))
+        );
+        for (redo, expected) in [
+            (false, &first),
+            (false, &before),
+            (true, &first),
+            (true, &both),
+        ] {
+            assert!(board.step_history(redo));
+            assert_eq!(&board.document.data, expected);
+        }
+    });
+}
+
+#[gpui::test]
 fn an_oversized_stroke_leaves_the_board_and_history_intact(cx: &mut TestAppContext) {
     let (app, cx, _dir) = canvas_window(cx);
     let start = position(&app, cx, 50, 60);
@@ -961,6 +1016,57 @@ fn pencil_cancellation_and_card_ink_share_board_history(cx: &mut TestAppContext)
     assert_eq!(data(&app, cx), original);
     cx.simulate_keystrokes("cmd-shift-z");
     assert_eq!(data(&app, cx), drawn);
+}
+
+#[gpui::test]
+fn solo_tablet_batches_cursor_updates_and_stops_presence_in_background(cx: &mut TestAppContext) {
+    use crate::ui::form_factor::FormFactor;
+    let (app, cx, _fixture, _events) = task_canvas_window(cx);
+    cx.run_until_parked();
+    // Let the tablet toolbar settle before mapping the first pointer to the board.
+    app.update(cx, |view, cx| {
+        view.form_factor = FormFactor::Tablet;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let samples = app.update(cx, |view, _| view.project_cloud.capture_presence());
+    cx.simulate_mouse_move(position(&app, cx, 30, 50), None, Modifiers::default());
+    cx.run_until_parked();
+    let start = samples.try_recv().unwrap();
+    cx.simulate_mouse_move(position(&app, cx, 100, 50), None, Modifiers::default());
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(50));
+    cx.run_until_parked();
+    assert!(samples.is_empty());
+    cx.executor().advance_clock(Duration::from_millis(50));
+    cx.run_until_parked();
+    let last = samples.try_recv().unwrap();
+    assert_ne!(start, last);
+    assert_eq!(last, app.read_with(cx, |app, cx| app.canvas_presence(cx)));
+    app.update(cx, |app, _| {
+        app.project_cloud.peers.push(castle_runtime::LivePeer {
+            id: "guest".into(),
+            device: None,
+            label: "Guest".into(),
+            view: castle_runtime::LiveView::Project,
+        });
+    });
+    cx.simulate_mouse_move(position(&app, cx, 30, 50), None, Modifiers::default());
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(17));
+    cx.run_until_parked();
+    let shared = samples.try_recv().unwrap();
+    assert_ne!(shared, last);
+    assert_eq!(shared, app.read_with(cx, |app, cx| app.canvas_presence(cx)));
+    app.update(cx, |app, cx| {
+        app.lifecycle_changed(gpui::AppLifecyclePhase::Inactive, cx);
+        assert!(!samples.is_closed());
+        app.lifecycle_changed(gpui::AppLifecyclePhase::Background, cx);
+        assert!(samples.is_closed());
+        assert!(app.project_cloud.peers.is_empty());
+        app.lifecycle_changed(gpui::AppLifecyclePhase::Foreground, cx);
+        assert!(!app.backgrounded);
+    });
 }
 
 #[gpui::test]

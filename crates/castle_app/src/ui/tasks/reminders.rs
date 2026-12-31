@@ -1,6 +1,6 @@
 //! Notifications are local to a device. Reconcile from committed snapshots,
 //! including changes received from another replica, never from a form draft.
-use std::{collections::BTreeMap, path::Path, time::Duration};
+use std::{collections::BTreeMap, path::Path};
 
 use castle_runtime::{Task, source_revision};
 use chrono::{Local, NaiveDate, NaiveTime, TimeDelta, TimeZone};
@@ -18,6 +18,7 @@ pub(super) struct ReminderState {
     last: Option<Plan>,
     pub(super) notice: Option<&'static str>,
     activation: Option<Subscription>,
+    #[cfg(not(target_os = "ios"))]
     clock: Option<gpui::Task<()>>,
     update: Option<gpui::Task<()>>,
 }
@@ -103,13 +104,14 @@ impl CastleApp {
         };
         let plan = reminder_plan(&library.project_path, &library.tasks);
         let state = &mut self.tasks.reminders;
-        // Refresh Today and the phone badge even when Calendar is closed.
+        // UIKit reports significant time changes, including midnight.
+        #[cfg(not(target_os = "ios"))]
         if state.clock.is_none() {
             let background = cx.background_executor().clone();
             state.clock = Some(cx.spawn(async move |this, cx| {
                 let mut day = Local::now().date_naive();
                 loop {
-                    background.timer(Duration::from_secs(60)).await;
+                    background.timer(std::time::Duration::from_secs(60)).await;
                     let today = Local::now().date_naive();
                     if today == day {
                         continue;

@@ -179,7 +179,7 @@ impl Slips {
 impl RenderOnce for Keep {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let slips = window.use_state(cx, |_, _| Slips::default());
-        let amount = Glitch::current(cx).amount();
+        let amount = Glitch::effects(cx).amount();
         let active = window.is_window_active() && amount > 0.;
         slips.update(cx, |slips, cx| {
             if active {

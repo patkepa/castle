@@ -16,7 +16,7 @@ struct Flicker {
 impl Brick {
     pub(in crate::ui) fn update_light(&self, offline: bool, window: &mut Window, cx: &mut App) {
         let away = !window.is_window_active();
-        let amount = Glitch::current(cx).amount();
+        let amount = Glitch::effects(cx).amount();
         let dip = offline && !away && amount > 0. && {
             let flicker = window.use_state(cx, |_, cx| Flicker {
                 low: false,

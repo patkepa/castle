@@ -345,7 +345,7 @@ impl Crack {
     }
 
     pub(super) fn animated(task: &Task, window: &mut Window, cx: &mut App) -> Self {
-        if !window.is_window_active() || Glitch::current(cx) == Glitch::Off {
+        if !window.is_window_active() || Glitch::effects(cx) == Glitch::Off {
             return Self::for_task(task);
         }
         let blocked = stuck(task);

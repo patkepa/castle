@@ -712,6 +712,23 @@ Castle’s Documents folder. New and recovered projects also live there.
 Reopen a local project from recents to keep editing the same copy. **Save a copy**
 and **Export pending edits** let you choose a destination in Files.
 
+### Checking energy use on iPad
+
+Compare optimized builds on the same iPad with the same project, brightness,
+network and power settings. Use Instruments’ [Power Profiler](https://developer.apple.com/documentation/xcode/measuring-your-app-s-power-use-with-power-profiler)
+and record CPU, GPU and network activity for equal intervals.
+
+1. Leave a local note open for a minute with no insertion caret or playing
+   media. Check that the display link pauses when the page settles. Scroll,
+   type and use Pencil to check that each wakes the page immediately.
+2. Draw on a note, Calendar and a large Canvas. Compare the first stroke and
+   a sustained series. Undo and redo, then reopen the project to check ink.
+3. Use a synced project alone, then join from a second device. Check idle
+   traffic, live cursors and propagation of a saved stroke. Background the
+   iPad, edit on the other device, then return and confirm both edits arrive.
+4. Toggle Low Power Mode. Check the [Brick motion rules](../../DESIGN.md#motion-and-layout)
+   and confirm the saved Glitch setting survives.
+
 ### Developing phone screens
 
 Desktop and iPad share the shell in `src/ui/top_bar.rs` and `src/ui/sidebar.rs`.

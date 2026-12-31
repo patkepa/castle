@@ -148,9 +148,49 @@ mod tests {
     }
 
     fn draw(service: &mut CastleService, page: &DrawingPage, id: &str) {
-        service
-            .commit_write(|service| service.edit_drawings(page, put(id)))
-            .unwrap();
+        service.commit_drawings(page, put(id)).unwrap();
+    }
+
+    #[test]
+    fn note_and_calendar_ink_leave_unopened_notes_deferred() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = root.path().join("library");
+        fs::create_dir_all(source.join("notes"))?;
+        for i in 0..512 {
+            fs::write(
+                source.join(format!("notes/n-{i}.md")),
+                format!("# Note {i}\n"),
+            )?;
+        }
+        let project = root.path().join("test.castle");
+        castle_project::Project::import(&source, &project)?;
+        let open = || {
+            CastleService::open_app(
+                ServiceOptions {
+                    library_root: project.clone(),
+                    repository_root: root.path().into(),
+                    daemon_cache: None,
+                },
+                &root.path().join("cache"),
+            )
+        };
+        let mut service = open()?;
+        service.prepare_editor("notes/n-0")?;
+        let notes = service.library_root.join("notes");
+        let pages = [note("notes/n-0"), DrawingPage::Calendar("2026-12".into())];
+        for page in &pages {
+            for id in ["a", "b"] {
+                draw(&mut service, page, id);
+                assert_eq!(service.project_library.deferred_count(&notes), 511);
+                assert_eq!(fs::read_dir(&notes)?.count(), 1);
+            }
+        }
+        drop(service);
+        let reopened = open()?;
+        for page in &pages {
+            assert_eq!(ids(&reopened, page), ["a", "b"]);
+        }
+        Ok(())
     }
 
     fn delete(service: &mut CastleService, id: &str) -> String {

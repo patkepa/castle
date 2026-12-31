@@ -12,6 +12,7 @@ const HEARTBEAT: Duration = Duration::from_secs(3);
 pub(super) struct Session {
     outgoing: async_channel::Sender<Option<LiveView>>,
     _incoming: Task<()>,
+    _heartbeat: Task<()>,
     _activation: gpui::Subscription,
     sample: Option<Task<()>>,
     last: Option<(Option<LiveView>, Instant)>,
@@ -26,6 +27,7 @@ impl ProjectCloud {
         self.live = Some(Session {
             outgoing,
             _incoming: Task::ready(()),
+            _heartbeat: Task::ready(()),
             _activation: gpui::Subscription::new(|| {}),
             sample: None,
             last: None,
@@ -36,19 +38,21 @@ impl ProjectCloud {
 }
 
 // Reuse credentials during a network outage and reload them on access errors.
-fn retry(error: &anyhow::Error, client: &mut Option<CloudClient>) {
+fn retry(error: &anyhow::Error, client: &mut Option<CloudClient>, failures: &mut u32) {
     let seconds = match castle_runtime::cloud_response_status(error) {
         Some(401 | 403) => {
             *client = None;
             15
         }
-        _ => 2,
+        _ => (2 << (*failures).min(4)).min(30),
     };
+    *failures = failures.saturating_add(1);
     std::thread::sleep(Duration::from_secs(seconds));
 }
 
 fn publish(endpoint: String, project: String, outgoing: async_channel::Receiver<Option<LiveView>>) {
     let mut client = None;
+    let mut failures = 0;
     while !outgoing.is_closed() {
         let result = (|| -> anyhow::Result<()> {
             if client.is_none() {
@@ -56,6 +60,7 @@ fn publish(endpoint: String, project: String, outgoing: async_channel::Receiver<
             }
             let connection = client.as_ref().unwrap();
             connection.publish_presence(&project, async || {
+                failures = 0;
                 let view = outgoing.recv().await.ok()?;
                 (!outgoing.is_closed()).then_some(view)
             })
@@ -63,7 +68,7 @@ fn publish(endpoint: String, project: String, outgoing: async_channel::Receiver<
         if let Err(error) = result
             && !outgoing.is_closed()
         {
-            retry(&error, &mut client);
+            retry(&error, &mut client, &mut failures);
         }
     }
 }
@@ -74,6 +79,7 @@ fn listen(
     incoming: async_channel::Sender<Option<Vec<LivePeer>>>,
 ) {
     let mut client = None;
+    let mut failures = 0;
     let deliver = |page: PresencePage| {
         let peers = page
             .peers
@@ -89,13 +95,16 @@ fn listen(
                 client = Some(CloudClient::saved(&endpoint)?);
             }
             let connection = client.as_ref().unwrap();
-            connection.subscribe_presence(&project, deliver)
+            connection.subscribe_presence(&project, |page| {
+                failures = 0;
+                deliver(page)
+            })
         })();
         if let Err(error) = result {
             if incoming.force_send(None).is_err() {
                 break;
             }
-            retry(&error, &mut client);
+            retry(&error, &mut client, &mut failures);
         }
     }
 }
@@ -129,6 +138,9 @@ impl CastleApp {
     }
 
     pub(in crate::ui) fn observe_presence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.backgrounded {
+            return;
+        }
         let cloud = &mut self.project_cloud;
         let (Some(endpoint), Some(project)) = (&cloud.status.endpoint, &cloud.status.project)
         else {
@@ -151,6 +163,19 @@ impl CastleApp {
             let epoch = self.library_state.active_epoch();
             cloud.live = Some(Session {
                 outgoing: send,
+                // Refresh even a motionless cursor before the host expires it.
+                // Dropping the session also cancels this timer.
+                _heartbeat: cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor().timer(HEARTBEAT).await;
+                        if this
+                            .update(cx, |app, cx| app.schedule_presence(cx))
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                }),
                 _incoming: cx.spawn(async move |this, cx| {
                     let mut interrupted = false;
                     while let Ok(page) = receive.recv().await {
@@ -196,9 +221,16 @@ impl CastleApp {
         self.schedule_presence(cx);
     }
 
-    /// Send the first movement immediately. Within a frame, read the newest
+    /// Send the first movement immediately. Within a sample interval, read the newest
     /// state once, after input dispatch has updated the drawing gesture.
     pub(in crate::ui) fn schedule_presence(&mut self, cx: &mut Context<Self>) {
+        let interval = if self.policy().batch_updates && self.project_cloud.peers.is_empty() {
+            Duration::from_millis(100)
+        } else if crate::ui::energy::constrained(cx) {
+            Duration::from_millis(33)
+        } else {
+            SAMPLE_INTERVAL
+        };
         let Some(session) = &mut self.project_cloud.live else {
             return;
         };
@@ -208,7 +240,7 @@ impl CastleApp {
         let executor = cx.background_executor();
         let wait = session.last.as_ref().and_then(|(_, sent)| {
             let elapsed = executor.now().saturating_duration_since(*sent);
-            (elapsed < SAMPLE_INTERVAL).then(|| executor.timer(SAMPLE_INTERVAL - elapsed))
+            (elapsed < interval).then(|| executor.timer(interval - elapsed))
         });
         session.sample = Some(cx.spawn(async move |this, cx| {
             if let Some(wait) = wait {

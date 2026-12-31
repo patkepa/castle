@@ -15,11 +15,11 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, OnceLock, Weak,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
     },
     thread,
-    time::Duration,
+    time::Instant,
 };
 
 use anyhow::{Context, Result, anyhow};
@@ -602,6 +602,10 @@ impl RuntimeServiceStatus {
 
 #[derive(Debug, Clone)]
 pub enum RuntimeEvent {
+    CloudStatusChanged {
+        epoch: SessionEpoch,
+        status: serde_json::Value,
+    },
     CheckpointChanged {
         epoch: SessionEpoch,
         pending: bool,
@@ -635,6 +639,7 @@ impl RuntimeEvent {
     pub fn epoch(&self) -> SessionEpoch {
         match self {
             Self::CheckpointChanged { epoch, .. }
+            | Self::CloudStatusChanged { epoch, .. }
             | Self::ServiceStatus { epoch, .. }
             | Self::LibraryReady { epoch, .. }
             | Self::ViewPreferencesChanged { epoch, .. }
@@ -836,6 +841,7 @@ enum LibraryCommand {
 
 pub struct LibrarySession {
     epoch: SessionEpoch,
+    cloud_paused: Arc<AtomicBool>,
     search: Arc<search::LibrarySearch>,
     commands: Arc<SyncSender<LibraryCommand>>,
     worker: Option<thread::JoinHandle<()>>,
@@ -1216,6 +1222,8 @@ impl LibrarySession {
         let (command_sender, command_receiver) = mpsc::sync_channel(COMMAND_CAPACITY);
         let (event_sender, event_receiver) = mpsc::sync_channel(EVENT_CAPACITY);
         let command_sender = Arc::new(command_sender);
+        let cloud_paused = Arc::new(AtomicBool::new(false));
+        let paused = cloud_paused.clone();
         let wake = Arc::downgrade(&command_sender);
         let cloud = castle_project::CloudPoller::new(move || {
             if let Some(commands) = wake.upgrade() {
@@ -1226,7 +1234,14 @@ impl LibrarySession {
             .name(format!("castle-library-{}", epoch.get()))
             .stack_size(8 * 1024 * 1024)
             .spawn(move || {
-                run_library_session(epoch, options, command_receiver, event_sender, cloud)
+                run_library_session(
+                    epoch,
+                    options,
+                    command_receiver,
+                    event_sender,
+                    cloud,
+                    paused,
+                )
             })
             .expect("Castle could not start its library worker thread");
         (
@@ -1234,6 +1249,7 @@ impl LibrarySession {
                 epoch,
                 search,
                 commands: command_sender,
+                cloud_paused,
                 worker: Some(worker),
             },
             event_receiver,
@@ -1249,6 +1265,15 @@ impl LibrarySession {
             epoch: self.epoch,
             search: Arc::clone(&self.search),
             commands: self.commands.as_ref().clone(),
+        }
+    }
+
+    /// Keep processing local edits and checkpoints when a mobile scene is
+    /// hidden. Never block its main thread on a full command queue.
+    pub fn set_cloud_paused(&self, paused: bool) {
+        if self.cloud_paused.swap(paused, Ordering::Release) != paused {
+            // If full, the owner will read the flag after the next command.
+            let _ = self.commands.try_send(LibraryCommand::CloudWake);
         }
     }
 
@@ -1277,6 +1302,7 @@ fn run_library_session(
     commands: Receiver<LibraryCommand>,
     events: SyncSender<RuntimeEvent>,
     mut cloud: castle_project::CloudPoller,
+    cloud_paused: Arc<AtomicBool>,
 ) {
     if send_status(&events, epoch, RuntimeServiceStatus::opening()).is_err() {
         return;
@@ -1320,40 +1346,72 @@ fn run_library_session(
         previous,
         checkpoint_pending: false,
     };
+    let mut previous_status = None;
+    let mut was_paused = false;
     loop {
         service.project_library.retry_checkpoint();
-        updates.checkpoint_changed(service.project_library.checkpoint_warning().is_some());
-        if let Err(error) = cloud
-            .tick_update(&mut service.project_library)
-            .and_then(|update| {
-                use castle_project::SyncUpdate;
-                let notify_files = |path| {
-                    events
-                        .send(RuntimeEvent::FilesSynced { epoch, path })
-                        .map_err(|_| anyhow!("Castle's runtime event receiver was closed."))
-                };
-                match &update {
-                    SyncUpdate::ReplacedFile(path)
-                        if path.starts_with("canvas/") || path.starts_with("sheets/") =>
-                    {
-                        // Drawing a stroke does not change the Markdown catalog.
-                        return notify_files(Some(path.clone()));
-                    }
-                    SyncUpdate::Rebuilt => notify_files(None)?,
-                    _ => {}
-                }
-                if service.refresh_after_sync(update)? {
-                    updates.publish_current(&service)?;
-                }
-                Ok(())
-            })
-        {
-            cloud.error = Some(format!("{error:#}"));
+        let paused = cloud_paused.load(Ordering::Acquire);
+        let linked = service.project_library.sync_revision().is_some();
+        if was_paused && !paused && linked {
+            cloud.reconnect();
         }
-        let command = match commands.recv_timeout(Duration::from_millis(500)) {
-            Ok(command) => command,
-            Err(RecvTimeoutError::Timeout) => continue,
-            Err(RecvTimeoutError::Disconnected) => break,
+        was_paused = paused;
+        if !paused
+            && linked
+            && let Err(error) = cloud
+                .tick_update(&mut service.project_library)
+                .and_then(|update| {
+                    use castle_project::SyncUpdate;
+                    let notify_files = |path| {
+                        events
+                            .send(RuntimeEvent::FilesSynced { epoch, path })
+                            .map_err(|_| anyhow!("Castle's runtime event receiver was closed."))
+                    };
+                    match &update {
+                        SyncUpdate::ReplacedFile(path)
+                            if path.starts_with("canvas/") || path.starts_with("sheets/") =>
+                        {
+                            // Drawing a stroke does not change the Markdown catalog.
+                            return notify_files(Some(path.clone()));
+                        }
+                        SyncUpdate::Rebuilt => notify_files(None)?,
+                        _ => {}
+                    }
+                    if service.refresh_after_sync(update)? {
+                        updates.publish_current(&service)?;
+                    }
+                    Ok(())
+                })
+        {
+            cloud.failed(&error, Instant::now());
+        }
+        let library = &service.project_library;
+        updates.checkpoint_changed(library.checkpoint_warning().is_some());
+        let mut deadline = library.checkpoint_deadline();
+        if !paused && let Some(revision) = library.sync_revision() {
+            deadline = deadline.into_iter().chain(cloud.deadline(library)).min();
+            let key = (revision, cloud.error.clone(), cloud.sign_in_required);
+            if previous_status.as_ref() != Some(&key)
+                && let Ok(status) = cloud.status(library)
+            {
+                if events
+                    .send(RuntimeEvent::CloudStatusChanged { epoch, status })
+                    .is_err()
+                {
+                    break;
+                }
+                previous_status = Some(key);
+            }
+        }
+        let command = if let Some(deadline) = deadline {
+            match commands.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(command) => command,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            let Ok(command) = commands.recv() else { break };
+            command
         };
         match command {
             LibraryCommand::RecoverCloud { destination, reply } => {
@@ -1367,12 +1425,7 @@ fn run_library_session(
                 service.project_library.keep_attachment_offline(&path),
             ),
             LibraryCommand::CloudStatus { reply } => {
-                let status = service.project_library.sync_status().map(|mut v| {
-                    v["error"] = serde_json::json!(cloud.error);
-                    v["signInRequired"] = serde_json::json!(cloud.sign_in_required);
-                    v
-                });
-                send_reply(reply, status);
+                send_reply(reply, cloud.status(&service.project_library));
             }
             LibraryCommand::EnableCloud { endpoint, reply } => {
                 send_reply(reply, service.project_library.enable_cloud(&endpoint))
@@ -1517,7 +1570,7 @@ fn run_library_session(
                 change,
                 reply,
             } => {
-                let result = service.commit_write(|service| service.edit_drawings(&page, change));
+                let result = service.commit_drawings(&page, change);
                 send_reply(reply, result);
             }
             LibraryCommand::SaveNote {
@@ -1807,6 +1860,7 @@ mod tests {
                 RuntimeEvent::LibraryReady { snapshot, .. } => return snapshot,
                 RuntimeEvent::ServiceStatus { .. }
                 | RuntimeEvent::FilesSynced { .. }
+                | RuntimeEvent::CloudStatusChanged { .. }
                 | RuntimeEvent::CheckpointChanged { .. }
                 | RuntimeEvent::ViewPreferencesChanged { .. } => {}
                 RuntimeEvent::ContentChanged { .. } => {
@@ -1829,6 +1883,7 @@ mod tests {
                 }
                 RuntimeEvent::ServiceStatus { .. }
                 | RuntimeEvent::FilesSynced { .. }
+                | RuntimeEvent::CloudStatusChanged { .. }
                 | RuntimeEvent::CheckpointChanged { .. }
                 | RuntimeEvent::ViewPreferencesChanged { .. } => {}
                 RuntimeEvent::LibraryReady { .. } => panic!("received two ready snapshots"),
@@ -1854,6 +1909,8 @@ mod tests {
         ));
         let snapshot = receive_ready(&events);
         assert_eq!(snapshot.project_path, file.canonicalize()?);
+        // A scene going into the background must still accept its final edits.
+        session.set_cloud_paused(true);
         let client = session.client();
         let read = client.read_source("hello")?;
         client.save_source(SaveSourceInput {
@@ -1863,6 +1920,7 @@ mod tests {
             markdown: read.markdown.replace("Before", "After"),
         })?;
         let saved = receive_change(&session, &events);
+        session.set_cloud_paused(false);
         assert!(Arc::ptr_eq(&snapshot.indexes, &saved.indexes));
         assert!(
             snapshot

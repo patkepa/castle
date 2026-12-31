@@ -131,6 +131,50 @@ impl Erasures {
     }
 }
 
+/// A pen gesture appends exactly one item. Move that item between the
+/// document and redo history, preserving unknown items and empty arrays.
+pub(in crate::ui::canvas) struct AddedStroke {
+    owner: Option<String>,
+    id: String,
+    index: usize,
+    created: bool,
+    removed: Option<Value>,
+}
+
+impl AddedStroke {
+    pub(in crate::ui::canvas) fn swap(&mut self, data: &mut JsonCanvas) -> bool {
+        let properties = if let Some(id) = &self.owner {
+            let Some(node) = data.nodes.iter_mut().find(|node| node.id == *id) else {
+                return false;
+            };
+            &mut node.properties
+        } else {
+            &mut data.extensions
+        };
+        if self.removed.is_some() && self.created && !properties.contains_key(KEY) {
+            properties.insert(KEY.into(), Value::Array(Vec::new()));
+        }
+        let Some(items) = properties.get_mut(KEY).and_then(Value::as_array_mut) else {
+            return false;
+        };
+        if self.removed.is_some() {
+            if items.len() != self.index {
+                return false;
+            }
+            items.push(self.removed.take().unwrap());
+        } else {
+            if items.len() != self.index + 1 || items[self.index]["id"] != self.id {
+                return false;
+            }
+            self.removed = items.pop();
+            if self.created {
+                properties.remove(KEY);
+            }
+        }
+        true
+    }
+}
+
 impl Draft {
     pub(super) fn commit(self, board: &mut OpenCanvas) -> anyhow::Result<bool> {
         if let Self::Draw { mark, .. } = &self {
@@ -156,20 +200,33 @@ impl Draft {
             }
             _ => {}
         }
-        let mut next = board.document.data.clone();
-        let added = match self {
+        match self {
             Self::Draw { id, mark, start } => {
-                let end = board.widget_at(mark.tip);
-                let mark = mark.mark;
-                let owner = end.filter(|node| Some(&node.id) == start.as_ref());
-                let (properties, anchor, mark) = if let Some(node) = owner {
-                    let (anchor, local) = Widget::new(board, node).store(&mark);
-                    let dest = next.nodes.iter_mut().find(|n| n.id == node.id).unwrap();
-                    (&mut dest.properties, anchor, local)
+                let owner = board
+                    .widget_at(mark.tip)
+                    .filter(|node| Some(&node.id) == start.as_ref());
+                let (owner, anchor, mark) = if let Some(node) = owner {
+                    let (anchor, local) = Widget::new(board, node).store(&mark.mark);
+                    (Some(node.id.clone()), anchor, local)
                 } else {
-                    (&mut next.extensions, Anchor::Card, mark)
+                    (None, Anchor::Card, mark.mark)
                 };
-                let owner = owner.map(|n| n.id.clone());
+                let mut item = mark.write(&id);
+                if owner.is_some() {
+                    item["anchor"] = serde_json::to_value(&anchor)?;
+                }
+                let data = &mut board.document.data;
+                let properties = if let Some(id) = &owner {
+                    &mut data
+                        .nodes
+                        .iter_mut()
+                        .find(|node| node.id == *id)
+                        .unwrap()
+                        .properties
+                } else {
+                    &mut data.extensions
+                };
+                let created = !properties.contains_key(KEY);
                 let items = properties
                     .entry(KEY.into())
                     .or_insert_with(|| Value::Array(Vec::new()))
@@ -177,30 +234,34 @@ impl Draft {
                     .ok_or_else(|| {
                         anyhow::anyhow!("This canvas uses an unsupported drawing format.")
                     })?;
-                let mut item = mark.write(&id);
-                if owner.is_some() {
-                    item["anchor"] = serde_json::to_value(&anchor)?;
-                }
+                let index = items.len();
                 items.push(item);
-                Some((id, owner, Stored::new(items.len() - 1, mark, anchor)))
+                let mut step = AddedStroke {
+                    owner: owner.clone(),
+                    id: id.clone(),
+                    index,
+                    created,
+                    removed: None,
+                };
+                if let Err(error) = data.validate_for_save() {
+                    // Undo only the just-appended item, before changing history.
+                    assert!(step.swap(data));
+                    return Err(error);
+                }
+                board.remember_step(super::super::HistoryStep::Stroke(step));
+                board.drawing.ids.insert(id);
+                let stored = Stored::new(index, mark, anchor);
+                match owner {
+                    None => board.drawing.marks.push(stored),
+                    Some(id) => board.drawing.widgets.entry(id).or_default().push(stored),
+                }
             }
             Self::Erase { edits, .. } => {
-                edits.apply(&mut next);
-                None
+                let previous = board.document.data.clone();
+                edits.apply(&mut board.document.data);
+                board.validate_edit(previous)?;
+                board.drawing.restore(&board.document.data);
             }
-        };
-        // Reject an oversized stroke before it can strand a dirty board.
-        next.serialize()?;
-        let previous = std::mem::replace(&mut board.document.data, next);
-        board.remember_version(previous);
-        if let Some((id, owner, mark)) = added {
-            board.drawing.ids.insert(id);
-            match owner {
-                None => board.drawing.marks.push(mark),
-                Some(id) => board.drawing.widgets.entry(id).or_default().push(mark),
-            }
-        } else {
-            board.drawing.restore(&board.document.data);
         }
         Ok(true)
     }

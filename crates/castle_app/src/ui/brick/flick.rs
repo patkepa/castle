@@ -39,7 +39,7 @@ fn face(index: usize, total: usize, t: f32, beat: usize) -> Option<(&'static str
 impl RenderOnce for Heading {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let text = self.0;
-        let amount = Glitch::current(cx).amount();
+        let amount = Glitch::effects(cx).amount();
         let now = cx.background_executor().now();
         let enabled = amount > 0. && window.is_window_active();
         let start =

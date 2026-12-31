@@ -51,6 +51,15 @@ impl Glitch {
         }
     }
 
+    /// Energy limits change what runs, leaving the choice in Settings intact.
+    pub(in crate::ui) fn effects(cx: &App) -> Self {
+        if crate::ui::energy::constrained(cx) {
+            Self::Off
+        } else {
+            Self::current(cx)
+        }
+    }
+
     pub(in crate::ui) fn init(root: &Path, cx: &mut App) {
         if !cx.has_global::<Self>() {
             cx.set_global(Self::load(root));
@@ -93,6 +102,20 @@ impl CastleApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn energy_savings_suppress_effects_until_the_system_recovers(cx: &mut gpui::TestAppContext) {
+        use crate::ui::energy::Constrained;
+        cx.update(|cx| {
+            cx.set_reduce_motion(false);
+            cx.set_global(Glitch::High);
+            cx.set_global(Constrained(true));
+            assert_eq!(Glitch::current(cx), Glitch::High);
+            assert_eq!(Glitch::effects(cx), Glitch::Off);
+            cx.set_global(Constrained(false));
+            assert_eq!(Glitch::effects(cx), Glitch::High);
+        });
+    }
 
     #[test]
     fn choices_survive_reopening_and_unknown_values_use_medium() {

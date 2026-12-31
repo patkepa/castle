@@ -815,6 +815,17 @@ impl Library {
         .take_while(|path| !self.known.contains_key(*path))
     }
 
+    /// Only changes to the outbox or the accepted server page require
+    /// re-reading project status. Local-only projects have no sync deadline.
+    pub fn sync_revision(&self) -> Option<u64> {
+        self.project.sync_endpoint().map(|_| self.sync_revision)
+    }
+
+    pub(super) fn request_upload(&mut self) {
+        self.sync_revision = self.sync_revision.wrapping_add(1);
+        self.upload_requested = true;
+    }
+
     pub fn sync_status(&self) -> Result<serde_json::Value> {
         let p = &self.project;
         let endpoint = p.sync_endpoint();
@@ -849,7 +860,7 @@ impl Library {
                 .into_owned(),
         })?;
         p.enable_sync(client.endpoint())?;
-        self.upload_requested = true;
+        self.request_upload();
         Ok(())
     }
     pub fn transfer(&self) -> Result<Option<Transfer>> {
@@ -893,6 +904,8 @@ impl Library {
         )?;
         let update =
             p.rt.block_on(p.apply_page(page, Some((self, staging.path()))))?;
+        // Acknowledgements can empty the outbox without changing a file.
+        self.sync_revision = self.sync_revision.wrapping_add(1);
         match &update {
             SyncUpdate::Unchanged => {}
             SyncUpdate::AddedPath(path) => {
@@ -940,8 +953,13 @@ fn background<T: Send + 'static>(
         .name(name.into())
         .stack_size(8 * 1024 * 1024)
         .spawn(move || {
-            let _ = send.send(run());
-            wake();
+            // The owner can be asleep indefinitely. Wake it even if a worker
+            // panics so the normal retry path can take over.
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("Cloud worker stopped")));
+            if send.send(result).is_ok() {
+                wake();
+            }
         })?;
     Ok(receive)
 }
@@ -961,7 +979,7 @@ type SharedClient = std::sync::Arc<Client>;
 pub struct CloudPoller {
     client: Option<SharedClient>,
     worker: Option<Completion<(Vec<Revision>, SharedClient)>>,
-    watch: Option<Completion<i64>>,
+    watch: Option<Completion<bool>>,
     wake: Wake,
     next: std::time::Instant,
     retry_on_edit: Option<Instant>,
@@ -1015,7 +1033,7 @@ impl CloudPoller {
         self.failures = 0;
     }
 
-    fn failed(&mut self, reason: &anyhow::Error, now: std::time::Instant) {
+    pub fn failed(&mut self, reason: &anyhow::Error, now: Instant) {
         self.sign_in_required = castle_sync::is_unauthorized(reason);
         self.error = Some(format!("{reason:#}"));
         // A new local edit can shorten an idle network backoff. Limit the
@@ -1032,33 +1050,82 @@ impl CloudPoller {
         self.next = now + Duration::from_secs(seconds);
     }
 
+    fn next_transfer(&self, upload_requested: bool) -> Instant {
+        if upload_requested && let Some(retry) = self.retry_on_edit {
+            return self.next.min(retry);
+        }
+        self.next
+    }
+
     fn transfer_due(&self, now: Instant, upload_requested: bool) -> bool {
         self.worker.is_none()
             && (self.reconnect_requested
-                || now >= self.next
-                || (upload_requested
-                    && (self.error.is_none()
-                        || self.retry_on_edit.is_some_and(|retry| now >= retry))))
+                || now >= self.next_transfer(upload_requested)
+                || (upload_requested && self.error.is_none()))
     }
 
     pub fn tick(&mut self, library: &mut Library) -> Result<bool> {
         Ok(self.tick_update(library)? != SyncUpdate::Unchanged)
     }
 
+    /// Worker completions and local edits already wake the owner by channel.
+    /// The timer covers backoff and a lost or stuck watch.
+    pub fn deadline(&self, library: &Library) -> Option<Instant> {
+        library.sync_revision()?;
+        self.worker
+            .is_none()
+            .then(|| self.next_transfer(library.upload_requested))
+    }
+
+    pub fn status(&self, library: &Library) -> Result<serde_json::Value> {
+        let mut status = library.sync_status()?;
+        status["error"] = serde_json::json!(self.error);
+        status["signInRequired"] = serde_json::json!(self.sign_in_required);
+        Ok(status)
+    }
+
+    fn start_watch(&mut self, library: &Library, client: SharedClient) -> Result<()> {
+        if let Some(t) = library.transfer()? {
+            let (project, after) = (t.project, t.cursor);
+            self.watch = Some(background(
+                "castle-cloud-watch",
+                self.wake.clone(),
+                move || {
+                    let cursor: i64 = client.call(&Request::Watch { project, after })?;
+                    Ok(cursor != after)
+                },
+            )?);
+        }
+        Ok(())
+    }
+
+    // The host normally answers a quiet watch after 25 seconds. A timeout
+    // with an unchanged cursor only needs another watch, not a transfer.
+    const WATCH_FALLBACK: Duration = Duration::from_secs(60);
+
     pub fn tick_update(&mut self, library: &mut Library) -> Result<SyncUpdate> {
         let now = std::time::Instant::now();
         if let Some(result) = completed(&mut self.watch) {
-            if result.is_err() && !self.watch_stale {
+            let stale = std::mem::take(&mut self.watch_stale);
+            if result.is_err() && !stale {
                 self.watch_retry = now + Duration::from_secs(5);
             }
             // A successful watch is evidence that the host is reachable
             // again, even if a separate transfer failed in the meantime.
-            if self.error.is_none()
-                || (result.is_ok() && !self.watch_stale && self.retry_on_edit.is_some())
-            {
+            if self.error.is_none() || (result.is_ok() && !stale && self.retry_on_edit.is_some()) {
                 self.next = now;
+                if matches!(result, Ok(false))
+                    && self.error.is_none()
+                    && !stale
+                    && self.worker.is_none()
+                    && !library.upload_requested
+                    && !self.reconnect_requested
+                    && let Some(client) = self.client.clone()
+                {
+                    self.start_watch(library, client)?;
+                    self.next = now + Self::WATCH_FALLBACK;
+                }
             }
-            self.watch_stale = false;
         }
         if let Some(result) = completed(&mut self.worker) {
             match result {
@@ -1079,26 +1146,23 @@ impl CloudPoller {
                         (self.wake)();
                         return Ok(update);
                     }
-                    if !self.reconnect_requested
-                        && self.watch.is_none()
-                        && now >= self.watch_retry
-                        && let Some(t) = library.transfer()?
+                    if self.watch_stale && !self.reconnect_requested {
+                        // The fresh connection has caught up. Replace the old
+                        // watch now instead of polling until it times out.
+                        self.watch = None;
+                        self.watch_stale = false;
+                    }
+                    if self.watch.is_none() && now >= self.watch_retry && !self.reconnect_requested
                     {
                         // Only the project owner applies revisions. The independent watcher can
                         // sleep on the server while another worker uploads new local edits.
-                        let (project, after) = (t.project, t.cursor);
-                        self.watch = Some(background(
-                            "castle-cloud-watch",
-                            self.wake.clone(),
-                            move || client.call(&Request::Watch { project, after }),
-                        )?);
+                        self.start_watch(library, client)?;
                     }
-                    self.next = now
-                        + Duration::from_secs(if self.watch.is_some() && !self.watch_stale {
-                            12
-                        } else {
-                            1
-                        });
+                    self.next = if self.watch.is_some() {
+                        now + Self::WATCH_FALLBACK
+                    } else {
+                        self.watch_retry.max(now + Duration::from_secs(1))
+                    };
                 }
                 Err(reason) => {
                     if castle_sync::is_unauthorized(&reason) {
@@ -1320,6 +1384,8 @@ mod poller_tests {
         assert_eq!(poll.next - now, Duration::from_secs(30));
         assert!(!poll.transfer_due(now, true));
         let retry = now + Duration::from_secs(2);
+        assert_eq!(poll.next_transfer(true), retry);
+        assert_eq!(poll.next_transfer(false), poll.next);
         assert!(!poll.transfer_due(retry, false));
         assert!(poll.transfer_due(retry, true));
         // A refusal from the server keeps its own retry deadline.
@@ -1329,7 +1395,8 @@ mod poller_tests {
         poll.failed(&anyhow::anyhow!("offline"), now);
         let (send, watch) = channel();
         poll.watch = Some(watch);
-        send.send(Ok(7)).unwrap();
+        // Even a quiet watch proves that the host is reachable.
+        send.send(Ok(false)).unwrap();
         let backoff = poll.next;
         poll.tick(&mut library)?;
         assert!(poll.next < backoff);

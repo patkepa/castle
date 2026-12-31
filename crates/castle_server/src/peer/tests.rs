@@ -525,11 +525,17 @@ fn live_pair(host: Arc<Client>, ipad: Arc<Client>) -> Result<()> {
         .collect::<Vec<_>>();
     for (poller, library) in pollers.iter_mut().zip(&mut libraries) {
         poller.tick(library)?;
+        assert!(
+            poller.deadline(library).is_none(),
+            "transfer will signal completion"
+        );
     }
     for _ in 0..2 {
         let device = events.recv_timeout(Duration::from_secs(3))?;
         pollers[device].tick(&mut libraries[device])?;
         assert!(pollers[device].error.is_none());
+        let deadline = pollers[device].deadline(&libraries[device]).unwrap();
+        assert!(deadline > std::time::Instant::now() + Duration::from_secs(25));
     }
     let first = serde_json::json!({"id":"stroke","kind":"pen","points":"10,20 30,40","color":"#55bbff","version":1,"width":2});
     let board = serde_json::json!({"nodes":[],"edges":[],"castleDrawings":[first]}).to_string();
