@@ -111,7 +111,11 @@ impl Widget for Package {
             .justify_center()
             .text_color(rgb(TEXT))
             .text_size(px(44. * zoom))
-            .child(data[&self.field].to_string())
+            .line_height(px(52. * zoom))
+            .child(super::super::CanvasText::new(
+                data[&self.field].to_string(),
+                zoom.into(),
+            ))
     }
     fn mount(
         &'static self,

@@ -286,9 +286,9 @@ impl CastleApp {
             .flex_none()
             .size_full()
             .child(canvas_grid(
-                (24. * viewport.zoom) as f32,
-                (-viewport.x * viewport.zoom) as f32,
-                (-viewport.y * viewport.zoom) as f32,
+                24. * viewport.zoom,
+                -viewport.x * viewport.zoom,
+                -viewport.y * viewport.zoom,
                 active.needs_grid(),
             ))
             .children(
@@ -603,30 +603,45 @@ fn grid_strip(step: f32, lit: bool) -> &'static Arc<RenderImage> {
     })
 }
 
-pub(super) fn canvas_grid(spacing: f32, pan_x: f32, pan_y: f32, lit: bool) -> impl IntoElement {
+// Every coarser layer uses a subset of the original board dots. Blend
+// layers across the threshold instead of changing density in a single frame.
+fn grid_layers(spacing: f64) -> [(f64, f32); 3] {
+    let fade = |lo: f64, hi: f64| ((spacing - lo) / (hi - lo)).clamp(0., 1.) as f32;
+    let fine = fade(18., 24.);
+    let medium = fade(9., 12.);
+    [(1., fine), (2., medium - fine), (4., fade(3., 5.) - medium)]
+}
+
+pub(super) fn canvas_grid(spacing: f64, pan_x: f64, pan_y: f64, lit: bool) -> impl IntoElement {
+    div().absolute().size_full().overflow_hidden().children(
+        grid_layers(spacing)
+            .into_iter()
+            .filter(|(_, alpha)| *alpha > 0.)
+            .map(move |(stride, alpha)| {
+                let step = spacing * stride;
+                // Keep the phase precise even far from the origin. Start outside
+                // the clip so a dot slides across the edge without popping.
+                let first = |pan: f64| ((pan + spacing / 2.).rem_euclid(step) - step) as f32;
+                div()
+                    .absolute()
+                    .size_full()
+                    .opacity(alpha)
+                    .child(grid_layer(step as f32, first(pan_x), first(pan_y), lit))
+            }),
+    )
+}
+
+fn grid_layer(step: f32, first_x: f32, first_y: f32, lit: bool) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, (), window, _| {
-            if spacing < 3. {
-                return;
-            }
-            let stride = if spacing < 9. {
-                4.
-            } else if spacing < 18. {
-                2.
-            } else {
-                1.
-            };
-            let step = spacing * stride;
-            let first_x = (pan_x + spacing / 2.).rem_euclid(step);
-            let first_y = (pan_y + spacing / 2.).rem_euclid(step);
             let strip = grid_strip(step, lit);
             let strip_width = STRIP_DOTS as f32 * step;
             let strip_size = size(px(strip_width), px(DOT_SIZE));
             let left = first_x - step / 2.;
             window.paint_layer(|window| {
                 let mut y = first_y;
-                while y < f32::from(bounds.size.height) {
+                while y < f32::from(bounds.size.height) + DOT_SIZE / 2. {
                     let mut x = left;
                     while x < f32::from(bounds.size.width) {
                         let origin = bounds.origin + point(px(x), px(y - DOT_SIZE / 2.));
@@ -648,4 +663,25 @@ pub(super) fn canvas_grid(spacing: f32, pan_x: f32, pan_y: f32, lit: bool) -> im
     )
     .absolute()
     .size_full()
+}
+
+#[test]
+fn grid_density_changes_continuously_at_fractional_zoom() {
+    for step in [3., 5., 9., 12., 18., 24.] {
+        let before = grid_layers(step - 0.0001);
+        let after = grid_layers(step + 0.0001);
+        for ((_, a), (_, b)) in before.into_iter().zip(after) {
+            assert!((a - b).abs() < 0.001);
+        }
+    }
+    for i in 50..=480 {
+        let spacing = i as f64 / 10.;
+        let layers = grid_layers(spacing);
+        assert!(
+            layers
+                .iter()
+                .all(|(stride, alpha)| *alpha >= 0. && (*alpha == 0. || stride * spacing >= 12.))
+        );
+        assert!((layers.iter().map(|(_, a)| a).sum::<f32>() - 1.).abs() < 0.0001);
+    }
 }
