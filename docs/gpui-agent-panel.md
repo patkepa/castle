@@ -36,9 +36,10 @@ refreshes credentials. Signing in affects the shared CLI account.
 to the account’s limits.
 
 Use `/permissions`, the permissions menu in the composer or **Agent settings → Permissions**
-to choose how much access to give Codex or Claude. Change it while the thread
-is idle. The choice applies when you send a message, including a queued
-follow-up. Castle remembers it for that thread, project folder and agent
+to choose how much access to give Codex or Claude. You can change it during a turn.
+The new choice applies to the next turn, including a queued follow-up.
+A running turn and messages that steer it keep their original permissions.
+Stop the turn to end its current access. Castle remembers it for that thread, project folder and agent
 account on this device. New threads and forks start with default permissions.
 
 - **Default permissions** allow edits to project files and sandboxed
@@ -100,7 +101,7 @@ forms are declined. Unsupported callbacks return an error.
     message, you can only choose models from the thread’s agent.
   - **/permissions full** asks for confirmation. **/permissions default**
     restores the usual restrictions. Like the model and effort, this
-    choice applies to the current thread. Change it while the thread is idle.
+    choice applies to the current thread. You can set it while the agent works.
   - **/settings** opens Agent settings, **/diff** shows Changes and
     **/compact** asks the agent to compact the current conversation.
   - **/review** opens the base branch picker. Filter by name and press

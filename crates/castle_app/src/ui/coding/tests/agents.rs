@@ -684,3 +684,49 @@ fn a_fork_waits_for_earlier_messages_instead_of_dropping_them(cx: &mut gpui::Tes
     });
     session.shutdown();
 }
+
+#[gpui::test]
+fn permission_changes_during_work_apply_to_the_next_turn_only(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let cx = &mut native_text(cx);
+    let (app, cx, session) = open_example(cx, temp.path(), |_| {});
+    write(cx, &app, "First");
+    click(cx, "code-send");
+    let key = app.update(cx, |app, cx| {
+        let Some(Action::Send {
+            key,
+            permissions: Permissions::Workspace,
+            ..
+        }) = app.coding.commands.pop()
+        else {
+            panic!()
+        };
+        app.coding.event(Event::Thread(key, opened("working")), cx);
+        key
+    });
+    choose_menu_item(cx, "code-permissions", "Full access");
+    cx.simulate_prompt_answer("Allow full access");
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.coding.current().permissions, Permissions::FullAccess);
+        assert!(app.coding.current().busy());
+        assert!(app.coding.commands.is_empty());
+    });
+    write(cx, &app, "Next");
+    click(cx, "code-queue");
+    app.update(cx, |app, cx| {
+        app.coding
+            .event(Event::Thread(key, Update::Finished(None)), cx)
+    });
+    cx.run_until_parked();
+    app.update(cx, |app, _| {
+        assert!(app.coding.commands.iter().any(|a| matches!(a,
+        Action::Send { permissions: Permissions::FullAccess, prompt, .. } if prompt == "Next")))
+    });
+    choose_menu_item(cx, "code-permissions", "Default permissions");
+    assert!(!cx.has_pending_prompt());
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.coding.current().permissions, Permissions::Workspace)
+    });
+    session.shutdown();
+}

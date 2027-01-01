@@ -236,6 +236,12 @@ impl CastleApp {
             self.run_chat_command(command, window, cx);
             return;
         }
+        if let Some(LocalCommand::Setting(settings::Setting::Permissions, query)) =
+            LocalCommand::parse(text.trim())
+        {
+            self.submit_setting(settings::Setting::Permissions, query, window, cx);
+            return;
+        }
         if t.git_command(text.trim()) || LocalCommand::parse(text.trim()).is_some() {
             t.notice = Some("Wait for this turn to finish before running a slash command.".into());
             cx.notify();

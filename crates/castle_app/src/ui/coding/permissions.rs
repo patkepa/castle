@@ -16,6 +16,14 @@ use gpui_kit::component::{Disableable, Side, menu::DropdownMenu};
 pub(super) const DEFAULT: &str = "Default permissions";
 pub(super) const FULL: &str = "Full access";
 
+impl Thread {
+    // The CLI binds permissions at the start of a turn. A running turn,
+    // including its steers and approvals, keeps the original grant.
+    fn can_set_permissions(&self) -> bool {
+        matches!(self.activity, Activity::Idle | Activity::Working) && !self.archived
+    }
+}
+
 impl Coding {
     fn set_permissions(&mut self, permissions: Permissions, cx: &mut Context<CastleApp>) {
         self.current_mut().permissions = permissions;
@@ -32,7 +40,7 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) {
         let t = self.coding.current();
-        if t.busy() || t.permissions == permissions {
+        if !t.can_set_permissions() || t.permissions == permissions {
             return;
         }
         if permissions == Permissions::Workspace {
@@ -46,7 +54,7 @@ impl CastleApp {
         let answer = window.prompt(
             PromptLevel::Warning,
             &format!("Give {} full access in this thread?", agent.name()),
-            Some("The agent can run commands, use the network and change or delete files outside the project without asking. This includes queued messages. Castle remembers your choice for this thread on this device."),
+            Some("The agent can run commands, use the network and change or delete files outside the project without asking. This applies to future turns, including queued messages. The current turn keeps its permissions. Castle remembers your choice for this thread on this device."),
             &["Cancel", "Allow full access"],
             cx,
         );
@@ -60,7 +68,7 @@ impl CastleApp {
                 // conversation while retaining the same composer.
                 if coding.selected_thread_key() == Some(key) && coding.ready() {
                     let t = coding.current();
-                    if !t.busy()
+                    if t.can_set_permissions()
                         && t.agent == agent
                         && t.id == id
                         && t.folder.as_ref().map(Workspace::path) == Some(folder.path())
@@ -94,15 +102,32 @@ impl CastleApp {
         } else {
             DEFAULT
         };
-        let title = format!("Thread permissions · {label}");
+        let title = if t.busy() {
+            format!("Next turn · {label}")
+        } else {
+            format!("Thread permissions · {label}")
+        };
+        let heading = if t.busy() {
+            "Permissions from the next turn"
+        } else {
+            "Permissions for this thread"
+        };
         let app = cx.weak_entity();
         let key = t.key();
         tool(id)
             .debug_selector(move || id.into())
-            .label(label)
+            .label(if t.busy() {
+                if full {
+                    "Next · Full access"
+                } else {
+                    "Next · Default"
+                }
+            } else {
+                label
+            })
             .accessibility_label(title.clone())
             .tooltip(title)
-            .disabled(t.busy() || !self.coding.ready() || t.folder.is_none())
+            .disabled(!t.can_set_permissions() || !self.coding.ready() || t.folder.is_none())
             .when(composer_width.is_none(), |button| {
                 button.child(icon("chevron-down", 12, MUTED))
             })
@@ -114,7 +139,7 @@ impl CastleApp {
                 };
                 menu.min_w(px(210.))
                     .check_side(Side::Right)
-                    .label("Permissions for this thread")
+                    .label(heading)
                     .item(item(DEFAULT, Permissions::Workspace).checked(!full))
                     .item(item(FULL, Permissions::FullAccess).checked(full))
             })
@@ -142,7 +167,9 @@ impl CastleApp {
                 s.child(caption("Choose a project to change permissions."))
             })
             .when(t.busy(), |s| {
-                s.child(caption("You can change permissions when the turn ends."))
+                s.child(caption(
+                    "Changes apply to the next turn. Stop this turn to end its current access.",
+                ))
             })
     }
 }
