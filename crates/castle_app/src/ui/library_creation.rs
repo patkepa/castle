@@ -53,12 +53,46 @@ impl CastleApp {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        if let Some(form) = &self.library_creation {
+        if self.on_phone()
+            && let Some(form) = &self.library_creation
+        {
             return Some(self.render_library_creation(form, window, cx));
         }
         self.note_placement
             .as_ref()
             .map(|form| self.render_note_placement(form, window, cx))
+    }
+
+    pub(super) fn library_dialog(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui_kit::base::Dialog> {
+        let form = self.library_creation.as_ref()?;
+        if self.on_phone() || !self.can_navigate_from_shell() {
+            return None;
+        }
+        let panel = super::panel::creation_panel("library-create-dialog", 480., window)
+            .on_action(cx.listener(Self::submit_library_entry))
+            .on_action(cx.listener(|this, _: &super::actions::Cancel, window, cx| {
+                this.cancel_library_creation(window, cx)
+            }))
+            .child(self.render_library_creation(form, window, cx));
+        let app = cx.weak_entity();
+        Some(
+            self.modal(form.kind.new_label(), panel, cx)
+                .close_on_backdrop_press(!form.busy && form.input.read(cx).value().is_empty())
+                .on_open_change(move |open, reason, window, cx| {
+                    if !open {
+                        let _ = app.update(cx, |this, cx| match reason {
+                            gpui_kit::base::DialogChangeReason::Confirm => {
+                                this.submit_library_entry(&SubmitLibraryEntry, window, cx)
+                            }
+                            _ => this.cancel_library_creation(window, cx),
+                        });
+                    }
+                }),
+        )
     }
 
     pub(super) fn library_entry_panel(&self) -> Div {
@@ -269,10 +303,16 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> Div {
         let enabled = !form.input.read(cx).value().trim().is_empty();
-        self.library_entry_panel()
+        let panel = if self.on_phone() {
+            self.library_entry_panel()
+        } else {
+            div().flex().flex_col().gap(px(14.)).min_h_0()
+        };
+        panel
             .child(
                 div()
-                    .text_sm()
+                    .font_family(HEAD_FONT)
+                    .text_size(px(17.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .flex()
                     .items_center()
@@ -280,6 +320,9 @@ impl CastleApp {
                     .child(
                         div()
                             .ml_2()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
                             .text_xs()
                             .font_weight(FontWeight::NORMAL)
                             .text_color(rgb(MUTED))
@@ -297,14 +340,21 @@ impl CastleApp {
                 panel.child(
                     div()
                         .flex()
+                        .flex_wrap()
+                        .justify_end()
                         .items_center()
                         .gap_2()
-                        .child(self.library_entry_input(
-                            &form.input,
-                            form.kind.new_label(),
-                            window,
-                            cx,
-                        ))
+                        .child(
+                            self.library_entry_input(
+                                &form.input,
+                                form.kind.new_label(),
+                                window,
+                                cx,
+                            )
+                            .flex_none()
+                            .w_full()
+                            .mb(px(6.)),
+                        )
                         .child(
                             self.library_entry_action(
                                 "cancel-library-creation",

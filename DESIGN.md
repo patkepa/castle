@@ -124,7 +124,9 @@ On Mac and iPad, compose a [new task](crates/castle_app/src/ui/tasks/form/entry.
 in a centered [dialog](crates/castle_app/src/ui/panel.rs). Keep the list or
 board in place beneath the dimmer. The title caret takes the white. Keep focus
 inside the dialog and scroll the fields between the header and actions. **More**
-expands the same draft. Return focus to the task browser on dismissal.
+expands the same draft. Return focus to the task browser on dismissal. Use the same centered dialog
+for new notes and folders on Mac and iPad. Show the destination beside the
+heading and keep the name field above the actions at every width.
 
 Keep the [Canvas palettes](crates/castle_app/src/ui/canvas/toolbars.rs)
 on the board at every width. Put a grip and a close button at opposite ends.

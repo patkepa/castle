@@ -668,6 +668,7 @@ fn the_new_note_field_cancels_or_creates_and_opens_only_the_new_note(
                 Some(true)
             );
         });
+        assert!(cx.debug_bounds("library-create-dialog").is_some());
         cx.simulate_input("Packing list");
         cx.run_until_parked();
         cx.update(|window, cx| {
