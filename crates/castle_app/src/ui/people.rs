@@ -547,6 +547,14 @@ impl CastleApp {
         self.people.centering = None;
     }
 
+    pub(super) fn person_removed(&mut self, node_id: &str) {
+        self.people.pins.remove(node_id);
+        if self.people.selected.as_deref() == Some(node_id) {
+            self.clear_person_selection();
+            self.people.phone_profile = false;
+        }
+    }
+
     pub(super) fn selected_person(&self) -> Option<&RelationshipNode> {
         let id = self.people.selected.as_deref()?;
         self.library_state
@@ -559,16 +567,17 @@ impl CastleApp {
             .find(|node| node.id == id && node.kind == Kind::Person)
     }
 
+    pub(super) fn person_node_id(&self, note_id: &str) -> Option<String> {
+        self.people_view(self.library_state.snapshot()?)?
+            .nodes
+            .iter()
+            .find(|node| node.kind == Kind::Person && node.note_id == note_id)
+            .map(|node| node.id.clone())
+    }
+
     /// Opens a search result by its source note ID in the current People view.
     pub(super) fn open_person_profile(&mut self, note_id: &str, cx: &mut Context<Self>) -> bool {
-        let Some(id) = self
-            .library_state
-            .snapshot()
-            .and_then(|library| library.relationship_views())
-            .and_then(|graph| graph.views.get(self.people.grouping))
-            .and_then(|view| view.nodes.iter().find(|node| node.note_id == note_id))
-            .map(|node| node.id.clone())
-        else {
+        let Some(id) = self.person_node_id(note_id) else {
             return false;
         };
         if self.on_phone() {

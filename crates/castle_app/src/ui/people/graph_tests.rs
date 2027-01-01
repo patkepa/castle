@@ -115,6 +115,44 @@ fn keyboard_follows_visible_people_and_respects_tree_and_search(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn remove_person_requires_confirmation_and_can_be_restored(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("library/people");
+    fs::create_dir_all(&folder).unwrap();
+    add_person(&folder, "ada", "Ada", "family", "");
+    let (app, cx, session) = open(cx, dir.path());
+    let client = session.client();
+    let note_id = app.update(cx, |app, cx| {
+        app.client = Some(client.clone());
+        app.people.mode = Mode::Split;
+        app.select_relationship("person:person_ada", cx);
+        app.selected_person().unwrap().note_id.clone()
+    });
+    let original = client.read_source(note_id.clone()).unwrap().markdown;
+    for answer in ["Cancel", "Move to Trash"] {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("person-remove", cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer(answer);
+        cx.run_until_parked();
+        if answer == "Cancel" {
+            assert!(client.read_source(note_id.clone()).is_ok());
+            assert!(app.read_with(cx, |app, _| app.selected_person().is_some()));
+        }
+    }
+    assert!(client.read_source(note_id.clone()).is_err());
+    assert!(app.read_with(cx, |app, _| app.people.selected.is_none()));
+    let trash = client.trash_items().unwrap();
+    assert_eq!(trash.len(), 1);
+    client.restore_trash_item(trash[0].id.clone()).unwrap();
+    assert_eq!(client.read_source(note_id).unwrap().markdown, original);
+}
+
+#[gpui::test]
 fn graph_camera_and_inspector_follow_pointer_controls(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().join("library/people");
