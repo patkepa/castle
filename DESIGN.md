@@ -261,8 +261,9 @@ plus buttons. Press the percentage to return to 100%.
 
 ## Touch navigation
 
-- On iPhone, put a named Back button or the destination menu in the
-  [header](crates/castle_app/src/ui/phone/top_bar.rs). Keep touch targets
+- On iPhone, start the [header](crates/castle_app/src/ui/phone/top_bar.rs)
+  with the title on root screens and a named Back button on pushed screens.
+  Keep navigation in the tabs and More menu. Keep touch targets
   at least 44 pt high. Include a visible alternative for drag gestures.
 - Keep the [action row](crates/castle_app/src/ui/phone/actions.rs) above
   the tabs on browsing screens. In landscape, move those actions to the
