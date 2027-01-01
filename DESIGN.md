@@ -68,6 +68,10 @@ Use the same [task marks](crates/castle_app/src/ui/tasks/stone.rs) in
 lists, menus, Calendar and Canvas. In code changes, pair green and red
 with the addition and deletion signs.
 
+Use [dropdown rows](crates/castle_app/src/ui/controls/dropdown.rs) for choices.
+Use the shared menu row height, keep checks on the right and give counts a separate
+column. Let long menus scroll within the safe area above the keyboard.
+
 ## Calendar colors
 
 Tint the [event](crates/castle_app/src/ui/calendar/entry.rs) and keep a

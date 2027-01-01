@@ -4,7 +4,7 @@ use gpui_kit::component::{
     Disableable, Selectable, Sizable,
     button::{Button, ButtonVariants},
     input::InputState,
-    menu::{DropdownMenu, PopupMenuItem},
+    menu::DropdownMenu,
 };
 
 use super::{CastleApp, TASK_STATUSES, TaskGroup, readable_status, stone};
@@ -35,6 +35,7 @@ impl CastleApp {
     // With the sidebar hidden, the same groups live in the toolbar.
     fn task_group_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let app = cx.weak_entity();
+        let dropdown = self.dropdown();
         let current = self.tasks.group.clone();
         let editable = self.client.is_some();
         let choices = self.task_groups().collect::<Vec<_>>();
@@ -42,13 +43,14 @@ impl CastleApp {
             .dropdown_caret(true)
             .max_w(px(180.))
             .accessibility_label("Task groups")
-            .dropdown_menu(move |mut menu, _, _| {
-                menu = menu.min_w(px(185.));
+            .dropdown_menu(move |menu, window, _| {
+                let mut menu = dropdown.menu(menu, window);
                 for group in &choices {
                     let app = app.clone();
                     let group = group.clone();
                     menu = menu.item(
-                        PopupMenuItem::new(group.label().to_owned())
+                        dropdown
+                            .item(group.label().to_owned())
                             .checked(group.same_filter(&current))
                             .on_click(move |_, _, cx| {
                                 let _ = app.update(cx, |view, cx| {
@@ -59,14 +61,11 @@ impl CastleApp {
                 }
                 if editable {
                     let app = app.clone();
-                    menu = menu
-                        .separator()
-                        .item(
-                            PopupMenuItem::new("New group…").on_click(move |_, window, cx| {
-                                let _ =
-                                    app.update(cx, |view, cx| view.start_task_group(window, cx));
-                            }),
-                        );
+                    menu = menu.separator().item(dropdown.item("New group…").on_click(
+                        move |_, window, cx| {
+                            let _ = app.update(cx, |view, cx| view.start_task_group(window, cx));
+                        },
+                    ));
                 }
                 menu
             })
@@ -167,6 +166,7 @@ impl CastleApp {
         let choices = || std::iter::once(None).chain(TASK_STATUSES.map(Some));
         if compact {
             let app = cx.weak_entity();
+            let dropdown = self.dropdown();
             let menu = stone_button("task-filters", cx)
                 .child(match active {
                     Some(status) => words(readable_status(status))
@@ -175,14 +175,14 @@ impl CastleApp {
                 })
                 .dropdown_caret(true)
                 .accessibility_label("Filter by status")
-                .dropdown_menu(move |menu, _, _| {
-                    choices().fold(menu, |menu, status| {
+                .dropdown_menu(move |menu, window, _| {
+                    choices().fold(dropdown.menu(menu, window), |menu, status| {
                         let app = app.clone();
                         menu.item(
                             status
                                 .map_or_else(
-                                    || PopupMenuItem::new("All statuses"),
-                                    stone::status_item,
+                                    || dropdown.item("All statuses"),
+                                    |status| stone::status_item(status, dropdown),
                                 )
                                 .checked(active == status)
                                 .on_click(move |_, _, cx| {

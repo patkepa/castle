@@ -123,6 +123,7 @@ impl CastleApp {
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let app = cx.weak_entity();
+        let dropdown = self.dropdown();
         let scope = (view.grant.clone(), t.id.clone(), t.turn.clone());
         let manage = t.chat.as_ref().is_some_and(|chat| chat.can_manage);
         let description = format!("{} · Mac · {}", view.folder, access_label(view.access));
@@ -136,20 +137,29 @@ impl CastleApp {
             && t.chat.as_ref().is_none_or(|c| c.queue.is_empty());
         phone::icon_action("remote-more", "more", "Thread actions")
             .debug_selector(|| "remote-more".into())
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                let mut menu = menu.label(description.clone());
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, _| {
+                let mut menu = dropdown.menu(menu, window).label(description.clone());
                 if let Some(value) = usage {
                     menu = menu.label(format!("Usage · {value}% left"));
                 }
-                menu = menu.item(item(&app, &scope, "Search messages", |app, window, cx| {
-                    app.remote_search(window, cx)
-                }));
+                menu = menu.item(item(
+                    dropdown,
+                    &app,
+                    &scope,
+                    "Search messages",
+                    |app, window, cx| app.remote_search(window, cx),
+                ));
                 if manage {
                     menu = menu
-                        .item(item(&app, &scope, "Rename thread", |app, window, cx| {
-                            app.start_remote_rename(window, cx)
-                        }))
                         .item(item(
+                            dropdown,
+                            &app,
+                            &scope,
+                            "Rename thread",
+                            |app, window, cx| app.start_remote_rename(window, cx),
+                        ))
+                        .item(item(
+                            dropdown,
                             &app,
                             &scope,
                             if pinned { "Unpin thread" } else { "Pin thread" },
@@ -157,13 +167,21 @@ impl CastleApp {
                                 app.remote_chat(ChatAction::Pin { pinned: !pinned }, cx)
                             },
                         ))
-                        .item(item(&app, &scope, "Compact thread", |app, _, cx| {
-                            app.remote_chat(ChatAction::Compact, cx)
-                        }));
+                        .item(item(
+                            dropdown,
+                            &app,
+                            &scope,
+                            "Compact thread",
+                            |app, _, cx| app.remote_chat(ChatAction::Compact, cx),
+                        ));
                     if can_archive {
-                        menu = menu.item(item(&app, &scope, "Archive thread", |app, _, cx| {
-                            app.remote_chat(ChatAction::Archive, cx)
-                        }));
+                        menu = menu.item(item(
+                            dropdown,
+                            &app,
+                            &scope,
+                            "Archive thread",
+                            |app, _, cx| app.remote_chat(ChatAction::Archive, cx),
+                        ));
                     }
                 }
                 menu
@@ -253,13 +271,14 @@ impl CastleApp {
 
 /// A menu may still be open when the host rotates a grant or changes turns.
 fn item(
+    dropdown: crate::ui::controls::Dropdown,
     app: &WeakEntity<CastleApp>,
     scope: &(String, String, String),
     label: &'static str,
     run: impl Fn(&mut CastleApp, &mut Window, &mut Context<CastleApp>) + 'static,
 ) -> PopupMenuItem {
     let (app, (grant, id, turn)) = (app.clone(), scope.clone());
-    PopupMenuItem::new(label).on_click(move |_, window, cx| {
+    dropdown.item(label).on_click(move |_, window, cx| {
         let _ = app.update(cx, |app, cx| {
             let r = &app.remote_agents;
             if app.route == Route::Code

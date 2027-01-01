@@ -20,10 +20,7 @@ use super::*;
 use crate::ui::phone::{TopBar, icon_action, text_action};
 use castle_runtime::AppSnapshot;
 use gpui::{Anchor, Focusable, Window};
-use gpui_kit::component::{
-    button::ButtonVariants,
-    menu::{DropdownMenu, PopupMenuItem},
-};
+use gpui_kit::component::{button::ButtonVariants, menu::DropdownMenu};
 
 impl CastleApp {
     pub(in crate::ui) fn phone_task_id(&self) -> Option<&str> {
@@ -225,28 +222,28 @@ impl CastleApp {
     /// list is narrowed to.
     fn phone_task_options(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let app = cx.weak_entity();
+        let dropdown = self.dropdown();
         icon_action("phone-task-options", "more", "List options")
             .toggled(self.tasks.filter.is_some())
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
                 let Some(view) = app.upgrade() else {
                     return menu;
                 };
                 let tasks = &view.read(cx).tasks;
                 let (hidden, filter) = (tasks.hide_completed, tasks.filter);
                 let toggle = app.clone();
-                let menu = menu
+                let menu = dropdown
+                    .menu(menu, window)
                     .accessibility_label("List options")
                     .min_w(px(220.))
-                    .item(
-                        PopupMenuItem::new("Show completed")
-                            .checked(!hidden)
-                            .on_click(move |_, _, cx| {
-                                let _ = toggle.update(cx, |view, cx| {
-                                    view.tasks.hide_completed = !view.tasks.hide_completed;
-                                    cx.notify();
-                                });
-                            }),
-                    )
+                    .item(dropdown.item("Show completed").checked(!hidden).on_click(
+                        move |_, _, cx| {
+                            let _ = toggle.update(cx, |view, cx| {
+                                view.tasks.hide_completed = !view.tasks.hide_completed;
+                                cx.notify();
+                            });
+                        },
+                    ))
                     .separator()
                     .label("Status");
                 [None]
@@ -257,8 +254,8 @@ impl CastleApp {
                         menu.item(
                             status
                                 .map_or_else(
-                                    || PopupMenuItem::new("Any status"),
-                                    stone::status_item,
+                                    || dropdown.item("Any status"),
+                                    |status| stone::status_item(status, dropdown),
                                 )
                                 .checked(filter == status)
                                 .on_click(move |_, _, cx| {

@@ -277,8 +277,10 @@ impl CastleApp {
         }
         let app = cx.weak_entity();
         let focus = self.task_list_focus.clone();
-        let popup = PopupMenu::build(window, cx, move |menu, _, _| {
-            let menu = menu
+        let dropdown = self.dropdown();
+        let popup = PopupMenu::build(window, cx, move |menu, window, _| {
+            let menu = dropdown
+                .menu(menu, window)
                 .action_context(focus)
                 .accessibility_label("Change status")
                 .min_w(px(180.));
@@ -286,7 +288,7 @@ impl CastleApp {
                 let app = app.clone();
                 let id = id.clone();
                 menu.item(
-                    stone::status_item(next)
+                    stone::status_item(next, dropdown)
                         .checked(status == next)
                         .disabled(status == next)
                         .on_click(move |_, _, cx| {

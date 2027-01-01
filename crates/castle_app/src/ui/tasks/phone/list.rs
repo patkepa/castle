@@ -373,11 +373,12 @@ impl CastleApp {
         groups: &[(TaskGroup, usize)],
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+        use gpui_kit::component::menu::DropdownMenu;
         let group = self.tasks.group.clone();
         let name = group.label().to_owned();
         let place = Place::Choice(format!("todo-group-{name}").into());
         let inks = self.brick.inks(&place);
+        let dropdown = self.dropdown();
         let groups = groups.to_vec();
         let app = cx.weak_entity();
         let button = Button::new("phone-task-group")
@@ -403,12 +404,14 @@ impl CastleApp {
                     .child(open.to_string()),
             )
             .child(icon("chevron-down", 16, inks.body))
-            .dropdown_menu_with_anchor(gpui::Anchor::TopLeft, move |mut menu, _, _| {
+            .dropdown_menu_with_anchor(gpui::Anchor::TopLeft, move |menu, window, _| {
+                let mut menu = dropdown.menu(menu, window);
                 for (choice, count) in &groups {
                     let app = app.clone();
                     let choice = choice.clone();
                     menu = menu.item(
-                        PopupMenuItem::new(format!("{}   {count}", choice.label()))
+                        dropdown
+                            .counted(choice.label(), *count)
                             .checked(group.same_filter(&choice))
                             .on_click(move |_, _, cx| {
                                 let _ = app.update(cx, |this, cx| {

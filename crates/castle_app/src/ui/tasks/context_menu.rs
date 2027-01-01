@@ -69,6 +69,7 @@ impl CastleApp {
                 return menu;
             };
             let status = task.status;
+            let dropdown = view.dropdown();
             let item = {
                 let app = app.clone();
                 let id = id.clone();
@@ -76,7 +77,7 @@ impl CastleApp {
                     let app = app.clone();
                     let id = id.clone();
                     let entry = match action {
-                        TaskMenuAction::SetStatus(next) => stone::status_item(next),
+                        TaskMenuAction::SetStatus(next) => stone::status_item(next, dropdown),
                         _ => PopupMenuItem::new(SharedString::from(label.to_owned())),
                     };
                     entry.on_click(move |_, window, cx| {

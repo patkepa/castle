@@ -18,7 +18,7 @@ use gpui::{Anchor, relative};
 use gpui_kit::component::{
     Disableable,
     input::{Enter, Textarea},
-    menu::{DropdownMenu, PopupMenuItem},
+    menu::DropdownMenu,
 };
 
 impl CastleApp {
@@ -197,6 +197,7 @@ impl CastleApp {
                     .find(|m| m.id == choice.model)
             })
             .filter(|m| !m.efforts.is_empty());
+        let dropdown = self.dropdown();
         let item = |provider: String, choice: Option<Choice>, label: String, checked: bool| {
             let app = cx.weak_entity();
             let grant = view.grant.clone();
@@ -207,7 +208,8 @@ impl CastleApp {
                 let key = key.clone();
                 let provider = provider.clone();
                 let choice = choice.clone();
-                PopupMenuItem::new(label.clone())
+                dropdown
+                    .item(label.clone())
                     .checked(checked)
                     .on_click(move |_, _, cx| {
                         let _ = app.update(cx, |app, cx| {
@@ -252,8 +254,8 @@ impl CastleApp {
         let mut tools = row().gap_0().flex_wrap().child(
             trigger
                 .disabled(menu.is_empty() || remote.busy())
-                .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut popup, _, _| {
-                    popup = popup.label("Model").max_h(px(320.)).scrollable(true);
+                .dropdown_menu_with_anchor(Anchor::BottomLeft, move |popup, window, _| {
+                    let mut popup = dropdown.menu(popup, window).label("Model");
                     for option in &menu {
                         popup = popup.item(option());
                     }
@@ -288,8 +290,8 @@ impl CastleApp {
                     .accessibility_label("Reasoning effort")
                     .disabled(remote.busy())
                     .debug_selector(|| "remote-effort".into())
-                    .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut popup, _, _| {
-                        popup = popup.label("Reasoning effort");
+                    .dropdown_menu_with_anchor(Anchor::BottomLeft, move |popup, window, _| {
+                        let mut popup = dropdown.menu(popup, window).label("Reasoning effort");
                         for option in &items {
                             popup = popup.item(option());
                         }
