@@ -63,6 +63,12 @@ impl CastleService {
         self.commit_prepared(edit)
     }
 
+    /// New tasks resolve links from the catalog and only write a fresh path.
+    /// create_source falls back to a full scan if another file also changed.
+    pub fn commit_create_task(&mut self, input: CreateTaskInput) -> Result<TaskMutationResult> {
+        self.commit_prepared(|service| service.create_task(input))
+    }
+
     pub fn commit_calendar_event(
         &mut self,
         fields: CalendarEventFields,
