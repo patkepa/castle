@@ -183,7 +183,9 @@ so the selection, formatting and undo history stay with the draft.
 
 In [Agents](crates/castle_app/src/ui/coding/transcript/message.rs), give each
 message a full-width stone with the same body type and padding for both
-speakers. Use a lighter stone for user messages and announce the sender to
+speakers. Keep conversation text bright and use the quieter gray for tool
+commands and filenames. Color only the running verb and status mark.
+Use a lighter stone for user messages and announce the sender to
 screen readers. Start directly with the text. Leave 6 px above and below
 each message in addition to the 3 px gap between stones. Tint only the
 message under the pointer. Reserve room beside the text for **Copy** so it

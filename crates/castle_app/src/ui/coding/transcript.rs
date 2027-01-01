@@ -871,9 +871,9 @@ impl CastleApp {
         .into_iter()
         .flatten()
         .chain([if is_code {
-            object(on)
+            object(on).text_color(rgb(QUIET))
         } else {
-            verb(on).text_color(rgb(TEXT))
+            verb(on)
         }])
         .chain(status.map(|(status, color)| {
             verb(status)
