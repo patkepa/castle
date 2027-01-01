@@ -18,6 +18,11 @@ By default, the development app opens `examples/Library.castle`. Use **Save a co
 before experimenting if you want to keep the sample unchanged. Set a different
 default in `CONFIGURATION.local.md` following the [configuration guide](CONFIGURATION.md).
 
+Development and test builds keep source line numbers for backtraces.
+For local variable inspection in a debugger, run
+`CARGO_PROFILE_DEV_DEBUG=2 cargo xtask dev` or
+`CARGO_PROFILE_TEST_DEBUG=2 cargo xtask test`.
+
 | Command | Purpose |
 | --- | --- |
 | `cargo xtask build` | Build Castle without launching it |
