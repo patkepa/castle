@@ -22,6 +22,17 @@ pub(super) struct CycleAgentThread {
 
 #[derive(Clone, Copy, PartialEq, gpui::Action)]
 #[action(namespace = castle, no_json)]
+pub(super) enum BrowsePeople {
+    Up,
+    Down,
+    Left,
+    Right,
+    First,
+    Last,
+}
+
+#[derive(Clone, Copy, PartialEq, gpui::Action)]
+#[action(namespace = castle, no_json)]
 pub(super) enum BrowseTask {
     Row(isize),
     Column(isize),
@@ -93,6 +104,8 @@ actions!(
 
 pub(crate) fn bind_keys(cx: &mut App) {
     let tasks = Some(TASK_BROWSE_CONTEXT);
+    let people =
+        Some("CastlePeople && !CastleTextInput && !Input && !PopupMenu && !PopoverContent");
     let sidebar_keys = Some(
         "Castle && !CastleTextInput && !Input && !CastleTerminal && !CastleWidget && !PopupMenu",
     );
@@ -137,6 +150,12 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-cmd-right", NextAppTab, Some("Castle")),
         KeyBinding::new("cmd-enter", OpenSearchResult, Some("CastlePalette")),
         KeyBinding::new("ctrl-enter", OpenSearchResult, Some("CastlePalette")),
+        KeyBinding::new("up", BrowsePeople::Up, people),
+        KeyBinding::new("down", BrowsePeople::Down, people),
+        KeyBinding::new("left", BrowsePeople::Left, people),
+        KeyBinding::new("right", BrowsePeople::Right, people),
+        KeyBinding::new("home", BrowsePeople::First, people),
+        KeyBinding::new("end", BrowsePeople::Last, people),
         KeyBinding::new("space", TogglePeopleSimulation, Some("CastlePeopleGraph")),
         KeyBinding::new("0", FitPeopleGraph, Some("CastlePeopleGraph")),
         KeyBinding::new("=", ZoomInPeopleGraph, Some("CastlePeopleGraph")),

@@ -2,7 +2,7 @@ use super::{presentation::Shape, *};
 use crate::ui::motion::advance_frame;
 use castle_app::SessionLauncher;
 use castle_runtime::{LibrarySession, LibrarySessionOptions, RuntimeEvent};
-use gpui::{Modifiers, TestAppContext, VisualTestContext, size};
+use gpui::{Focusable, Modifiers, TestAppContext, VisualTestContext, size};
 use gpui_kit::test::TestWindowExt;
 use std::{fs, path::Path, time::Duration};
 
@@ -59,6 +59,59 @@ fn add_person(folder: &Path, id: &str, name: &str, group: &str, extra: &str) {
         folder.join(format!("{id}.md")),
         format!("---\ntype: person\nschema_version: 1\nid: person_{id}\nname: {name}\nalignment: [friend]\nrelation: positive\nknown_from: [{group}]\nlocation: unknown\ntags: [relationship]\n{extra}---\n\n# {name}\n"),
     ).unwrap();
+}
+
+#[gpui::test]
+fn keyboard_follows_visible_people_and_respects_tree_and_search(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("library/people");
+    fs::create_dir_all(&folder).unwrap();
+    add_person(&folder, "beta", "Beta", "work", "");
+    add_person(&folder, "alpha", "Alpha", "work", "");
+    let (app, cx, _session) = open(cx, dir.path());
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.people.mode = Mode::Split;
+            app.people.browser = Browser::List;
+            app.focus_shell(window, cx);
+            cx.notify();
+        });
+        window.render_frame(cx);
+    });
+    let selected = |cx: &VisualTestContext| app.read_with(cx, |app, _| app.people.selected.clone());
+    cx.simulate_keystrokes("down");
+    assert_eq!(selected(cx).as_deref(), Some("person:person_alpha"));
+    cx.simulate_keystrokes("end down");
+    assert_eq!(selected(cx).as_deref(), Some("person:person_beta"));
+    app.update(cx, |app, cx| {
+        app.people.browser = Browser::Tree;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("home");
+    let group = selected(cx);
+    assert!(group.is_some());
+    cx.simulate_keystrokes("left down");
+    assert_eq!(selected(cx), group);
+    cx.simulate_keystrokes("right right");
+    assert_ne!(selected(cx), group);
+    cx.simulate_keystrokes("left");
+    assert_eq!(selected(cx), group);
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.people
+                .search
+                .update(cx, |input, cx| input.set_text("Beta", cx));
+            window.focus(&app.people.search.focus_handle(cx), cx);
+            cx.notify();
+        });
+        window.render_frame(cx);
+    });
+    cx.simulate_keystrokes("end");
+    assert_eq!(selected(cx), group);
+    cx.update(|window, cx| app.update(cx, |app, cx| app.focus_shell(window, cx)));
+    cx.simulate_keystrokes("end");
+    assert_eq!(selected(cx).as_deref(), Some("person:person_beta"));
 }
 
 #[gpui::test]

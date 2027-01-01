@@ -4,6 +4,7 @@ mod editor;
 mod graph;
 #[cfg(test)]
 mod graph_tests;
+mod keyboard;
 mod list;
 mod map;
 mod model;
@@ -92,6 +93,7 @@ pub(super) struct PeopleState {
     show_departments: bool,
     show_relations: bool,
     show_links: bool,
+    list_scroll: ScrollHandle,
     graph_scroll: ScrollHandle,
     graph_focus: FocusHandle,
     node_focus: HashMap<String, FocusHandle>,
@@ -173,6 +175,7 @@ impl PeopleState {
             show_departments: false,
             show_relations: true,
             show_links: false,
+            list_scroll: ScrollHandle::new(),
             graph_scroll: ScrollHandle::new(),
             graph_focus: cx.focus_handle().tab_stop(true),
             node_focus: HashMap::new(),
@@ -540,6 +543,7 @@ impl CastleApp {
 
     pub(super) fn clear_person_selection(&mut self) {
         self.people.selected = None;
+        self.people.clicked_row = None;
         self.people.centering = None;
     }
 
@@ -658,8 +662,7 @@ impl CastleApp {
         if mode == Mode::Map {
             return page.child(self.render_people_map(library, view, cx));
         }
-        let hierarchy =
-            mode == Mode::Hierarchy || (mode == Mode::Split && browser == Browser::Tree);
+        let hierarchy = self.people.shows_hierarchy();
         let index = RelationshipIndex::new(view, hierarchy, self.people.selected.as_deref());
         let selected = self
             .people
