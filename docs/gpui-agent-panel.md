@@ -285,7 +285,9 @@ to open it. **⌘J** and **Control + backtick** both toggle the panel.
 Drag its top edge to resize it. Select text and use ⌘C or ⌘V to copy or paste.
 Control-C interrupts a foreground command.
 
-Each checkout has one shell per window. Hiding the panel or switching chats
+Use **+** to open another shell for this checkout. Click a tab or press
+**Ctrl Tab** or **Ctrl Shift Tab** to move between shells. End and Restart
+affect the selected tab. Hiding the panel or switching chats
 keeps its processes and scrollback. Return to that checkout to resume. After
 `exit`, **Restart** opens a fresh shell. Closing the window, ending the
 terminal or removing its worktree closes the session.

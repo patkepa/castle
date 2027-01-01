@@ -211,3 +211,36 @@ fn shift_arrows_switch_chats_from_the_terminal(cx: &mut gpui::TestAppContext) {
     app.update(cx, |app, _| assert_eq!(app.coding.selected, 1));
     session.shutdown();
 }
+
+#[gpui::test]
+fn terminal_tabs_keep_independent_shells_and_close_individually(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let (_app, cx, session) = open_example(&mut cx, temp.path(), |_| {});
+    cx.executor().allow_parking();
+    let folder = temp.path().join("Example");
+    click(cx, "code-terminal-toggle");
+    paste(cx, "export CASTLE_TAB=one");
+    click(cx, "code-terminal-add");
+    paste(cx, "export CASTLE_TAB=two");
+    click(cx, "terminal-tab-0");
+    paste(cx, "echo $CASTLE_TAB > one");
+    wait_for(cx, |_| {
+        fs::read_to_string(folder.join("one")).is_ok_and(|s| s.trim() == "one")
+    });
+    cx.simulate_keystrokes("ctrl-tab");
+    cx.run_until_parked();
+    paste(cx, "echo $CASTLE_TAB > two");
+    wait_for(cx, |_| {
+        fs::read_to_string(folder.join("two")).is_ok_and(|s| s.trim() == "two")
+    });
+    click(cx, "code-terminal-end");
+    cx.simulate_prompt_answer("End terminal");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("terminal-tab-1").is_none());
+    paste(cx, "echo $CASTLE_TAB > remaining");
+    wait_for(cx, |_| {
+        fs::read_to_string(folder.join("remaining")).is_ok_and(|s| s.trim() == "one")
+    });
+    session.shutdown();
+}

@@ -95,7 +95,9 @@ impl Terminal {
         if !self.marked.is_empty() {
             return;
         }
-        if key.modifiers.shift && matches!(key.key.as_str(), "pageup" | "pagedown") {
+        if key.modifiers.control && key.key == "tab" {
+            cx.emit(super::Control::Cycle(!key.modifiers.shift));
+        } else if key.modifiers.shift && matches!(key.key.as_str(), "pageup" | "pagedown") {
             let scroll = if key.key == "pageup" {
                 Scroll::PageUp
             } else {
