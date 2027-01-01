@@ -78,6 +78,25 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
 }
 
 #[gpui::test]
+fn editing_the_title_keeps_the_heading_in_place(cx: &mut gpui::TestAppContext) {
+    exercise_tasks(cx, |app, cx, _| {
+        settle(cx);
+        let before = stone(cx, "task-edit-title");
+        click(cx, "task-edit-title");
+        settle(cx);
+        assert_eq!(stone(cx, "task-editing-title"), before);
+        cx.simulate_keystrokes("cmd-a backspace enter");
+        cx.run_until_parked();
+        assert!(app.read_with(cx, |app, _| {
+            app.tasks.form.as_ref().unwrap().error.is_some()
+        }));
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert_eq!(stone(cx, "task-edit-title"), before);
+    });
+}
+
+#[gpui::test]
 fn browsing_tasks_fades_one_inspector_without_restarting_on_rapid_clicks(
     cx: &mut gpui::TestAppContext,
 ) {
