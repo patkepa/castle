@@ -148,8 +148,9 @@ beside the rail. Pair each label with an icon and use the same icon on the
 rail when that tool is active. Give the button an accessible name. Put
 **Outline** and **Filled** above the shapes and preview the chosen style
 in the shape icons. Page long lists within the available space. Show the
-active tool's [color and size](crates/castle_app/src/ui/ink/tools/styles.rs)
-on the rail. Remember them per tool across all three surfaces in the project.
+active tool’s [color](crates/castle_app/src/ui/ink/tools/styles.rs)
+on the rail. Tap the active tool again to choose a width alongside its
+options. Keep event creation in Calendar’s own controls. Remember them per tool across all three surfaces in the project.
 Preview wheel adjustments during the drag and save the choice on release.
 
 Outline selected ink with a dashed line. In Calendar, use the lasso only to

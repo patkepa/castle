@@ -148,9 +148,6 @@ impl Toolbar<'_> {
                 if self.name == "note-ink" {
                     entries.push(Item::tool("ink-smart", "Text highlight", Tool::Smart));
                 }
-                if self.name == "calendar-ink" {
-                    entries.push(Item::tool("ink-event", "Event draft", Tool::Event));
-                }
                 entries
             }
             Panel::Selection => {
@@ -378,8 +375,19 @@ impl Toolbar<'_> {
     ) -> Div {
         let items = self.entries(menu, app);
         let height = self.action + px(4.);
-        let rows = (((room.height - px(8.)) / height).floor() as usize).max(2);
-        let list = menu == Panel::More && rows >= items.len();
+        let widths = matches!(
+            (menu, self.tools.tool),
+            (Panel::Pens, Some(Tool::Draw(Kind::Pen) | Tool::Brush(_)))
+                | (Panel::More, Some(Tool::Laser | Tool::Smart))
+                | (Panel::Shapes, Some(Tool::Shape(_) | Tool::Stamp))
+        );
+        let reserved = if widths {
+            self.action + px(16.)
+        } else {
+            px(0.)
+        };
+        let rows = (((room.height - px(8.) - reserved) / height).floor() as usize).max(2);
+        let list = !widths && menu == Panel::More && rows >= items.len();
         let width = (room.width - px(8.)).clamp(px(100.), if list { px(170.) } else { px(266.) });
         let cols = if width < px(232.) || matches!(menu, Panel::Links(1..)) {
             1
@@ -429,7 +437,14 @@ impl Toolbar<'_> {
                     )),
             );
         }
-        picker
+        picker.when(widths, |menu| {
+            menu.child(colors::divider()).child(
+                div()
+                    .flex()
+                    .justify_center()
+                    .child(self.widths(self.action.min(width / 5.), false)),
+            )
+        })
     }
 }
 

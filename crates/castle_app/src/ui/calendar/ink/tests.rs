@@ -327,7 +327,7 @@ fn wheel_colors_can_be_saved_reused_after_reopening_and_removed(cx: &mut TestApp
     project.desktop(cx, 1240., |page| {
         page.click("calendar-draw");
         page.click("calendar-ink-highlighter");
-        page.click("calendar-ink-size");
+        page.click("calendar-ink-highlighter");
         page.click("Extra thick");
         page.receive_preferences();
         page.click("calendar-ink-ink");
@@ -498,7 +498,7 @@ fn partial_erasure_survives_reopening_and_resizing_the_calendar(cx: &mut TestApp
         page.draw(&line);
         let original = page.strokes();
         page.click("calendar-ink-eraser");
-        page.click("calendar-ink-size");
+        page.click("ink-erase-partial");
         page.click("Thick");
         let center = page.slot(22, 480, 0.5);
         page.draw(&[center]);
@@ -1041,27 +1041,17 @@ fn pencil_pressure_stays_with_its_day(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn only_event_draft_mode_turns_a_time_block_into_an_unsaved_event(cx: &mut TestAppContext) {
+fn drawing_tools_leave_event_creation_to_the_calendar(cx: &mut TestAppContext) {
     Project::new().desktop(cx, 1200., |page| {
         page.click("calendar-draw");
         page.click("calendar-ink-more-ink");
-        page.click("ink-event");
-        let from = page.slot(22, 540, 0.2);
-        let to = page.slot(22, 585, 0.8);
-        page.draw(&[from, to]);
-        assert!(page.strokes().is_empty());
-        page.app.read_with(page.cx, |app, cx| {
-            let fields = app
-                .calendar
-                .form
-                .as_ref()
-                .unwrap()
-                .new_event_values(cx)
-                .unwrap();
-            assert_eq!(fields.date, "2026-12-22");
-            assert_eq!(fields.start_time, "09:00");
-            assert_eq!(fields.end_time, "10:00");
-            assert!(!app.calendar_ink.on());
-        });
+        assert!(page.cx.debug_bounds("ink-event").is_none());
+        assert!(page.cx.debug_bounds("ink-laser").is_some());
+        page.click("calendar-draw");
+        page.click("calendar-create-event");
+        assert!(
+            page.app
+                .read_with(page.cx, |app, _| app.calendar.form.is_some())
+        );
     });
 }

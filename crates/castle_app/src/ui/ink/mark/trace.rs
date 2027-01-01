@@ -38,7 +38,7 @@ impl Trace {
                     mark.nibs.push(brush.nib());
                 }
             }
-            Tool::Lasso | Tool::Event => {
+            Tool::Lasso => {
                 mark.color = crate::theme::TEXT;
                 mark.width = 1.5 / zoom;
             }

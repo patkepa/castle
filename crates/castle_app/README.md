@@ -348,15 +348,14 @@ Press **V** or **Esc** to return to selection.
 
 Click **Eraser** to choose a mode. **Object** (the default) removes a whole
 stroke. **Partial** erases only the ink under the tip. Choose a diameter of
-4, 8, 16, 32 or 64 px in the eraser menu or with the size button. The eraser
+4, 8, 16, 32 or 64 px in the eraser menu. The eraser
 keeps its own size. Press **E** to return to the last eraser mode.
 
 Each stroke or eraser swipe undoes in one step. If you cut a stroke into
 pieces, **Object** still removes those pieces together. Older Castle versions
 preserve partially erased strokes in the project but cannot display them.
 
-The line beside the color dot shows the current stroke size. Click it to
-choose one of five widths. Each tool, including each shape, remembers its
+Tap the active drawing tool again to choose one of five widths. Each tool, including each shape, remembers its
 own color and size. These choices follow you between Canvas, notes and
 Calendar and come back when you reopen the project.
 
@@ -556,9 +555,8 @@ through ink edits. Press **Esc** or click **×** to stop.
 - In notes, choose **… → Text highlight** and drag over words in one
   paragraph. The highlight follows the words when text wraps. Undo removes
   the whole highlight in one step.
-- In Calendar, choose **… → Event draft** and drag over a time range or
-  dates. Review the event before saving. Ordinary drawing leaves events
-  alone.
+- In Calendar, stop drawing and choose **New event** to start a draft.
+  Drawing leaves events alone.
 
 On iPad, touch and hold the pencil or the open toolbar, then drag it to
 any edge. On desktop, hold **Alt** (**Option** on Mac) while dragging.
