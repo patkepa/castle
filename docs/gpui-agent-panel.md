@@ -292,6 +292,11 @@ keeps its processes and scrollback. Return to that checkout to resume. After
 `exit`, **Restart** opens a fresh shell. Closing the window, ending the
 terminal or removing its worktree closes the session.
 
+Start a local chat draft with `!`, for example `!cargo test`. Choose
+**Run locally** or use the usual send shortcut. The command runs in a
+fresh terminal in the chat’s working folder, even during an agent turn.
+Use one line. The agent doesn’t receive the command or its output.
+
 Commands run with your local shell’s permissions. The agent’s approval rules
 apply only to the agent. Castle keeps terminal output and keystrokes out of
 agent messages, saved drafts and library sync. Your shell can still save its

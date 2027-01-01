@@ -136,6 +136,7 @@ struct Terminal {
     scroll_remainder: Pixels,
     marked: String,
     exited: bool,
+    command: Option<String>,
     _updates: gpui::Task<()>,
 }
 
@@ -202,7 +203,7 @@ impl CastleApp {
                 self.focus_after_terminal(window, cx);
             }
         } else {
-            self.start_terminal(folder, false, window, cx);
+            self.start_terminal(folder, false, None, window, cx);
         }
         self.close_sidebar_overlay(cx);
         cx.notify();
@@ -218,20 +219,63 @@ impl CastleApp {
         }
     }
 
+    /// Only an explicit submission in the local composer can run a command.
+    /// Never type into an existing shell, which might be running another program.
+    pub(super) fn run_chat_command(
+        &mut self,
+        command: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let t = self.coding.current();
+        if self.chooser_open
+            || self.search_palette.is_some()
+            || !self.coding.open()
+            || t.picking(cx)
+            || t.repo.action
+            || t.waiting()
+            || !matches!(t.activity, super::Activity::Idle | super::Activity::Working)
+        {
+            return;
+        }
+        let Some(folder) = t.place().cloned() else {
+            return;
+        };
+        if command.is_empty() || command.contains(['\n', '\r', '\0']) {
+            self.coding.current_mut().notice = Some("Enter one shell command after !".into());
+        } else if self.start_terminal(folder, false, Some(command), window, cx) {
+            let t = self.coding.current_mut();
+            t.history = None;
+            t.set_draft(String::new(), window, cx);
+            self.coding.dirty = true;
+        }
+        cx.notify();
+    }
+
     fn start_terminal(
         &mut self,
         folder: Workspace,
         replace: bool,
+        command: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let checkout = folder.checkout().to_owned();
         if self.coding.projects.removing.contains(&checkout) {
-            return;
+            return false;
         }
         // Alacritty picks the user's login shell on macOS and the platform
         // default elsewhere. Tests use a plain interactive shell with no profile.
-        let shell = if cfg!(all(test, unix)) {
+        let shell = if let Some(command) = command {
+            #[cfg(unix)]
+            let shell = Shell::new("/bin/sh".into(), vec!["-c".into(), command.into()]);
+            #[cfg(windows)]
+            let shell = Shell::new(
+                "cmd.exe".into(),
+                vec!["/D".into(), "/C".into(), command.into()],
+            );
+            Some(shell)
+        } else if cfg!(all(test, unix)) {
             Some(Shell::new("/bin/sh".into(), vec!["-i".into()]))
         } else {
             None
@@ -240,7 +284,7 @@ impl CastleApp {
             Ok(session) => session,
             Err(error) => {
                 self.coding.current_mut().notice = Some(format!("Couldn’t open terminal. {error}"));
-                return;
+                return false;
             }
         };
         let brick = self.brick.clone();
@@ -265,6 +309,7 @@ impl CastleApp {
                 focus: cx.focus_handle(),
                 folder,
                 exited: false,
+                command: command.map(str::to_owned),
                 _updates: updates,
                 bounds: Default::default(),
                 cursor: Default::default(),
@@ -287,7 +332,7 @@ impl CastleApp {
                     let restart = matches!(control, Control::Restart);
                     if !restart || view.read(cx).exited {
                         let folder = app.coding.current().place().unwrap().clone();
-                        app.start_terminal(folder, restart, window, cx);
+                        app.start_terminal(folder, restart, None, window, cx);
                         cx.notify();
                     }
                 }
@@ -316,6 +361,7 @@ impl CastleApp {
         };
         slot.open = true;
         slot.select(index, window, cx);
+        true
     }
 
     fn select_terminal(
@@ -517,15 +563,18 @@ impl Render for Terminal {
             .pb_1()
             .child(words("Terminal"))
             .child(
-                caption(name(path))
-                    .id("terminal-folder")
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(full_path.clone())
-                            .build(window, cx)
-                    }),
+                caption(
+                    self.command
+                        .as_ref()
+                        .map_or_else(|| name(path), |command| format!("$ {command}")),
+                )
+                .id("terminal-folder")
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(full_path.clone()).build(window, cx)
+                }),
             )
             .when(self.exited, |bar| {
                 bar.child(caption("Shell exited")).child(

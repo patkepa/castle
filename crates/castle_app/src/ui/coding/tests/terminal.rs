@@ -244,3 +244,33 @@ fn terminal_tabs_keep_independent_shells_and_close_individually(cx: &mut gpui::T
     });
     session.shutdown();
 }
+
+#[gpui::test]
+fn bang_commands_run_in_a_new_local_shell_without_messaging_the_agent(
+    cx: &mut gpui::TestAppContext,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let (app, cx, session) = open_example(&mut cx, temp.path(), |_| {});
+    cx.executor().allow_parking();
+    cx.simulate_input("!printf local > result");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("code-run-command").is_some());
+    cx.simulate_keystrokes("enter");
+    let file = temp.path().join("Example/result");
+    wait_for(cx, |_| {
+        fs::read_to_string(&file).as_deref().ok() == Some("local")
+    });
+    assert!(cx.debug_bounds("code-terminal-screen").is_some());
+    app.read_with(cx, |app, cx| {
+        assert!(app.coding.current().draft.read(cx).value().is_empty());
+        assert!(
+            !app.coding
+                .commands
+                .iter()
+                .any(|a| matches!(a, Action::Send { .. } | Action::Steer { .. }))
+        );
+    });
+    assert!(commands::shell_command("![image](file.png)").is_none());
+    session.shutdown();
+}

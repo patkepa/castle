@@ -171,6 +171,11 @@ impl CastleApp {
         if thread.picking(cx) || thread.folder.is_none() || thread.waiting() || thread.repo.action {
             return;
         }
+        #[cfg(not(target_os = "ios"))]
+        if let Some(command) = commands::shell_command(&thread.draft.read(cx).value()) {
+            self.run_chat_command(command, window, cx);
+            return;
+        }
         let key = thread.key();
         if thread.busy() {
             self.code_followup(false, window, cx);
@@ -226,6 +231,11 @@ impl CastleApp {
         }
         let key = t.key();
         let text = t.draft.read(cx).value();
+        #[cfg(not(target_os = "ios"))]
+        if let Some(command) = commands::shell_command(&text) {
+            self.run_chat_command(command, window, cx);
+            return;
+        }
         if t.git_command(text.trim()) || LocalCommand::parse(text.trim()).is_some() {
             t.notice = Some("Wait for this turn to finish before running a slash command.".into());
             cx.notify();
