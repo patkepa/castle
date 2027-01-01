@@ -484,7 +484,7 @@ impl CastleApp {
                         .child(
                             column()
                                 .gap_0()
-                                .child(name.clone())
+                                .child(format!("{}. {name}", i + 1))
                                 .child(caption(description.clone())),
                         )
                         .on_click(cx.listener(move |app, _, _, cx| {

@@ -743,6 +743,7 @@ impl CastleApp {
         &mut self,
         e: &KeyDownEvent,
         visible_approval: Option<(Key, u64)>,
+        visible_question: Option<(Key, u64, usize)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -753,6 +754,37 @@ impl CastleApp {
         let key = t.key();
         let n = self.coding.threads.len();
         match k.key.as_str() {
+            "enter" if command && !e.is_held && t.answer.focus_handle(cx).is_focused(window) => {
+                let Some(target) = visible_question else {
+                    return;
+                };
+                self.answer_code(target, None, window, cx);
+            }
+            digit
+                if digit.len() == 1
+                    && digit.as_bytes()[0].is_ascii_digit()
+                    && !k.modifiers.modified()
+                    && !e.is_held
+                    && t.page_focus.is_focused(window) =>
+            {
+                let Some(target) = visible_question else {
+                    return;
+                };
+                let Some(pending) = t.questions.front().filter(|q| {
+                    (key, q.request, q.answers.len()) == target && t.approvals.is_empty()
+                }) else {
+                    return;
+                };
+                let Some(question) = pending.questions.get(target.2) else {
+                    return;
+                };
+                let number = usize::from(digit.as_bytes()[0] - b'0');
+                if number == 0 {
+                    window.focus(&t.answer.focus_handle(cx), cx);
+                } else if let Some((label, _)) = question.options.get(number - 1) {
+                    self.answer_code(target, Some(label.clone()), window, cx);
+                }
+            }
             "n" if command && k.modifiers.shift => self.new_thread(window, cx),
             "[" if command && k.modifiers.shift => {
                 self.select_thread((self.coding.selected + n - 1) % n, window, cx)

@@ -1,6 +1,8 @@
 //! What an agent asks before it goes on. It takes the message box's place, and
 //! each answer is a stone.
-use gpui::{Context, Div, SharedString, Window, div, prelude::*, px, relative, rgb, rgba};
+use gpui::{
+    Context, Div, Focusable, SharedString, Window, div, prelude::*, px, relative, rgb, rgba,
+};
 use gpui_kit::component::{Disableable, button::Button, input::Textarea};
 
 use super::{
@@ -178,6 +180,14 @@ impl CastleApp {
                             .w_full()
                             .py(px(10.))
                             .accessibility_label(label.clone())
+                            .when(j < 9, |button| {
+                                button.child(
+                                    caption((j + 1).to_string())
+                                        .figures()
+                                        .flex_none()
+                                        .mr(px(10.)),
+                                )
+                            })
                             .child(answer(label.clone(), description.clone()))
                             .on_click(cx.listener(move |app, _, window, cx| {
                                 app.answer_code((key, request, i), Some(value.clone()), window, cx)
@@ -205,6 +215,14 @@ impl CastleApp {
             .pt(px(20.))
             .pb(px(12.))
             .child(answers)
+            .child(
+                caption(if t.answer.focus_handle(cx).is_focused(window) {
+                    "⌘ Return or Ctrl Return to send"
+                } else {
+                    "0  Write your own answer"
+                })
+                .py(px(6.)),
+            )
             .child(field)
             .child(
                 row()

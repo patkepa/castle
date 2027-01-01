@@ -1119,3 +1119,55 @@ fn inline_patch_text_can_be_selected_across_lines(cx: &mut gpui::TestAppContext)
     assert_eq!(copied, "first value\nsecond value");
     session.shutdown();
 }
+
+#[gpui::test]
+fn numbered_questions_keep_typed_answers_and_send_the_complete_set(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cx = native_text(cx);
+    let (app, cx, session) = open_example(&mut cx, temp.path(), |_| {});
+    begin(&app, cx);
+    let questions = ["storage", "port"].map(|id| Question {
+        id: id.into(),
+        text: id.into(),
+        options: vec![
+            ("First".into(), String::new()),
+            ("Second".into(), String::new()),
+        ],
+    });
+    update(
+        &app,
+        cx,
+        vec![Update::Question {
+            request: 17,
+            questions: questions.into(),
+        }],
+    );
+    app.update(cx, |app, _| app.coding.commands.clear());
+    cx.simulate_keystrokes("2");
+    cx.run_until_parked();
+    assert!(app.read_with(cx, |app, _| app.coding.commands.is_empty()));
+    cx.simulate_keystrokes("0");
+    cx.simulate_input("1234");
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| {
+        let [
+            Action::Answer {
+                request: 17,
+                answers,
+                ..
+            },
+        ] = app.coding.commands.as_slice()
+        else {
+            panic!("expected one reply")
+        };
+        assert_eq!(
+            answers,
+            &[
+                ("storage".into(), "Second".into()),
+                ("port".into(), "1234".into())
+            ]
+        );
+    });
+    session.shutdown();
+}

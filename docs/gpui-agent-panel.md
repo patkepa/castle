@@ -420,3 +420,11 @@ open Agents and select a disposable checkout. Ask Codex to add a small test
 and run it. Compare the displayed changes with the working tree, interrupt
 a follow-up, then reopen the folder and resume the thread. Repeat with
 Claude. This uses the signed-in ChatGPT and Claude accounts.
+
+### Answering questions
+
+When an agent asks a question, choose a [numbered answer](../DESIGN.md#motion-and-layout)
+or type your own. With the conversation focused, press **1** through **9**
+to choose an option or **0** to write a reply. In the answer field, numbers
+are text. Press **⌘ Return** or **Ctrl Return** to send. Castle collects all
+answers for the request before returning them to the agent.
