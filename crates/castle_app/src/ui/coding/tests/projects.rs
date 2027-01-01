@@ -674,3 +674,29 @@ fn settings_choose_the_default_folder_and_list_its_projects(cx: &mut gpui::TestA
     assert!(cx.debug_bounds("code-project-other").is_some());
     session.shutdown();
 }
+
+#[gpui::test]
+fn project_title_browses_the_selected_checkout_without_collapsing_chats(
+    cx: &mut gpui::TestAppContext,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let cx = &mut native_text(cx);
+    let (app, cx, session, folder) = open_work(cx, temp.path());
+    open_chat(cx, &app, &folder.join("repo-next"));
+    let src = folder.join("repo-next/src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("main.rs"), "fn main() {}").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(temp.path(), src.join("outside")).unwrap();
+    click(cx, "browse-project-repo");
+    assert!(cx.debug_bounds("project-file-.git").is_none());
+    click(cx, "project-file-src");
+    assert!(cx.debug_bounds("project-file-src/outside").is_none());
+    click(cx, "project-file-src/main.rs");
+    assert!(cx.debug_bounds("code-source").is_some());
+    click(cx, "project-parent");
+    assert!(cx.debug_bounds("project-file-src").is_some());
+    click(cx, "project-files-close");
+    assert!(cx.debug_bounds("project-file-src").is_none());
+    session.shutdown();
+}

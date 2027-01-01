@@ -226,7 +226,13 @@ impl CastleApp {
         let mut list = div().flex().flex_col();
         for (category, threads) in self.coding.sidebar_groups() {
             let collapsed = category.collapsed(&self.coding.projects.saved);
-            list = list.child(self.category_header(category, threads.len(), &threads, cx));
+            let files = match &category {
+                Category::Project(path) => self.project_files(path, cx),
+                _ => None,
+            };
+            list = list
+                .child(self.category_header(category, threads.len(), &threads, cx))
+                .children(files);
             if !collapsed {
                 let branches: HashSet<_> = threads
                     .iter()
@@ -311,7 +317,41 @@ impl CastleApp {
                     .track_focus(&self.focus_regions.sidebar_selected)
                     .anchor_scroll(Some(self.focus_regions.sidebar_selected_anchor.clone()))
             })
-            .child(div().min_w_0().truncate().child(title))
+            .map(|header| {
+                let Category::Project(_) = &category else {
+                    return header.child(div().min_w_0().truncate().child(title));
+                };
+                let index = if contains_selected {
+                    coding.selected
+                } else {
+                    indices[0]
+                };
+                let thread = &coding.threads[index];
+                let key = thread.key();
+                let open = coding
+                    .projects
+                    .files
+                    .as_ref()
+                    .is_some_and(|b| b.matches(thread));
+                header.child(
+                    toolbar_button(("browse-project", key))
+                        .debug_selector({
+                            let title = title.clone();
+                            move || format!("browse-project-{title}")
+                        })
+                        .accessibility_label(format!("Browse files in {title}"))
+                        .aria_expanded(open)
+                        .min_w_0()
+                        .px_0()
+                        .h(self.metrics().sidebar_row)
+                        .child(icon("folder", 13, if open { TEXT } else { MUTED }))
+                        .child(div().min_w_0().truncate().child(title))
+                        .on_click(cx.listener(move |app, _, window, cx| {
+                            cx.stop_propagation();
+                            app.toggle_project_files(key, window, cx);
+                        })),
+                )
+            })
             .child(
                 div()
                     .flex_none()

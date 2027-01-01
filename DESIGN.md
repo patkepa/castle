@@ -221,6 +221,12 @@ and return focus to the draft after the decision. In the
 only when they apply. Preview the next queued message while running and
 let the whole list scroll in place when paused.
 
+In the Agents sidebar, the project name opens its [files](crates/castle_app/src/ui/coding/project_files.rs).
+Keep the chat disclosure separate. Browse one folder at a time with the
+current folder and navigation controls above the files. Put terminal tabs
+inside their own drawer, above the active shell. Keep local commands clearly
+labeled beside the draft before submission.
+
 Open [chat file previews](crates/castle_app/src/ui/coding/media_preview/view.rs)
 in the same right panel as Changes. Keep the conversation usable beside
 the preview. At narrow widths, replace the transcript and keep the composer
