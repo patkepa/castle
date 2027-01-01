@@ -385,7 +385,12 @@ impl Tools {
             Action::PreviewColor(color) => self.preview_color = Some(color),
             Action::Color(color) => self.change_style(|style| style.color = color),
             Action::SavedPage(page) => self.saved_page = page,
-            Action::Weight(weight) => self.change_style(|style| style.weight = weight),
+            Action::Weight(weight) => {
+                self.change_style(|style| style.weight = weight);
+                if self.choosing_tool() || self.panel == Some(Panel::Size) {
+                    self.dismiss_panel();
+                }
+            }
         }
     }
 
