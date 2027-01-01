@@ -110,6 +110,33 @@ fn exercise_tasks_at(
     snapshot
 }
 
+#[gpui::test]
+fn empty_group_is_centered_in_the_available_phone_list(cx: &mut gpui::TestAppContext) {
+    exercise_tasks(cx, |app, cx, _, _| {
+        app.update(cx, |app, cx| {
+            app.close_phone_task_detail(cx);
+            app.tasks.selected = None;
+            app.tasks.group = crate::ui::tasks::presentation::TaskGroup::Custom(
+                "A group with a long name that wraps".into(),
+            );
+            cx.notify();
+        });
+        for width in [320., 430.] {
+            cx.simulate_resize(gpui::size(px(width), px(710.)));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.render_frame(cx));
+            let space = cx.debug_bounds("phone-task-empty-space").unwrap();
+            let message = cx.debug_bounds("phone-task-empty").unwrap();
+            let delta = space.center() - message.center();
+            assert!(
+                delta.x.abs() <= px(1.) && delta.y.abs() <= px(1.),
+                "{space:?} {message:?}"
+            );
+            assert!(message.size.height < space.size.height);
+        }
+    });
+}
+
 const ID: &str = "task_explore_castle";
 
 fn take_change(events: &Receiver<RuntimeEvent>) -> RuntimeEvent {
