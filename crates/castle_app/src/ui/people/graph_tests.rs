@@ -444,3 +444,27 @@ fn measure_people_graph(cx: &mut TestAppContext) {
         }
     });
 }
+
+#[gpui::test]
+fn grouping_remembers_filters_across_views_but_not_projects(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("library/people");
+    fs::create_dir_all(&folder).unwrap();
+    add_person(&folder, "test", "Test", "work", "");
+    let (app, cx, _session) = open(cx, dir.path());
+    app.update(cx, |app, cx| {
+        app.people.excluded.insert("work".into());
+        app.people.set_grouping("relation");
+        assert!(app.people.excluded.is_empty());
+        app.people.excluded.insert("positive".into());
+        app.set_people_mode(Mode::Split, cx);
+        assert_eq!(app.people.grouping, "relation");
+        app.people.set_grouping("known_from");
+        assert!(app.people.excluded.contains("work"));
+        app.people.set_grouping("relation");
+        assert!(app.people.excluded.contains("positive"));
+        app.people.reset(cx);
+        app.people.set_grouping("relation");
+        assert!(app.people.excluded.is_empty());
+    });
+}

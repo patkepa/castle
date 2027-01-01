@@ -70,6 +70,12 @@ enum Browser {
     Graph,
 }
 
+#[derive(Default)]
+struct GroupFilters {
+    excluded: HashSet<String>,
+    collapsed: HashSet<String>,
+}
+
 pub(super) struct PeopleState {
     pub(super) search: Entity<TextInput>,
     mode: Mode,
@@ -77,6 +83,7 @@ pub(super) struct PeopleState {
     grouping: &'static str,
     excluded: HashSet<String>,
     collapsed: HashSet<String>,
+    other_grouping: GroupFilters,
     selected: Option<String>,
     /// The person and the row that was clicked last in the lists.
     clicked_row: Option<(String, String)>,
@@ -158,6 +165,7 @@ impl PeopleState {
             grouping: "known_from",
             excluded: HashSet::new(),
             collapsed: HashSet::new(),
+            other_grouping: GroupFilters::default(),
             selected: None,
             clicked_row: None,
             controls_open: false,
@@ -210,6 +218,9 @@ impl PeopleState {
         self.mode = Mode::Graph;
         self.browser = Browser::Tree;
         self.set_grouping("known_from");
+        self.other_grouping = GroupFilters::default();
+        self.excluded.clear();
+        self.collapsed.clear();
         self.selected = None;
         self.controls_open = false;
         self.show_connections = true;
@@ -232,9 +243,12 @@ impl PeopleState {
     }
 
     fn set_grouping(&mut self, grouping: &'static str) {
-        self.grouping = grouping;
-        self.excluded.clear();
-        self.collapsed.clear();
+        if self.grouping != grouping {
+            std::mem::swap(&mut self.excluded, &mut self.other_grouping.excluded);
+            std::mem::swap(&mut self.collapsed, &mut self.other_grouping.collapsed);
+            self.grouping = grouping;
+        }
+        self.clicked_row = None;
         self.reset_simulation();
         self.drag = None;
     }
@@ -518,6 +532,8 @@ impl CastleApp {
         self.people.mode = Mode::Split;
         self.people.search.update(cx, |input, cx| input.clear(cx));
         self.people.set_grouping("known_from");
+        self.people.excluded.clear();
+        self.people.collapsed.clear();
         cx.notify();
         true
     }
@@ -590,9 +606,6 @@ impl CastleApp {
         self.people.mode = mode;
         self.people.hovered = None;
         self.people.auto_fit = true;
-        if mode == Mode::Split {
-            self.people.set_grouping("known_from");
-        }
         self.people.map.end_drag(cx);
         cx.notify();
     }

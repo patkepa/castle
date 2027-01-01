@@ -84,6 +84,10 @@ impl CastleApp {
         rows: &mut Vec<AnyElement>,
         cx: &mut Context<Self>,
     ) {
+        // A person shared by two groups must not revive the hidden branch.
+        if node.kind == Kind::Category && !visible_category(node, &self.people.excluded) {
+            return;
+        }
         let path = format!("{parent}/{}", node.id);
         if node.kind == Kind::Person {
             if tree.matches.contains(node.id.as_str()) {
