@@ -3,7 +3,7 @@ use gpui::{Context, Div, Entity, Focusable, FontWeight, Window, div, prelude::*,
 use gpui_kit::component::{
     Disableable,
     input::{InputEvent, InputState},
-    menu::{DropdownMenu, PopupMenuItem},
+    menu::DropdownMenu,
 };
 
 use super::{
@@ -225,18 +225,20 @@ impl CastleApp {
         {
             return None;
         }
+        let dropdown = self.dropdown();
         let can_create_note = self.can_create_library_entry(EntryKind::Note);
         let app = cx.weak_entity();
         Some(
             choice_button("library-add", "Add", true, cx)
                 .debug_selector(|| "library-add".into())
-                .dropdown_menu(move |mut menu, _, _| {
+                .dropdown_menu(move |menu, window, _| {
+                    let mut menu = dropdown.menu(menu, window);
                     for kind in EntryKind::ALL {
                         if matches!(kind, EntryKind::Note) && !can_create_note {
                             continue;
                         }
                         let app = app.clone();
-                        menu = menu.item(PopupMenuItem::new(kind.new_label()).on_click(
+                        menu = menu.item(dropdown.item(kind.new_label()).on_click(
                             move |_, window, cx| {
                                 let _ = app.update(cx, |view, cx| {
                                     view.open_library_creation(kind, window, cx)

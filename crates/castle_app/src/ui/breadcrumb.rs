@@ -10,9 +10,9 @@ use gpui::{
 use gpui_kit::{
     base::Popup,
     component::{
-        Icon, Selectable, Side,
+        Icon, Selectable,
         button::{Button, ButtonVariants},
-        menu::{PopupMenu, PopupMenuItem},
+        menu::PopupMenu,
     },
 };
 
@@ -308,9 +308,11 @@ impl CastleApp {
             .or_else(|| window.focused(cx))
             .unwrap_or_else(|| self.shell_focus.clone());
         let app = cx.weak_entity();
+        let dropdown = self.dropdown();
         let item = |label: String, route: Route, glyph: &'static str, checked: bool| {
             let app = app.clone();
-            PopupMenuItem::new(label)
+            dropdown
+                .item(label)
                 .icon(Icon::default().path(glyph).text_color(rgb(if checked {
                     ACCENT_HOVER
                 } else {
@@ -326,15 +328,13 @@ impl CastleApp {
                     });
                 })
         };
-        let popup = PopupMenu::build(window, cx, |menu, _, _| {
-            let mut menu = menu
+        let popup = PopupMenu::build(window, cx, |menu, window, _| {
+            let mut menu = dropdown
+                .menu(menu, window)
                 .action_context(return_focus.clone())
                 .accessibility_label(heading.clone())
                 .accessibility_id("breadcrumb-menu")
-                .check_side(Side::Right)
-                .scrollable(true)
-                .min_w(px(224.))
-                .max_w(px(360.));
+                .min_w(px(224.));
             if crumb.route != self.route {
                 menu = menu
                     .item(item(

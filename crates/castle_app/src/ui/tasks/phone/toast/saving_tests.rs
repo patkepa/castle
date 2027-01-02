@@ -111,6 +111,36 @@ fn exercise_tasks_at(
 }
 
 #[gpui::test]
+fn phone_status_dropdown_has_touch_rows_and_selects_the_last_status(cx: &mut gpui::TestAppContext) {
+    exercise_tasks(cx, |app, cx, _, _| {
+        app.update(cx, |app, cx| {
+            app.close_phone_task_detail(cx);
+            app.tasks.selected = None;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let last = cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("phone-top-bar-menu").is_none());
+            window.click("phone-task-options", cx);
+            window.render_frame(cx);
+            let menu = window.within("popup-menu");
+            assert_eq!(menu.find_by_label("Any status").checked(), Some(true));
+            let bounds = menu.find_by_label("Cancelled").bounds();
+            assert!(bounds.size.height >= px(44.));
+            assert!(bounds.bottom() <= window.find("popup-menu").bounds().bottom());
+            bounds.center()
+        });
+        cx.simulate_click(last, Default::default());
+        cx.run_until_parked();
+        assert_eq!(
+            app.read_with(cx, |app, _| app.tasks.filter),
+            Some(TaskStatus::Cancelled)
+        );
+    });
+}
+
+#[gpui::test]
 fn empty_group_is_centered_in_the_available_phone_list(cx: &mut gpui::TestAppContext) {
     exercise_tasks(cx, |app, cx, _, _| {
         app.update(cx, |app, cx| {

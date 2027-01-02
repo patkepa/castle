@@ -32,7 +32,7 @@ impl Dropdown {
             .clamp(px(1.), px(360.));
         menu.min_w(width.min(px(200.)))
             .max_w(width)
-            .max_h(available.clamp(self.height, px(420.)))
+            .max_h(available.clamp(self.height, self.height * 12.))
             .scrollable(true)
             .check_side(Side::Right)
     }
