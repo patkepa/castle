@@ -7,18 +7,27 @@ version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+# The cargo alias starts a lightweight dispatcher. Keep the complete tool
+# available by default for direct runs and workspace tests.
+[features]
+default = ["project-tools"]
+project-tools = [
+    "dep:castle-core", "dep:castle-project", "dep:percent-encoding",
+    "dep:serde_json", "dep:ureq", "dep:rustix", "dep:tempfile",
+]
+
 [dependencies]
 anyhow.workspace = true
-castle-project = { path = "../crates/castle_project" }
-castle-core = { path = "../crates/castle_core" }
+castle-project = { path = "../crates/castle_project", optional = true }
+castle-core = { path = "../crates/castle_core", optional = true }
 clap.workspace = true
-serde_json.workspace = true
-ureq = { version = "3.3.0", default-features = false, features = ["rustls"] }
-percent-encoding = "2.3.2"
+serde_json = { workspace = true, optional = true }
+ureq = { optional = true, version = "3.3.0", default-features = false, features = ["rustls"] }
+percent-encoding = { version = "2.3.2", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-rustix = { version = "1.1.6", features = ["fs"] }
-tempfile.workspace = true
+rustix = { optional = true, version = "1.1.6", features = ["fs"] }
+tempfile = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -6,8 +6,20 @@ use std::process::Command;
 use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
+#[cfg(feature = "project-tools")]
 mod gpui_bundle;
+#[cfg(feature = "project-tools")]
 mod locations;
+
+#[derive(Debug, Args)]
+struct PackageArgs {
+    /// Create a zipped distributable.
+    #[arg(long)]
+    make: bool,
+    /// macOS signing identity. Defaults to ad-hoc signing (`-`).
+    #[arg(long, default_value = "-")]
+    identity: String,
+}
 
 #[derive(Debug, Parser)]
 #[command(about = "Castle repository automation", version)]
@@ -67,7 +79,7 @@ enum Task {
         target: Scope,
     },
     /// Package and sign the macOS app.
-    Package(gpui_bundle::PackageArgs),
+    Package(PackageArgs),
     /// Refresh cached coordinates for person records.
     SyncPersonLocations {
         /// Check for stale coordinates without network access or edits.
@@ -199,10 +211,36 @@ impl Xtask {
                 IosDevice::Tablet { command } => self.flash("tablet", command),
             },
             Task::Lint { target } => self.lint(target),
+            #[cfg(feature = "project-tools")]
             Task::Install { identity } => gpui_bundle::install(self, identity),
+            #[cfg(feature = "project-tools")]
             Task::Package(args) => gpui_bundle::package(self, args),
+            #[cfg(feature = "project-tools")]
             Task::SyncPersonLocations { check } => locations::run(&self.root, check),
             Task::Test { target } => self.test(target),
+            // Only project and packaging commands need to compile Castle's
+            // storage, networking and Markdown dependencies before they run.
+            #[cfg(not(feature = "project-tools"))]
+            Task::Install { .. }
+            | Task::Package(_)
+            | Task::SyncPersonLocations { .. }
+            | Task::ValidateLibrary => {
+                let run = [
+                    "run",
+                    "--locked",
+                    "-p",
+                    "xtask",
+                    "--features",
+                    "project-tools",
+                    "--",
+                ];
+                self.cargo(
+                    run.map(OsString::from)
+                        .into_iter()
+                        .chain(env::args_os().skip(1)),
+                )
+            }
+            #[cfg(feature = "project-tools")]
             Task::ValidateLibrary => {
                 locations::run(&self.root, true)?;
                 self.cargo(["run", "--locked", "-p", "castle-cli", "--", "validate"])
@@ -267,6 +305,18 @@ impl Xtask {
         let mut command = Command::new(program);
         command.args(args).current_dir(&self.root);
         eprintln!("+ {command:?}");
+        // Cargo exports xtask's package metadata to this process. If it leaks
+        // into a nested build, build scripts tracking those variables (ring)
+        // see a different environment each time we switch to or from xtask.
+        for (key, _) in env::vars_os() {
+            if key.to_str().is_some_and(|name| {
+                name.starts_with("CARGO_PKG_")
+                    || name.starts_with("CARGO_MANIFEST_")
+                    || matches!(name, "CARGO_BIN_NAME" | "CARGO_CRATE_NAME")
+            }) {
+                command.env_remove(key);
+            }
+        }
         let status = command
             .status()
             .with_context(|| format!("failed to start {command:?}"))?;
