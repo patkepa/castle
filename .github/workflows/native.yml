@@ -23,6 +23,8 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - run: rustup show active-toolchain
+      - run: python3 -B scripts/test_agent_cargo.py
+      - run: cargo test --locked -p xtask --no-default-features --profile xtask
       - run: cargo xtask check
       - run: cargo xtask validate-library
       - run: rustup target add aarch64-apple-ios-sim

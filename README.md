@@ -39,6 +39,40 @@ iPhone and iPad installation. The [architecture](ARCHITECTURE.md) and
 [CLI guide](crates/README.md) describe the Rust workspace.
 For all UI work, follow [Brick, Castle’s design standard](DESIGN.md).
 
+### Parallel builds
+
+When several agents are compiling on the same Mac or Linux host, run these
+commands from each worktree root. Start with the package you changed and
+choose the final check that covers your changes.
+
+```sh
+./scripts/agent_cargo.py check --locked -p castle-app --tests
+./scripts/agent_cargo.py test --locked -p castle-core parses_frontmatter
+./scripts/agent_cargo.py xtask check-gpui
+```
+
+The helper admits one command per worktree and two at a time per user sharing
+the same temporary directory. Each defaults to half the logical CPUs for
+Cargo jobs and Rust test threads. Explicit `CARGO_BUILD_JOBS` and
+`RUST_TEST_THREADS` values take precedence. Plain Cargo commands run independently.
+Use `cargo xtask format` and `cargo xtask dev` directly. The small `xtask`
+launcher builds under `target/xtask/` so formatting can start during app builds.
+
+Keep the default `target/` in each worktree. Sharing a build directory can
+reuse another checkout's code and paths. On macOS with Python 3.11+ and APFS,
+the helper can start an empty `target/debug/` with copy-on-write clones of
+registry dependencies from the main checkout. It skips busy sources, different
+lockfiles or toolchains, and unsupported volumes. Castle crates and incremental
+state stay local. Use `--seed-from /path/to/trusted/checkout` or `--no-seed`
+before the command to select another cache or skip cloning. Recheck the
+[Cargo build directory layout](https://doc.rust-lang.org/cargo/reference/build-cache.html)
+when upgrading from Cargo 1.100.
+
+To check disk use, run `du -sh target` and `cargo clean --workspace --dry-run`.
+When the checkout is idle, `cargo clean --workspace` removes workspace build
+outputs and retains third-party dependencies. A plain `cargo clean` also
+deletes other files under `target/`, including review screenshots and packages.
+
 ### Signing local macOS installs
 
 `cargo xtask install` selects your Apple Development certificate when exactly

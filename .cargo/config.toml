@@ -1,2 +1,2 @@
 [alias]
-xtask = "run --locked --package xtask --no-default-features --"
+xtask = "run --locked --package xtask --no-default-features --profile xtask --"

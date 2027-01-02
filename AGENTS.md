@@ -18,6 +18,18 @@ On macOS, install Xcode and rustup. Run commands from the workspace root with th
 - `cargo xtask build` builds the app. `cargo xtask package` signs a macOS bundle. See the [app guide](crates/castle_app/README.md) for iOS targets.
 - `cargo xtask check` checks formatting, runs Clippy with warnings as errors, tests the workspace, and builds the app.
 
+### Concurrent agents
+
+When agents share a Mac or Linux host, use `./scripts/agent_cargo.py` for
+builds, checks, tests and lints from each worktree root. This lets two
+checkouts build at a time. Keep each worktree's default `target/` and profile
+settings. A new target per task repeats the dependency build, and a shared
+one can run stale code.
+
+- Start with `./scripts/agent_cargo.py check --locked -p <package> --tests` or a focused `./scripts/agent_cargo.py test --locked -p <package> <filter>`.
+- Run the relevant final check once, e.g. `./scripts/agent_cargo.py xtask check-gpui` or `./scripts/agent_cargo.py xtask check`. The latter covers the app, runtime and portable crates.
+- Keep using `cargo xtask format` and `cargo xtask dev` directly. Avoid cleaning another agent's outputs. See [parallel builds](README.md#parallel-builds) for cache reuse and disk usage.
+
 ## Coding style
 
 Use four-space indentation and `snake_case` for Rust modules and functions. Run `cargo xtask format` to apply rustfmt.

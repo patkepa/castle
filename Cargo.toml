@@ -7,6 +7,13 @@ resolver = "2"
 [profile.dev]
 debug = "line-tables-only"
 
+# Keep the small dispatcher off the app's build lock. In particular,
+# formatting can run while Cargo is testing or linking in target/debug.
+[profile.xtask]
+inherits = "dev"
+debug = 0
+incremental = false
+
 [workspace.package]
 edition = "2024"
 rust-version = "1.100"

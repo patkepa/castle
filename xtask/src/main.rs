@@ -304,7 +304,8 @@ impl Xtask {
     ) -> Result<()> {
         let mut command = Command::new(program);
         command.args(args).current_dir(&self.root);
-        eprintln!("+ {command:?}");
+        let invocation = format!("{command:?}");
+        eprintln!("+ {invocation}");
         // Cargo exports xtask's package metadata to this process. If it leaks
         // into a nested build, build scripts tracking those variables (ring)
         // see a different environment each time we switch to or from xtask.
@@ -319,8 +320,8 @@ impl Xtask {
         }
         let status = command
             .status()
-            .with_context(|| format!("failed to start {command:?}"))?;
-        ensure!(status.success(), "{command:?} failed ({status})");
+            .with_context(|| format!("failed to start {invocation}"))?;
+        ensure!(status.success(), "{invocation} failed ({status})");
         Ok(())
     }
 }
