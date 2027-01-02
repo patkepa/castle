@@ -10,6 +10,7 @@ use super::{
 };
 use crate::route::Route;
 
+mod collections;
 mod home;
 pub(super) use home::HomeState;
 #[cfg(test)]
@@ -38,15 +39,17 @@ impl CastleApp {
             return Vec::new();
         };
         if self.shows_home() {
-            let notes = library.recent_notes(self.home.stones());
-            let route = |note: &CatalogNote| Route::Note(note.id.clone());
-            return notes.into_iter().map(route).collect();
+            if self.first_note_home(cx) {
+                return Vec::new();
+            }
+            return self.home.routes();
         }
         let query = self.search_input.read(cx).text().trim().to_lowercase();
-        let Route::Library { section, directory } = &self.route else {
-            return Vec::new();
-        };
-        if let Some(section_id) = section {
+        if let Route::Library {
+            section: Some(section_id),
+            directory,
+        } = &self.route
+        {
             let folders = library
                 .folders_in_directory(section_id, directory)
                 .into_iter()
@@ -63,21 +66,12 @@ impl CastleApp {
                 })
                 .map(|index| Route::Note(library.notes[index].id.clone()));
             folders.chain(notes).collect()
-        } else {
-            library
-                .sections
-                .iter()
-                .filter(|section| {
-                    query.is_empty()
-                        || format!("{} {}", section.label, section.id)
-                            .to_lowercase()
-                            .contains(&query)
-                })
-                .map(|section| Route::Library {
-                    section: Some(section.id.clone()),
-                    directory: Vec::new(),
-                })
+        } else if self.route == Route::Collections {
+            collections::matching(library, &query)
+                .map(|section| Route::browse(&section.id, Vec::new()))
                 .collect()
+        } else {
+            Vec::new()
         }
     }
 
@@ -97,8 +91,12 @@ impl CastleApp {
 
     pub(super) fn select_library_item(&mut self, index: usize, cx: &mut Context<Self>) {
         self.library_selection = Some(index);
-        self.library_scroll
-            .scroll_to_item(index / self.library_columns(), ScrollStrategy::Center);
+        if self.shows_home() {
+            self.home.reveal(index, &self.library_scroll);
+        } else {
+            self.library_scroll
+                .scroll_to_item(index / self.library_columns(), ScrollStrategy::Center);
+        }
         cx.notify();
     }
 

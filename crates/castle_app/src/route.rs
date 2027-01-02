@@ -36,6 +36,8 @@ pub(crate) enum Route {
         section: Option<String>,
         directory: Vec<String>,
     },
+    /// The parent of all collections, separate from the Library home page.
+    Collections,
     Note(String),
     Tasks,
     Code,
@@ -109,6 +111,7 @@ impl Route {
         let mut segments = relative.split('/').filter(|part| !part.is_empty());
         match (segments.next(), segments.next()) {
             (None | Some("library"), None) => Self::library_root(),
+            (Some("browse"), None) => Self::Collections,
             (Some("browse"), Some(section)) => {
                 Self::browse(&decode(section), segments.map(decode).collect())
             }
@@ -154,6 +157,7 @@ impl Route {
     pub(crate) fn label(&self) -> &'static str {
         match self {
             Self::Library { .. } => "Library",
+            Self::Collections => "Collections",
             Self::Note(_) => "Note",
             Self::Tasks => "Tasks",
             Self::Code => "Agents",
@@ -166,7 +170,7 @@ impl Route {
     }
 
     pub(crate) fn is_library(&self) -> bool {
-        matches!(self, Self::Library { .. })
+        matches!(self, Self::Library { .. } | Self::Collections)
     }
 
     pub(crate) fn is_note(&self) -> bool {
@@ -209,6 +213,7 @@ mod tests {
         for path in ["/", "/library"] {
             assert_eq!(route(path), Route::library_root());
         }
+        assert_eq!(route("/browse"), Route::Collections);
         assert_eq!(route("/code"), Route::Code);
         assert_eq!(route("/agents"), Route::Code);
         assert_eq!(route("/agents-chat"), Route::NotFound);

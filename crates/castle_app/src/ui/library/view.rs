@@ -3,7 +3,7 @@
 
 use std::{ops::Range, sync::Arc};
 
-use castle_runtime::{AppSnapshot, CatalogNote, LibraryFolder, NO_EXCERPT, SectionSummary};
+use castle_runtime::{AppSnapshot, CatalogNote, LibraryFolder, NO_EXCERPT};
 use chrono::{DateTime, Local};
 use gpui::{
     AnyElement, Context, Div, FontWeight, IntoElement, SharedString, UniformListScrollHandle, div,
@@ -70,6 +70,9 @@ fn opening(
 impl CastleApp {
     /// How many entries of a collection lie side by side.
     pub(super) fn library_columns(&self) -> usize {
+        if self.route == Route::Collections {
+            return self.home.collection_columns.get().max(1);
+        }
         match self.view_mode() {
             ViewMode::Grid if !self.on_phone() => 3,
             _ => 1,
@@ -86,17 +89,15 @@ impl CastleApp {
         scroll: &UniformListScrollHandle,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        let Route::Library { section, directory } = route else {
-            return div().id("library-page");
-        };
-        if self.shows_home() && !self.first_note_home(cx) {
-            return self.render_home(library, window, cx);
+    ) -> gpui::Stateful<Div> {
+        let home = *route == Route::library_root();
+        if home && !self.first_note_home(cx) {
+            return self.render_home(library, scroll, window, cx);
         }
-        let section_id = section.as_deref();
         let metrics = self.metrics();
         let mut page = div()
             .id("library-page")
+            .debug_selector(|| "library-page".into())
             .min_h_0()
             .flex_1()
             .overflow_hidden()
@@ -108,10 +109,18 @@ impl CastleApp {
         if !self.on_phone() {
             page = page.p_0();
         }
-        let query = self.search_input.read(cx).text().trim().to_lowercase();
-
         page = self.library_context_target(page, route.clone(), true, cx);
-        if let Some(section_id) = section_id {
+        if home {
+            return page.when(self.can_create_library_entry(EntryKind::Note), |page| {
+                page.child(self.first_note_prompt(cx))
+            });
+        }
+        let query = self.search_input.read(cx).text().trim().to_lowercase();
+        if let Route::Library {
+            section: Some(section_id),
+            directory,
+        } = route
+        {
             let section = library.section(section_id);
             let current_label = directory
                 .last()
@@ -153,119 +162,68 @@ impl CastleApp {
                 }
             }
             if folders.is_empty() && notes.is_empty() {
-                page = if query.is_empty() {
+                return if query.is_empty() {
                     page.child(self.empty_library(cx))
                 } else {
                     page.child(self.empty_search())
                 };
-            } else {
-                page = page
-                    .pb_0()
-                    .child(self.render_entries(library, section_id, folders, notes, scroll, cx));
             }
-        } else {
-            let sections = library
-                .sections
-                .iter()
-                .filter(|section| {
-                    query.is_empty()
-                        || format!("{} {}", section.label, section.id)
-                            .to_lowercase()
-                            .contains(&query)
-                })
+            page = page
+                .pb_0()
+                .child(self.render_entries(library, section_id, folders, notes, scroll, cx));
+        } else if *route == Route::Collections {
+            let width = self.page_width(window) - 2. * GAP;
+            let columns = collections::columns(width, library.sections.len());
+            self.home.collection_columns.set(columns);
+            let sections = collections::matching(library, &query)
                 .cloned()
                 .collect::<Vec<_>>();
-            if self.on_phone() && query.is_empty() {
-                page = page.child(self.phone_home_heading(library, window, cx));
-            }
-            if self.first_note_home(cx) {
-                return page.when(self.can_create_library_entry(EntryKind::Note), |page| {
+            if sections.is_empty() {
+                return if query.is_empty() {
                     page.child(
                         div()
-                            .debug_selector(|| "first-note-home".into())
-                            .relative()
-                            .flex_1()
-                            .overflow_hidden()
-                            .child(self.home_castle(false))
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left(px(22.))
-                                    .bottom(px(26.))
-                                    .w(px(380.))
-                                    .max_w(relative(0.52))
-                                    .child(
-                                        div()
-                                            .font_family(HEAD_FONT)
-                                            .text_size(px(20.))
-                                            .line_height(px(30.))
-                                            .text_color(rgb(MUTED))
-                                            .child(
-                                                "This castle is empty. Your first note is its \
-                                                 first stone.",
-                                            ),
-                                    )
-                                    .child(div().mt(px(16.)).flex().child(
-                                        primary_action("New note", "New note", cx).on_click(
-                                            cx.listener(|this, _, window, cx| {
-                                                this.open_library_creation(
-                                                    EntryKind::Note,
-                                                    window,
-                                                    cx,
-                                                )
-                                            }),
-                                        ),
-                                    )),
-                            ),
+                            .p_4()
+                            .text_color(rgb(QUIET))
+                            .child("No collections yet."),
                     )
-                });
+                } else {
+                    page.child(self.empty_search())
+                };
             }
-            page = if sections.is_empty() {
-                page.child(self.empty_search())
-            } else {
-                page.pb_0()
-                    .child(self.render_sections(&sections, scroll, cx))
-            };
+            page = page
+                .pb_0()
+                .child(self.render_collections(sections, columns, scroll, cx));
         }
         page
     }
 
-    fn render_sections(
-        &self,
-        sections: &[SectionSummary],
-        scroll: &UniformListScrollHandle,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let sections = sections.to_vec();
-        uniform_list(
-            "library-section-rows",
-            sections.len(),
-            cx.processor(move |this, rows: Range<usize>, _, cx| {
-                rows.map(|index| {
-                    let row = this.section_row(&sections[index], cx);
-                    div().w_full().child(this.lift(("tile-target", index), row))
-                })
-                .collect::<Vec<_>>()
-            }),
-        )
-        .min_h_0()
-        .flex_1()
-        .track_scroll(scroll)
-    }
-
-    fn section_row(&self, section: &SectionSummary, cx: &mut Context<Self>) -> AnyElement {
-        self.phone_library_row(
-            SharedString::from(format!("section-tile-{}", section.id)),
-            &section.icon,
-            section.label.clone(),
-            Some(count(section.count as i64, "1 note", "notes")),
-            false,
-            Route::Library {
-                section: Some(section.id.clone()),
-                directory: Vec::new(),
-            },
-            cx,
-        )
+    fn first_note_prompt(&self, cx: &mut Context<Self>) -> Div {
+        let create = primary_action("New note", "New note", cx).on_click(cx.listener(
+            |this, _, window, cx| this.open_library_creation(EntryKind::Note, window, cx),
+        ));
+        div()
+            .debug_selector(|| "first-note-home".into())
+            .relative()
+            .flex_1()
+            .overflow_hidden()
+            .child(self.home_castle(false))
+            .child(
+                div()
+                    .absolute()
+                    .left(px(22.))
+                    .bottom(px(26.))
+                    .w(px(380.))
+                    .max_w(relative(0.52))
+                    .child(
+                        div()
+                            .font_family(HEAD_FONT)
+                            .text_size(px(20.))
+                            .line_height(px(30.))
+                            .text_color(rgb(MUTED))
+                            .child("This castle is empty. Your first note is its first stone."),
+                    )
+                    .child(div().mt(px(16.)).flex().child(create)),
+            )
     }
 
     fn render_entries(

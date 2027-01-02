@@ -147,11 +147,13 @@ impl CastleApp {
         )
     }
 
-    /// Only folders made at Library home start a collection. Notes still
+    /// Folders made on Home or in Collections start a collection. Notes still
     /// need a parent, so prefer Notes when no collection is open.
     pub(super) fn new_entry_directory(&self, route: &Route, kind: EntryKind) -> Option<String> {
         let library = self.library_state.snapshot()?;
-        if matches!(kind, EntryKind::Folder) && route == &Route::library_root() {
+        if matches!(kind, EntryKind::Folder)
+            && (route == &Route::library_root() || *route == Route::Collections)
+        {
             return Some(String::new());
         }
         if let Route::Library {
@@ -438,6 +440,7 @@ impl CastleApp {
         let directory = parts.map(str::to_owned).collect::<Vec<_>>();
         let parent = match directory.split_last() {
             Some((_, parent)) => Route::browse(section, parent.to_vec()),
+            None if self.route == Route::Collections => Route::Collections,
             None => Route::library_root(),
         };
         if self.route != parent {
@@ -459,7 +462,7 @@ impl CastleApp {
             return;
         };
         if self.shows_home() {
-            // Only its notes are on the home page, so open the folder itself.
+            // A new collection may be beyond the preview on Home.
             if self.library_creation_directory(target).is_some() {
                 let target = target.clone();
                 self.pending_library_folder = None;

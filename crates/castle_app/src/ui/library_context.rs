@@ -227,6 +227,16 @@ impl CastleApp {
             return Some((subject, creation_items().collect()));
         }
         match destination {
+            Route::Collections => Some((
+                destination.label().to_owned(),
+                vec![
+                    MenuItem::new("Open", Open(destination.clone())),
+                    MenuItem::new(
+                        "Copy Castle link",
+                        Copy(castle_link("/browse"), "Castle link copied"),
+                    ),
+                ],
+            )),
             Route::Calendar { .. } if self.client.is_some() => Some((
                 "Calendar".into(),
                 self.drawing_menu_items(ink::Page::Calendar),
