@@ -1183,9 +1183,9 @@ impl CastleApp {
             return self.render_opening();
         };
         match &self.route {
-            Route::Library { .. } | Route::Collections => self
-                .render_library(library, &self.route, &self.library_scroll, window, cx)
-                .into_any_element(),
+            Route::Library { .. } | Route::Collections => {
+                self.render_library(library, &self.route, &self.library_scroll, window, cx)
+            }
             Route::Note(note_id) => self.render_note(library, note_id, heading, window, cx),
             Route::Code if self.policy().remote_agents => self
                 .render_remote_agents(false, window, cx)

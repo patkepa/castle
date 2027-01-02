@@ -14,9 +14,10 @@
 use std::{cell::RefCell, rc::Rc, time::Instant};
 
 use gpui::{
-    AnyElement, App, Bounds, ContentMask, DispatchPhase, Element, ElementId, GlobalElementId,
-    HitboxBehavior, InspectorElementId, IntoElement, LayoutId, ListState, Pixels, ScrollEvent,
-    ScrollHandle, ScrollSource, TouchPhase, UniformListScrollHandle, Window, point, px,
+    AnyElement, App, Bounds, ContentMask, DispatchPhase, Div, Element, ElementId, GlobalElementId,
+    HitboxBehavior, InspectorElementId, IntoElement, LayoutId, ListState, Pixels, RenderOnce,
+    ScrollEvent, ScrollHandle, ScrollSource, Stateful, StatefulInteractiveElement, TouchPhase,
+    UniformListScrollHandle, Window, point, px,
 };
 
 /// How strongly the content resists stretching. `UIScrollView` uses 0.55.
@@ -81,12 +82,24 @@ impl ScrollEdges {
                     bottom: offset <= REST - max,
                 }
             }
-            Self::List(state) => Ends {
-                top: f32::from(state.scroll_px_offset_for_scrollbar().y) >= -REST,
-                bottom: state
-                    .is_scrolled_to_end()
-                    .unwrap_or_else(|| f32::from(state.max_offset_for_scrollbar().y) <= REST),
-            },
+            Self::List(state) => {
+                // A virtual list can reach its last row with earlier rows
+                // still unmeasured. Use that row when the total is unknown.
+                let bottom = state.is_scrolled_to_end().unwrap_or_else(|| {
+                    let count = state.item_count();
+                    if state.logical_scroll_top().item_ix >= count {
+                        return true;
+                    }
+                    let last = count - 1;
+                    state.bounds_for_item(last).is_some_and(|row| {
+                        row.bottom() <= state.viewport_bounds().bottom() + px(REST)
+                    })
+                });
+                Ends {
+                    top: f32::from(state.scroll_px_offset_for_scrollbar().y) >= -REST,
+                    bottom,
+                }
+            }
         }
     }
 }
@@ -139,7 +152,7 @@ impl Spring {
 }
 
 /// The resisted distance the content moves for `pull` of finger travel in a
-/// view `extent` tall: one for one at first, approaching `extent`.
+/// view `extent` tall. Starts at `RESISTANCE` and approaches `extent`.
 fn band(pull: f32, extent: f32) -> f32 {
     if extent <= 0. {
         return 0.;
@@ -244,31 +257,76 @@ impl Stretch {
     }
 }
 
-/// Wraps `child`, a vertical scroll view whose ends `edges` reports, so that
-/// touch drags past its ends stretch it. `child` keeps its own layout style.
-pub(in crate::ui) fn elastic(
-    child: impl IntoElement,
-    edges: impl Into<ScrollEdges>,
-    stretch: &Elastic,
-) -> ElasticScroll {
-    ElasticScroll {
-        child: child.into_any_element(),
-        edges: edges.into(),
-        stretch: stretch.clone(),
+/// Finish a vertical scrolling div. Use the tracked variant when navigation,
+/// keyboard selection or an anchor already owns the scroll position.
+pub(in crate::ui) trait ElasticScrollExt {
+    fn elastic_scroll(self) -> ScrollDiv;
+    fn elastic_scroll_with(self, scroll: &ScrollHandle) -> ElasticScroll;
+}
+
+impl ElasticScrollExt for Stateful<Div> {
+    fn elastic_scroll(self) -> ScrollDiv {
+        ScrollDiv(self)
+    }
+
+    fn elastic_scroll_with(self, scroll: &ScrollHandle) -> ElasticScroll {
+        let id = Element::id(&self).expect("a stateful div has an id");
+        elastic(id, self.overflow_y_scroll().track_scroll(scroll), scroll)
     }
 }
 
+#[derive(IntoElement)]
+pub(in crate::ui) struct ScrollDiv(Stateful<Div>);
+
+impl RenderOnce for ScrollDiv {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let id = Element::id(&self.0).expect("a stateful div has an id");
+        let handle = window.use_keyed_state(id, cx, |_, _| ScrollHandle::new());
+        self.0.elastic_scroll_with(handle.read(cx))
+    }
+}
+
+/// Wrap a virtual list without changing its layout or scroll position.
+pub(in crate::ui) fn elastic(
+    id: impl Into<ElementId>,
+    child: impl IntoElement,
+    edges: impl Into<ScrollEdges>,
+) -> ElasticScroll {
+    ElasticScroll {
+        id: id.into(),
+        child: child.into_any_element(),
+        edges: edges.into(),
+        on_scroll: None,
+    }
+}
+
+type ScrollListener = Box<dyn Fn(&ScrollEvent, &mut Window, &mut App)>;
+
 pub(in crate::ui) struct ElasticScroll {
+    id: ElementId,
     child: AnyElement,
     edges: ScrollEdges,
-    stretch: Elastic,
+    on_scroll: Option<ScrollListener>,
+}
+
+impl ElasticScroll {
+    /// Observe scrolls even when the spring takes the entire movement.
+    pub(in crate::ui) fn on_scroll(
+        mut self,
+        listener: impl Fn(&ScrollEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_scroll = Some(Box::new(listener));
+        self
+    }
 }
 
 impl Element for ElasticScroll {
     type RequestLayoutState = ();
-    type PrepaintState = Option<gpui::Hitbox>;
+    type PrepaintState = (gpui::Hitbox, Elastic, Option<ContentMask<Pixels>>);
 
     fn id(&self) -> Option<ElementId> {
+        // Moving a task card between columns relies on the list's original
+        // element path. Scope only the spring state, never the children.
         None
     }
 
@@ -294,61 +352,82 @@ impl Element for ElasticScroll {
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
-    ) -> Option<gpui::Hitbox> {
+    ) -> Self::PrepaintState {
         // Inserted before the child, the hitbox lies behind its content and
         // never takes a tap from it.
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        // A view that leaves the screen mid-drag drops its stretch. Its
+        // actual scroll handle can live on in the navigation history.
+        let key = (self.id.clone(), "elastic").into();
+        let elastic = window.with_global_id(key, |id, window| {
+            window.with_element_state(id, |state: Option<Elastic>, _| {
+                let state = state.unwrap_or_default();
+                (state.clone(), state)
+            })
+        });
         let offset = {
-            let mut stretch = self.stretch.0.borrow_mut();
+            let mut stretch = elastic.0.borrow_mut();
             stretch.extent = f32::from(bounds.size.height);
-            stretch.offset(Instant::now())
+            let now = cx.background_executor().now();
+            if cx.reduce_motion() {
+                stretch.spring = None;
+            } else if stretch.animating(now) {
+                window.request_animation_frame();
+            }
+            stretch.offset(now)
         };
-        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+        // Clip the displaced content, but leave shadows and focus rings
+        // alone when the view is at rest.
+        let mask = (offset != 0.).then_some(ContentMask { bounds });
+        window.with_content_mask(mask, |window| {
             window.with_element_offset(point(px(0.), px(offset)), |window| {
                 self.child.prepaint(window, cx);
             });
         });
-        Some(hitbox)
+        (hitbox, elastic, mask)
     }
 
     fn paint(
         &mut self,
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
+        _: Bounds<Pixels>,
         _: &mut (),
-        hitbox: &mut Option<gpui::Hitbox>,
+        (hitbox, elastic, mask): &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
-        if self.stretch.0.borrow_mut().animating(Instant::now()) {
-            window.request_animation_frame();
-        }
-        if let Some(hitbox) = hitbox.take() {
-            let stretch = self.stretch.clone();
-            let edges = self.edges.clone();
-            let view = window.current_view();
-            window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
-                if phase != DispatchPhase::Capture
-                    || event.source != ScrollSource::Touch
-                    || !hitbox.should_handle_scroll(window)
-                {
-                    return;
-                }
-                let delta = f32::from(event.delta.pixel_delta(window.line_height()).y);
-                let taken = stretch.0.borrow_mut().step(
-                    event.touch_phase,
-                    delta,
-                    edges.at_ends(),
-                    Instant::now(),
-                );
-                if taken {
-                    cx.stop_propagation();
-                    cx.notify(view);
-                }
-            });
-        }
-        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+        let on_scroll = self.on_scroll.take();
+        let hitbox = hitbox.clone();
+        let stretch = elastic.clone();
+        let edges = self.edges.clone();
+        let view = window.current_view();
+        window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+            if phase != DispatchPhase::Capture || !hitbox.should_handle_scroll(window) {
+                return;
+            }
+            if let Some(listener) = &on_scroll {
+                listener(event, window, cx);
+            }
+            if event.source != ScrollSource::Touch {
+                return;
+            }
+            let delta = event.delta.pixel_delta(window.line_height());
+            if delta.x.abs() > delta.y.abs() {
+                return;
+            }
+            let taken = stretch.0.borrow_mut().step(
+                event.touch_phase,
+                f32::from(delta.y),
+                edges.at_ends(),
+                cx.background_executor().now(),
+            );
+            if taken {
+                cx.stop_propagation();
+                cx.notify(view);
+            }
+        });
+        window.with_content_mask(*mask, |window| {
             self.child.paint(window, cx);
         });
     }

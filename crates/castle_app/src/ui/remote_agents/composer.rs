@@ -9,6 +9,7 @@ use crate::ui::{
         view::{agent_icon, caption, chat_text, column, row},
     },
     controls::{stone_button, words},
+    elastic::ElasticScrollExt,
 };
 use castle_runtime::{
     agents::{Chat, Queued},
@@ -325,7 +326,6 @@ impl CastleApp {
             .id("remote-queued")
             .max_h(px(106.))
             .gap_0()
-            .overflow_y_scroll()
             .children(
                 chat.queue
                     .iter()
@@ -333,7 +333,7 @@ impl CastleApp {
                     .enumerate()
                     .map(|(i, msg)| self.remote_queued_row(i, msg, chat, has_draft, cx)),
             );
-        Some(queue.child(list))
+        Some(queue.child(list.elastic_scroll()))
     }
 
     fn remote_queued_row(
@@ -396,11 +396,7 @@ impl CastleApp {
         if t.can_stop && access != Access::View {
             answers = answers.child(self.remote_stop(t, cx));
         }
-        let mut details = column()
-            .id("remote-request")
-            .gap(px(brick::GAP))
-            .min_h_0()
-            .overflow_y_scroll();
+        let mut details = column().id("remote-request").gap(px(brick::GAP)).min_h_0();
         match pending {
             Pending::OnMac => {
                 details = details
@@ -496,7 +492,7 @@ impl CastleApp {
                 }
             }
         }
-        content = content.child(details);
+        content = content.child(details.elastic_scroll());
         if matches!(pending, Pending::Question { .. })
             && let Some(input) = r.draft_key().and_then(|key| r.drafts.get(&key))
         {

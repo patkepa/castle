@@ -6,6 +6,7 @@ use super::*;
 use crate::ui::{
     brick::{CORNER, INK, Place, SELECTED, SOFT_INK, pointed},
     controls::{focus_ring, stone_button},
+    elastic::ElasticScrollExt,
 };
 
 /// How far a row is indented for each group above it.
@@ -158,8 +159,6 @@ impl CastleApp {
             .id(id)
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.people.list_scroll)
             .flex()
             .flex_col()
             .gap(px(GAP_BETWEEN))
@@ -167,6 +166,7 @@ impl CastleApp {
                 list.child(muted("No matching people").px(px(15.)).py(px(10.)))
             })
             .children(rows)
+            .elastic_scroll_with(&self.people.list_scroll)
             .into_any_element()
     }
 

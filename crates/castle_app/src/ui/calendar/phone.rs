@@ -55,8 +55,52 @@ impl CastleApp {
             )
         } else {
             let date = self.calendar.anchor;
+            let place = Place::Day(date);
+            let ink = self.brick.inks(&place);
+            let today = date == chrono::Local::now().date_naive()
+                && self.calendar.selection.is_none()
+                && self.calendar.selected_event.is_none();
+            let format = if window.viewport_size().width < px(360.) {
+                "%-d %b"
+            } else if window.viewport_size().width < px(440.) {
+                "%a, %-d %b"
+            } else {
+                "%A, %-d %B"
+            };
+            let day = div()
+                .flex()
+                .gap(px(brick::GAP))
+                .child(
+                    self.on_stone(
+                        icon_action("calendar-previous", "chevron-left", "Previous day")
+                            .on_click(cx.listener(|this, _, _, cx| this.step_calendar(false, cx))),
+                    ),
+                )
+                .child(
+                    self.brick
+                        .slab_of(self.brick.stone(today.then_some(place)))
+                        .min_w_0()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .truncate()
+                                .text_color(rgb(ink.title))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(date.format(format).to_string()),
+                        ),
+                )
+                .child(
+                    self.on_stone(
+                        icon_action("calendar-next", "chevron-right", "Next day")
+                            .on_click(cx.listener(|this, _, _, cx| this.step_calendar(true, cx))),
+                    ),
+                );
             let bar = self
-                .phone_bar("Calendar", cx)
+                .phone_root_bar(cx)
+                .content(day)
                 .action(
                     text_action("calendar-today", "Today")
                         .on_click(cx.listener(|this, _, _, cx| this.show_calendar_today(cx))),
@@ -75,54 +119,14 @@ impl CastleApp {
                             cx.listener(|this, _, window, cx| this.show_page_actions(window, cx)),
                         ),
                 );
-            let place = Place::Day(date);
-            let ink = self.brick.inks(&place);
-            let today = date == chrono::Local::now().date_naive()
-                && self.calendar.selection.is_none()
-                && self.calendar.selected_event.is_none();
-            let page = page
-                .children(
+            (
+                bar,
+                page.children(
                     self.calendar_notice(cx)
                         .map(|notice| notice.mb(px(brick::GAP))),
                 )
-                .child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .gap(px(brick::GAP))
-                        .mb(px(brick::GAP))
-                        .child(
-                            self.brick.slab().child(
-                                icon_action("calendar-previous", "chevron-left", "Previous day")
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.step_calendar(false, cx)),
-                                    ),
-                            ),
-                        )
-                        .child(
-                            self.brick
-                                .slab_of(self.brick.stone(today.then_some(place)))
-                                .min_w_0()
-                                .flex_1()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .text_color(rgb(ink.title))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(date.format("%A, %-d %B").to_string()),
-                                ),
-                        )
-                        .child(self.brick.slab().child(
-                            icon_action("calendar-next", "chevron-right", "Next day").on_click(
-                                cx.listener(|this, _, _, cx| this.step_calendar(true, cx)),
-                            ),
-                        )),
-                )
-                .child(self.calendar_transition(library, window, cx));
-            (bar, page)
+                .child(self.calendar_transition(library, window, cx)),
+            )
         };
         self.draws_on_calendar(div(), cx)
             .flex_1()

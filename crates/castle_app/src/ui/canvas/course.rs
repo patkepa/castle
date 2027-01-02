@@ -47,6 +47,9 @@ impl CastleApp {
             .id("board-toolbar")
             .debug_selector(|| "board-toolbar".into());
         self.document_drag_source(course, cx)
+            .when(self.on_phone(), |row| {
+                row.child(self.on_stone(self.phone_board_picker(cx)))
+            })
             .child(self.board_stone(active, cx))
             .when(
                 !active.compact_toolbar() && self.policy().show_canvas_zoom_controls,

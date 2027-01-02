@@ -230,9 +230,9 @@ impl CastleApp {
             .is_some_and(|form| form.is_editing());
         let covered = compact && (editing || !automatic);
         let browser = match mode {
-            TaskViewMode::List => {
-                self.render_task_list(visible, today, reveal, covered, window, cx)
-            }
+            TaskViewMode::List => self
+                .render_task_list(visible, today, reveal, covered, window, cx)
+                .into_any_element(),
             TaskViewMode::Kanban => {
                 // The inspector changes column visibility horizontally. Repeatedly
                 // revealing the selected row here would fight vertical wheel input.
@@ -241,6 +241,7 @@ impl CastleApp {
                     && self.tasks.board_horizontal_scroll.bounds().size.width
                         > px(content_width - INSPECTOR_WIDTH);
                 self.render_task_board(&visible, today, reveal, narrowing, cx)
+                    .into_any_element()
             }
         };
         let show_panel = !compact || covered;

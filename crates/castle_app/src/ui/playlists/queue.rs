@@ -7,6 +7,7 @@ use gpui::{
 };
 
 use super::{CastleApp, Entry, PlaylistFolder, progress_indicator, queue_with_active};
+use crate::ui::elastic::ElasticScrollExt;
 use crate::{
     theme::MUTED,
     ui::actions::{LibraryDown, LibraryUp, PlaylistQueueFirst, PlaylistQueueLast},
@@ -156,8 +157,6 @@ impl CastleApp {
                 div()
                     .id("playlist-queue")
                     .key_context("CastlePlaylistQueue")
-                    .track_scroll(&view.scroll)
-                    .overflow_y_scroll()
                     .flex_1()
                     .min_h_0()
                     .flex()
@@ -211,7 +210,8 @@ impl CastleApp {
                                 this.select_playlist_video(&folder, &id, &video, cx);
                             }));
                         self.playlist_note_context(row, &library.notes[entry.note].id, cx)
-                    })),
+                    }))
+                    .elastic_scroll_with(&view.scroll),
             )
     }
 }

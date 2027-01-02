@@ -23,6 +23,7 @@ use super::{
     brick::{self, Place},
     icons::motion as glyph,
 };
+use crate::ui::elastic::ElasticScrollExt;
 use crate::{route::Route, theme::*};
 
 /// The sidebar and the gap to its left.
@@ -376,13 +377,12 @@ impl CastleApp {
                 .child(
                     div()
                         .id("castle-sidebar-body")
-                        .track_scroll(&self.focus_regions.sidebar_scroll)
                         .flex_1()
                         .min_h_0()
-                        .overflow_y_scroll()
                         .px_2()
                         .pb_4()
-                        .child(body),
+                        .child(body)
+                        .elastic_scroll_with(&self.focus_regions.sidebar_scroll),
                 )
                 .children(footer.map(|footer| footer.flex_none()))
                 .into_any_element(),

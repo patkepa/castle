@@ -16,6 +16,7 @@ use crate::{
     ui::{
         CastleApp,
         brick::{self, Place},
+        elastic::ElasticScrollExt,
         icons::{icon, row_icon},
         markdown_help,
     },
@@ -137,19 +138,17 @@ impl CastleApp {
         &self,
         library: &AppSnapshot,
         cx: &mut Context<Self>,
-    ) -> Div {
-        self.phone_bar("Settings", cx).over(
-            div()
-                .id("phone-settings")
-                .min_h_0()
-                .flex_1()
-                .overflow_y_scroll()
-                .children(
-                    self.phone_settings_sections(library, cx)
-                        .into_iter()
-                        .map(|section| render_section(self, section)),
-                ),
-        )
+    ) -> impl IntoElement {
+        div()
+            .id("phone-settings")
+            .min_h_0()
+            .flex_1()
+            .children(
+                self.phone_settings_sections(library, cx)
+                    .into_iter()
+                    .map(|section| render_section(self, section)),
+            )
+            .elastic_scroll()
     }
 
     fn phone_settings_sections(

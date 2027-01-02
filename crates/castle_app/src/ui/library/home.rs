@@ -28,6 +28,7 @@ use crate::{
     ui::{
         CastleApp,
         brick::{GAP, GROUND, INK, Place, SOFT_INK},
+        elastic::ElasticScrollExt,
         media::image_decode::local_image_source,
         notes::inline_image_path,
         preview::opening,
@@ -298,7 +299,7 @@ impl CastleApp {
         scroll: &UniformListScrollHandle,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> gpui::Stateful<Div> {
+    ) -> AnyElement {
         let now = Local::now();
         let width = self.page_width(window) - 2. * GAP;
         let columns = collections::columns(width, library.sections.len());
@@ -309,17 +310,14 @@ impl CastleApp {
                 ..COURSES[2]
             };
             let (notes, folders) = if height < 750. { (1, 2) } else { (2, 3) };
-            let heading =
-                self.phone_home_heading(window)
-                    .when(!library.recent_notes(1).is_empty(), |row| {
-                        row.child(
-                            div()
-                                .px(px(14.))
-                                .py(px(10.))
-                                .text_color(rgb(QUIET))
-                                .child("Recently edited"),
-                        )
-                    });
+            let heading = div()
+                .flex_none()
+                .when(!library.recent_notes(1).is_empty(), |row| {
+                    row.px(px(14.))
+                        .py(px(10.))
+                        .text_color(rgb(QUIET))
+                        .child("Recently edited")
+                });
             (heading, vec![recent; notes], folders)
         } else {
             let height = height - self.top_bar_height() - GAP;
@@ -382,8 +380,8 @@ impl CastleApp {
         }
         *self.home.wall.borrow_mut() = positions;
         *self.home.destinations.borrow_mut() = destinations;
-        page.overflow_y_scroll()
-            .track_scroll(&scroll.0.borrow().base_handle)
+        page.elastic_scroll_with(&scroll.0.borrow().base_handle)
+            .into_any_element()
     }
 
     /// Goes to the course above or below. Above the wall is the castle.

@@ -19,7 +19,9 @@ use crate::{
     ui::{
         CastleApp,
         brick::{self, Place},
+        elastic::ElasticScrollExt,
         icons::icon,
+        phone::{TopBar, icon_action},
     },
 };
 
@@ -69,8 +71,6 @@ struct RowModel {
 
 pub(in crate::ui::tasks) struct PhoneList {
     pub(super) state: gpui::ListState,
-    /// The list's rubber band past its ends.
-    stretch: crate::ui::elastic::Elastic,
     badge: std::cell::Cell<Option<(u64, NaiveDate, usize)>>,
     model: std::cell::RefCell<Option<std::rc::Rc<RowModel>>>,
 }
@@ -79,7 +79,6 @@ impl Default for PhoneList {
     fn default() -> Self {
         Self {
             state: gpui::ListState::new(0, gpui::ListAlignment::Top, px(180.)),
-            stretch: Default::default(),
             badge: Default::default(),
             model: Default::default(),
         }
@@ -340,7 +339,10 @@ impl CastleApp {
             .flex_1()
             .flex()
             .flex_col()
-            .child(heading);
+            .child(heading)
+            .when(self.tasks.phone_search_open, |page| {
+                page.child(self.phone_task_search(cx))
+            });
         // A virtual row knows only its content height. Use the remaining page
         // height when there are no task rows, keeping the filter and Completed
         // controls accessible. Short landscape windows can still scroll.
@@ -361,10 +363,10 @@ impl CastleApp {
                         .min_h_0()
                         .flex()
                         .flex_col()
-                        .overflow_y_scroll()
                         .child(div().flex_1())
                         .child(self.phone_task_empty(&model.key.query))
-                        .child(div().flex_1()),
+                        .child(div().flex_1())
+                        .elastic_scroll(),
                 )
                 .map(|page| match body.last() {
                     Some(ListRow::Completed(count, false)) => {
@@ -392,9 +394,9 @@ impl CastleApp {
             }),
         );
         page.child(crate::ui::elastic::elastic(
+            "phone-tasks",
             items.flex_1().min_h_0().w_full(),
             &list.state,
-            &list.stretch,
         ))
     }
 
@@ -404,7 +406,7 @@ impl CastleApp {
         open: usize,
         groups: &[(TaskGroup, usize)],
         cx: &mut Context<Self>,
-    ) -> gpui::Div {
+    ) -> TopBar {
         use gpui_kit::component::menu::DropdownMenu;
         let group = self.tasks.group.clone();
         let name = group.label().to_owned();
@@ -416,7 +418,7 @@ impl CastleApp {
         let button = Button::new("phone-task-group")
             .custom(ButtonCustomVariant::new(cx))
             .accessibility_label(format!("{name}, {open} to do. Choose list"))
-            .h(px(48.))
+            .h(self.metrics().course)
             .w_full()
             .rounded(brick::CORNER)
             .child(
@@ -454,33 +456,26 @@ impl CastleApp {
                 }
                 menu
             });
-        div()
-            .flex()
-            .flex_none()
-            .gap(px(brick::GAP))
-            .h(px(48.))
-            .mb(px(brick::GAP))
-            .child(
+        self.phone_root_bar(cx)
+            .content(
                 self.brick
                     .slab_of(self.brick.stone(Some(place)))
-                    .w(gpui::relative(0.45))
                     .child(button),
             )
-            .child(
-                self.brick
-                    .slab()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        div()
-                            .truncate()
-                            .text_color(rgb(QUIET))
-                            .child(today.format("%A, %-d %B").to_string()),
-                    ),
+            .action(
+                div()
+                    .px_2()
+                    .text_color(rgb(QUIET))
+                    .child(today.format("%a, %-d %b").to_string()),
             )
+            .action(
+                icon_action("phone-task-search", "filter", "Filter tasks")
+                    .toggled(self.tasks.phone_search_open)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_phone_task_search(window, cx);
+                    })),
+            )
+            .action(self.phone_task_options(cx))
     }
 
     /// Shows the status the list is narrowed to, and clears it when tapped.

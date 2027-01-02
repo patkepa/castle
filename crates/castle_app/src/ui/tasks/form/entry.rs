@@ -52,7 +52,6 @@ impl CastleApp {
         let fields = div()
             .id("new-task-fields")
             .min_h_0()
-            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap(px(12.))
@@ -108,7 +107,7 @@ impl CastleApp {
                 cx.listener(|this, _: &Cancel, window, cx| this.cancel_task_form(window, cx)),
             )
             .child(header)
-            .child(fields)
+            .child(fields.elastic_scroll())
             .when_some(form.error.as_ref(), |panel, error| {
                 panel.child(form_error(error))
             })

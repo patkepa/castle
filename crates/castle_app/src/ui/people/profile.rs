@@ -4,6 +4,7 @@
 use super::*;
 use crate::ui::{
     controls::panel_button,
+    elastic::ElasticScrollExt,
     panel::{PANEL_INSET, section_heading},
     sentence::{ASIDE, Sentence, Target, capitalized, count, day, day_name},
     tasks::stone::status_label,
@@ -150,11 +151,10 @@ impl CastleApp {
                     .id("person-profile-scroll")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.people.profile_scroll)
                     .px(px(PANEL_INSET))
                     .pb(px(24.))
-                    .child(self.person_profile_body(library, index, node, cx)),
+                    .child(self.person_profile_body(library, index, node, cx))
+                    .elastic_scroll_with(&self.people.profile_scroll),
             )
     }
 
@@ -190,12 +190,11 @@ impl CastleApp {
                 .id("person-profile-scroll")
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
-                .track_scroll(&self.people.profile_scroll)
                 .px(px(PANEL_INSET))
                 .pt(px(20.))
                 .pb(px(40.))
-                .child(words),
+                .child(words)
+                .elastic_scroll_with(&self.people.profile_scroll),
         );
         super::super::motion::floating_panel("profile-in", page.relative(), px(0.))
             .into_any_element()

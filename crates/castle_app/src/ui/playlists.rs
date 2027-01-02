@@ -30,6 +30,7 @@ use super::{
         NATIVE_PLAYBACK_AVAILABLE, PROVIDER_PLAYBACK_AVAILABLE, PlaybackOwner, playback_time,
     },
 };
+use crate::ui::elastic::ElasticScrollExt;
 use crate::{route::Route, theme::*};
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -419,7 +420,6 @@ impl CastleApp {
     ) -> AnyElement {
         div()
             .id("playlist-video-grid")
-            .overflow_y_scroll()
             .min_h_0()
             .flex_1()
             .child(
@@ -473,6 +473,7 @@ impl CastleApp {
                         self.playlist_note_context(tile, &note.id, cx)
                     })),
             )
+            .elastic_scroll()
             .into_any_element()
     }
 
@@ -615,7 +616,6 @@ impl CastleApp {
             .child(
                 div()
                     .id("playlist-stage")
-                    .overflow_y_scroll()
                     .min_h_0()
                     .flex()
                     .flex_col()
@@ -648,7 +648,8 @@ impl CastleApp {
                                 .text_color(rgb(MUTED))
                                 .child(note.excerpt.clone()),
                         )
-                    }),
+                    })
+                    .elastic_scroll(),
             )
             .when(note_open, |body| {
                 body.child(self.render_playlist_note_panel(library, &note.id, &note.title, cx))
@@ -721,10 +722,10 @@ impl CastleApp {
                     .id(SharedString::from(format!("playlist-note-{note_id}")))
                     .min_h_0()
                     .flex_1()
-                    .overflow_y_scroll()
                     .overflow_x_scroll()
                     .p_3()
-                    .child(body),
+                    .child(body)
+                    .elastic_scroll(),
             )
             .child(
                 self.page_button("playlist-full-note", "Open full note", false, cx)

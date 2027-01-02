@@ -757,6 +757,17 @@ impl Render for NoteEditor {
         .w_full()
         .when(!auto_grow, |rows| rows.h_full())
         .when_some(auto_height, |rows, height| rows.h(height));
+        let surface = Surface {
+            view,
+            child: rows.into_any_element(),
+        };
+        // Inline fields scroll with the surrounding form. Move the entire
+        // document surface so its ink and text stay aligned during a pull.
+        let surface = if embedded {
+            surface.into_any_element()
+        } else {
+            crate::ui::elastic::elastic("note-surface", surface, &self.list).into_any_element()
+        };
         let editor = div()
             .id("note-editor")
             .debug_selector(|| "note-editor".into())
@@ -849,10 +860,7 @@ impl Render for NoteEditor {
                     )
                 },
             )
-            .child(Surface {
-                view,
-                child: rows.into_any_element(),
-            });
+            .child(surface);
         let editor = if embedded {
             editor.into_any_element()
         } else {

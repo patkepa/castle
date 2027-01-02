@@ -759,19 +759,27 @@ It installs an optimized build, since an unoptimized one stutters while
 scrolling and animating. Pass `--debug` for a faster compile when frame rate
 does not matter.
 
-On iPhone, **Todo**, **Calendar**, **Docs** and **People** are pinned by
-default. Open **More** for Agents, Canvas, Search and Settings. Under
-**Settings → Arrange Tabs**, drag a handle or tap the arrows to choose the
-four pinned destinations. Each tab remembers where you left it. Tap the
-active tab again to return to its start.
+On iPhone, the [bottom bar](../../DESIGN.md#touch-navigation) starts with
+**Todo**, **Calendar**, **Documents** and **People**. Tap **More (•••)** for
+Agents, Canvas, Search and Settings. Choose **More → Edit** or
+**Settings → Arrange Tabs** to see the button labels. Drag a handle or tap
+the arrows to choose the four pinned tabs. Each tab remembers where you
+left it. Tap the active tab again to return to its start.
 
-- Tap **New task** on Todo. **Add** or Return saves and leaves the sheet
+Pull past either end of a list or note to stretch the page. It springs back
+when you lift your finger, even when the whole page fits on screen. With
+Reduce Motion enabled, it returns immediately.
+
+- Tap **+** above the tabs to create a task, event, note or person.
+  On Todo, **Add** or Return saves and leaves the sheet
   open for another task. **Done** closes it. Use **View** to open a new task
   hidden by the current filters. In a task, tap the status or a phrase to
   change it, or use **Edit all fields**.
-- **Search project** looks across the project. Open a match, tap **Results**
+- Tap the magnifying glass above the tabs to search the project.
+  Open a match, tap **Results**
   to return to the same list, then use the named Back button to return to
-  your starting screen. **Filter** on Todo only changes the task list.
+  your starting screen. The filter icon at the top of Todo only changes
+  the task list.
 - The pencil in a note’s header opens the drawing tools. Under
   **Connections**, tap the arrow beside a source to read the mentions.
 - In **Settings → Motion**, choose how the white selection moves. The

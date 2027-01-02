@@ -249,13 +249,21 @@ impl CastleApp {
                 )
                 .when(!loading, |welcome| {
                     welcome.child(
-                        div().mt(px(12.)).flex().gap(px(6.)).child(
-                            primary_action("welcome-create", "New canvas", cx)
-                                .h(self.metrics().canvas_action)
-                                .on_click(
-                                    cx.listener(|this, _, w, cx| this.begin_new_canvas(w, cx)),
-                                ),
-                        ),
+                        div()
+                            .mt(px(12.))
+                            .flex()
+                            .gap(px(6.))
+                            .when(self.on_phone() && !self.canvas.files.is_empty(), |row| {
+                                row.gap(px(GAP))
+                                    .child(self.on_stone(self.phone_board_picker(cx)))
+                            })
+                            .child(
+                                primary_action("welcome-create", "New canvas", cx)
+                                    .h(self.metrics().canvas_action)
+                                    .on_click(
+                                        cx.listener(|this, _, w, cx| this.begin_new_canvas(w, cx)),
+                                    ),
+                            ),
                     )
                 }),
             )

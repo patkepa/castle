@@ -308,6 +308,11 @@ impl AssetSource for IconAssets {
 }
 
 pub(super) fn icon(name: &str, size: u32, color: u32) -> Svg {
+    if name == "chevron-up" {
+        return icon("chevron-down", size, color).with_transformation(
+            gpui::Transformation::rotate(gpui::radians(std::f32::consts::PI)),
+        );
+    }
     let artwork_size = if size < 20 { 16 } else { 20 };
     let path = asset(&format!("{artwork_size}/{name}"))
         .map(|(key, _)| key)

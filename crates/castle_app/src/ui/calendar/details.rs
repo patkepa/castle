@@ -5,6 +5,7 @@ use chrono::Days;
 use super::*;
 use crate::ui::{
     controls::panel_button,
+    elastic::ElasticScrollExt,
     panel::PANEL_INSET,
     sentence::{ASIDE, Sentence, Target, capitalized, day, day_name},
 };
@@ -230,7 +231,6 @@ impl CastleApp {
             .id("calendar-event-words")
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
             .px(px(PANEL_INSET))
             .pt(px(20.))
             .pb(px(24.))
@@ -243,7 +243,7 @@ impl CastleApp {
             .aria_label(format!("{title}. {}", about.text()))
             .w(px(DETAILS_WIDTH - GAP))
             .min_h_0()
-            .child(words)
+            .child(words.elastic_scroll())
     }
 }
 

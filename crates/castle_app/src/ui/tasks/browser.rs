@@ -3,8 +3,8 @@ use castle_runtime::{
 };
 use chrono::{Local, NaiveDate};
 use gpui::{
-    App, Context, Corners, Div, FontWeight, Pixels, Role, SharedString, Stateful, Window, div,
-    prelude::*, px, relative, rgb, rgba,
+    App, Context, Corners, Div, FontWeight, Pixels, Role, SharedString, Window, div, prelude::*,
+    px, relative, rgb, rgba,
 };
 
 use gpui_kit::base::{Checkbox, StyledExt as _};
@@ -18,6 +18,7 @@ use super::{
     relations::{parent_title, waiting_label},
     stone,
 };
+use crate::ui::elastic::ElasticScrollExt;
 use crate::{
     theme::*,
     ui::brick::{self, FADED_INK, INK, Place},
@@ -351,7 +352,7 @@ impl CastleApp {
         covered: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> impl IntoElement {
         let rows = list_rows(tasks, today, &self.tasks);
         let selected = rows
             .iter()
@@ -364,8 +365,6 @@ impl CastleApp {
                 list.track_focus(&self.task_list_focus)
             })
             .tab_index(0)
-            .track_scroll(&self.tasks.list_scroll)
-            .overflow_y_scroll()
             .min_h_0()
             .min_w_0()
             .flex()
@@ -474,6 +473,7 @@ impl CastleApp {
                     }
                 }
             }))
+            .elastic_scroll_with(&self.tasks.list_scroll)
     }
 
     pub(super) fn task_selected(&self, id: &str) -> bool {

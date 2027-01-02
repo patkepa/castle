@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::ui::brick::{self, Place};
+use crate::ui::elastic::ElasticScrollExt;
 use crate::ui::phone::text_action;
 use gpui_kit::component::button::{Button, ButtonVariants};
 
@@ -53,7 +54,7 @@ impl CastleApp {
             .and_then(|graph| graph.views.get(self.people.grouping))
         else {
             return page
-                .child(self.phone_bar("People", cx))
+                .child(self.phone_root_bar(cx))
                 .child(muted("The relationship graph could not be loaded.").p_4());
         };
         let index = RelationshipIndex::new(view, false, self.people.selected.as_deref());
@@ -69,15 +70,25 @@ impl CastleApp {
             return page.child(self.phone_person_profile(library, &index, node, cx));
         }
         let showing = self.people.phone_view.unwrap_or(PhoneView::Contacts);
-        let page = page.child(
-            self.phone_bar("People", cx)
-                .action(self.phone_people_switcher(showing, cx)),
-        );
+        let bar = self.phone_root_bar(cx);
+        let switcher = self.phone_people_switcher(showing, cx);
         match showing {
-            PhoneView::Contacts => page.child(self.phone_contacts(library, view, cx)),
-            PhoneView::Graph => {
-                page.child(self.phone_people_graph(library, view, &index, selected, cx))
+            PhoneView::Contacts => {
+                let search = self
+                    .brick
+                    .slab()
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(super::super::icons::icon("search", 16, MUTED))
+                    .child(div().flex_1().min_w_0().child(self.people.search.clone()));
+                page.child(bar.content(search).action(switcher))
+                    .child(self.phone_contacts(library, view, cx))
             }
+            PhoneView::Graph => page
+                .child(bar.content(self.brick.slab().child(switcher)))
+                .child(self.phone_people_graph(library, view, &index, selected, cx)),
         }
     }
 
@@ -91,7 +102,8 @@ impl CastleApp {
                 Button::new(id)
                     .ghost()
                     .label(label)
-                    .h(px(44.))
+                    .h(self.metrics().course)
+                    .when(showing == PhoneView::Graph, |button| button.flex_1())
                     .toggled(showing == choice)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.show_phone_people(choice, cx);
@@ -138,7 +150,7 @@ impl CastleApp {
         library: &AppSnapshot,
         view: &RelationshipView,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> impl IntoElement {
         let query = self.people.search.read(cx).text().trim().to_lowercase();
         let people = model::people(view, &self.people.excluded, &query);
         let mut rows = Vec::with_capacity(people.len() + 26);
@@ -163,48 +175,32 @@ impl CastleApp {
         }
         let count = people.len();
         div()
+            .id("phone-people-list")
+            .debug_selector(|| "phone-people-list".into())
             .min_h_0()
             .flex_1()
-            .flex()
-            .flex_col()
-            .child(
-                self.brick
-                    .slab()
-                    .h(px(46.))
-                    .flex_none()
-                    .px_3()
-                    .mb(px(brick::GAP))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(super::super::icons::icon("search", 16, MUTED))
-                    .child(div().flex_1().min_w_0().child(self.people.search.clone())),
-            )
-            .child(
-                div()
-                    .id("phone-people-list")
-                    .min_h_0()
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.people.phone_list_scroll)
-                    .when(people.is_empty(), |list| {
-                        list.child(div().p_4().child(muted(if query.is_empty() {
-                            "No people yet. Add a person note to start your contact book."
+            .when(people.is_empty(), |list| {
+                list.child(div().p_4().child(muted(if query.is_empty() {
+                    "No people yet. Add a person note to start your contact book."
+                } else {
+                    "No matching people"
+                })))
+            })
+            .children(rows)
+            .when(count > 0, |list| {
+                list.child(
+                    div()
+                        .py_4()
+                        .flex()
+                        .justify_center()
+                        .child(muted(if count == 1 {
+                            "1 person".to_owned()
                         } else {
-                            "No matching people"
-                        })))
-                    })
-                    .children(rows)
-                    .when(count > 0, |list| {
-                        list.child(div().py_4().flex().justify_center().child(muted(
-                            if count == 1 {
-                                "1 person".to_owned()
-                            } else {
-                                format!("{count} people")
-                            },
-                        )))
-                    }),
-            )
+                            format!("{count} people")
+                        })),
+                )
+            })
+            .elastic_scroll_with(&self.people.phone_list_scroll)
     }
 
     fn phone_contact_row(
@@ -377,10 +373,9 @@ impl CastleApp {
                 .id("phone-person-profile")
                 .min_h_0()
                 .flex_1()
-                .overflow_y_scroll()
-                .track_scroll(&self.people.profile_scroll)
                 .child(hero)
-                .child(self.person_profile_body(library, index, node, cx)),
+                .child(self.person_profile_body(library, index, node, cx))
+                .elastic_scroll_with(&self.people.profile_scroll),
         )
     }
 
@@ -497,8 +492,8 @@ impl CastleApp {
                         .id("phone-graph-filter-strip")
                         .flex_none()
                         .max_h(px(180.))
-                        .overflow_y_scroll()
-                        .child(self.phone_people_filters(view, cx)),
+                        .child(self.phone_people_filters(view, cx))
+                        .elastic_scroll(),
                 )
             })
             .child(

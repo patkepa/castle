@@ -1,21 +1,15 @@
-//! The iPhone Canvas tab: the open canvas below the shared top bar.
+//! The iPhone board picker fits beside the title of the open canvas.
 
 use crate::ui::{CastleApp, canvas::board_title};
-use castle_runtime::AppSnapshot;
-use gpui::{Context, Div, Window, div, prelude::*};
+use gpui::{Context, prelude::*};
 use gpui_kit::component::menu::DropdownMenu;
 
 impl CastleApp {
-    pub(super) fn render_phone_canvas(
-        &self,
-        library: &AppSnapshot,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    pub(in crate::ui) fn phone_board_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let owner = cx.weak_entity();
         let dropdown = self.dropdown();
-        let boards = super::text_action("phone-boards", "Boards").dropdown_menu_with_anchor(
-            gpui::Anchor::TopRight,
+        super::icon_action("phone-boards", "grid-view", "Boards").dropdown_menu_with_anchor(
+            gpui::Anchor::TopLeft,
             move |menu, window, cx| {
                 let menu = dropdown.menu(menu, window);
                 let Some(app) = owner.upgrade() else {
@@ -45,13 +39,6 @@ impl CastleApp {
                 }
                 menu
             },
-        );
-        div()
-            .min_h_0()
-            .flex_1()
-            .flex()
-            .flex_col()
-            .child(self.phone_bar("Canvas", cx).action(boards))
-            .child(self.render_canvas(library, window, cx))
+        )
     }
 }

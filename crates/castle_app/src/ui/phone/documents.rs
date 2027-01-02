@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use super::{PhoneNavigation, PhoneTab, icon_action, text_action};
+use super::{PhoneNavigation, PhoneTab, TopBar, icon_action, text_action};
 use crate::{
     route::Route,
     theme::*,
@@ -22,6 +22,41 @@ use gpui::{AnyElement, Context, Div, SharedString, Window, div, prelude::*, px, 
 const ROW_HEIGHT: f32 = 60.;
 
 impl CastleApp {
+    pub(super) fn phone_documents_bar(
+        &self,
+        library: &AppSnapshot,
+        route: &Route,
+        cx: &mut Context<Self>,
+    ) -> TopBar {
+        if matches!(route, Route::Library { section: None, .. }) {
+            self.phone_root_bar(cx).content(
+                self.brick
+                    .slab()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_none()
+                            .size(self.metrics().course)
+                            .child(self.brick.castle()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(HEAD_FONT)
+                            .text_size(px(19.))
+                            .child(self.project_name().unwrap_or("Castle").to_owned()),
+                    ),
+            )
+        } else {
+            self.phone_bar(phone_documents_title(library, route), cx)
+        }
+    }
+
     pub(super) fn render_phone_documents(
         &self,
         library: &AppSnapshot,
@@ -36,7 +71,7 @@ impl CastleApp {
             .filter(|label| !label.is_empty())
             .unwrap_or_else(|| "Back".to_owned());
         let bar = self
-            .phone_bar(phone_documents_title(library, &self.route), cx)
+            .phone_documents_bar(library, &self.route, cx)
             .when(
                 self.history().step(HistoryDirection::Back).is_some(),
                 |bar| {
@@ -103,7 +138,7 @@ impl CastleApp {
             });
         let route = &previous.route;
         let bar = self
-            .phone_bar(phone_documents_title(library, route), cx)
+            .phone_documents_bar(library, route, cx)
             .when_some(before, |bar, label| bar.back(label, |_, _, _| {}));
         let page = div().min_h_0().flex_1().flex().flex_col().child(bar);
         if !route.is_library() {
@@ -111,32 +146,6 @@ impl CastleApp {
         }
         let scroll = phone.folders.get(route).cloned().unwrap_or_default();
         page.child(self.render_library(library, route, &scroll, window, cx))
-    }
-
-    pub(in crate::ui) fn phone_home_heading(&self, window: &Window) -> Div {
-        let room = window.viewport_size().height;
-        div().flex_none().flex().flex_col().gap(px(GAP)).child(
-            self.brick
-                .slab()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .child(
-                    div()
-                        .relative()
-                        .size(px(if room < px(600.) { 44. } else { 72. }))
-                        .child(self.brick.castle()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .font_family(HEAD_FONT)
-                        .text_size(px(19.))
-                        .child(self.project_name().unwrap_or("Documents").to_owned()),
-                ),
-        )
     }
 
     /// The height of one row in the library's lists.

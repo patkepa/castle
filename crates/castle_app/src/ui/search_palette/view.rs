@@ -22,6 +22,7 @@ use crate::{
     ui::{
         brick::{self, Inks, Place},
         controls::{button, stone_button},
+        elastic::ElasticScrollExt,
         icons::{self, glyph},
         motion::{POPOVER, Reveal},
         panel,
@@ -378,8 +379,6 @@ impl CastleApp {
                 list.h(held_height)
             })
             .max_h(px(MAX_HEIGHT.min(room).max(120.)))
-            .overflow_y_scroll()
-            .track_scroll(&palette.scroll)
             .when(palette.rows.is_empty() && !palette.pending, |list| {
                 list.child(self.empty_palette(palette, cx))
             })
@@ -404,14 +403,16 @@ impl CastleApp {
                         .child("Searching…"),
                 )
             });
-        div().child(results).children(palette.backend.map(|label| {
-            div()
-                .px(px(INSET + WORDS))
-                .pb(px(12.))
-                .text_size(px(12.5))
-                .text_color(rgb(MUTED))
-                .child(label)
-        }))
+        div()
+            .child(results.elastic_scroll_with(&palette.scroll))
+            .children(palette.backend.map(|label| {
+                div()
+                    .px(px(INSET + WORDS))
+                    .pb(px(12.))
+                    .text_size(px(12.5))
+                    .text_color(rgb(MUTED))
+                    .child(label)
+            }))
     }
 
     /// A row that says something but can't be chosen.

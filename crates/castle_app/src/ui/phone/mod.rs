@@ -9,6 +9,7 @@ mod settings;
 mod stack;
 mod tab_bar;
 mod top_bar;
+use actions::ActionRow;
 use dock::{Dock, dock};
 pub(super) use more_menu::load_phone_navigation;
 pub(super) use navigation::{PhoneNavigation, PhoneTab};
@@ -161,15 +162,18 @@ impl CastleApp {
                     Some(PhoneTab::Calendar) => self
                         .render_phone_calendar(library, false, window, cx)
                         .into_any_element(),
-                    _ => self
-                        .render_library(
-                            library,
-                            &phone.history(PhoneTab::Documents).current().route,
-                            &self.library_scroll,
-                            window,
-                            cx,
-                        )
-                        .into_any_element(),
+                    _ => {
+                        let route = &phone.history(PhoneTab::Documents).current().route;
+                        self.phone_documents_bar(library, route, cx)
+                            .over(self.render_library(
+                                library,
+                                route,
+                                &self.library_scroll,
+                                window,
+                                cx,
+                            ))
+                            .into_any_element()
+                    }
                 },
                 PhoneTab::Todo => self
                     .render_phone_todo(library, beneath, window, cx)
@@ -189,9 +193,7 @@ impl CastleApp {
                 PhoneTab::People => self
                     .render_phone_people(library, beneath, cx)
                     .into_any_element(),
-                PhoneTab::Canvas => self
-                    .render_phone_canvas(library, window, cx)
-                    .into_any_element(),
+                PhoneTab::Canvas => self.render_canvas(library, window, cx).into_any_element(),
                 PhoneTab::Search => self
                     .render_phone_search(library, window, cx)
                     .into_any_element(),
@@ -314,13 +316,35 @@ impl CastleApp {
                 GAP
             })
         };
-        let bottom = px(GAP);
+        let editing = phone.editing_tabs();
+        let tab_height = if editing {
+            px(58.)
+        } else {
+            self.metrics().course
+        };
+        let above_tabs = tab_height + px(dock::EDGE + GAP);
+        let actions = if show_dock && !dock.is_side() {
+            let row = if editing {
+                ActionRow::EditingTabs
+            } else {
+                ActionRow::Bottom
+            };
+            self.phone_actions(tab, row, cx)
+        } else {
+            None
+        };
+        // While arranging tabs, keep the labeled preview of both rows visible.
+        let menu_bottom = if editing && actions.is_some() {
+            above_tabs + self.metrics().course + px(GAP)
+        } else {
+            above_tabs
+        };
         let page = div()
             .relative()
             .size_full()
             // The tabs offer their position first so a page selection wins.
             .when(show_dock, |page| {
-                page.child(self.render_phone_tab_bar(phone, dock, turn, bottom, window, cx))
+                page.child(self.render_phone_tab_bar(phone, dock, turn, tab_height, cx))
             })
             .child(
                 div()
@@ -329,9 +353,9 @@ impl CastleApp {
                     .left(side(Dock::Left))
                     .right(side(Dock::Right))
                     .bottom(if show_dock && !dock.is_side() {
-                        px(tab_bar::TAB_BAR_HEIGHT + GAP * 2.)
+                        above_tabs
                     } else {
-                        bottom
+                        px(GAP)
                     })
                     .flex()
                     .flex_col()
@@ -340,13 +364,11 @@ impl CastleApp {
                     .when_some(toast, |page, toast| {
                         page.child(div().id("phone-toast").flex_none().child(toast))
                     })
-                    .when(show_dock && !dock.is_side(), |page| {
-                        page.children(self.phone_actions(tab, false, cx))
-                    }),
+                    .children(actions),
             )
             .when(show_dock, |page| {
                 page.when_some(phone.more, |page, menu| {
-                    page.child(self.render_phone_more_menu(phone, menu, dock, bottom, cx))
+                    page.child(self.render_phone_more_menu(phone, menu, dock, menu_bottom, cx))
                 })
             });
         page.children(quick_task)

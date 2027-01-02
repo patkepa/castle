@@ -14,6 +14,7 @@ use gpui_kit::base::{
 use jiff::civil::Time;
 
 use super::{brick, compact_button, icon, stone_button};
+use crate::ui::elastic::ElasticScrollExt;
 use crate::{
     theme::*,
     ui::{form_factor::Metrics, panel::afloat},
@@ -199,17 +200,22 @@ impl Picker {
                     Kind::Time => time_panel(start, required, row, &pick, window, cx),
                 };
                 let viewport = window.viewport_size();
+                let inset = px(6.);
                 afloat(div())
                     .id("field-options")
                     .debug_selector(|| "field-options".into())
                     .w(width.min(viewport.width - px(16.)))
-                    .max_h(viewport.height - px(24.))
-                    .overflow_y_scroll()
-                    .p(px(6.))
+                    .p(inset)
                     .text_size(px(UI_SIZE))
                     .line_height(px(UI_LINE))
                     .text_color(rgb(TEXT))
-                    .child(body)
+                    .child(
+                        div()
+                            .id("field-options-scroll")
+                            .max_h(viewport.height - px(24.) - inset * 2.)
+                            .child(body)
+                            .elastic_scroll(),
+                    )
             })
     }
 }

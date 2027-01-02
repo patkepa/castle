@@ -10,6 +10,7 @@ use crate::{
         CastleApp,
         brick::{Place, SOFT_INK, aside},
         controls::toolbar_button,
+        elastic::ElasticScrollExt,
         icons::{icon, motion},
         library::title_case,
         sidebar::{sidebar_label, sidebar_message},
@@ -125,9 +126,7 @@ impl CastleApp {
         let list = div()
             .id("sidebar-notes")
             .debug_selector(|| "sidebar-notes".into())
-            .track_scroll(&self.focus_regions.sidebar_notes_scroll)
             .h(self.metrics().sidebar_row * SIDEBAR_NOTES as f32 + bottom_space)
-            .overflow_y_scroll()
             .px_2()
             .pb(bottom_space)
             .when(
@@ -188,7 +187,7 @@ impl CastleApp {
                     }),
                 ),
             )
-            .child(list)
+            .child(list.elastic_scroll_with(&self.focus_regions.sidebar_notes_scroll))
     }
 
     fn sidebar_notes<'a>(&self, library: &'a AppSnapshot) -> Vec<&'a CatalogNote> {

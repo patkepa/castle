@@ -162,9 +162,8 @@ impl Slot {
 #[derive(Clone, Copy, Default)]
 pub(super) struct MoreMenu {
     pub(super) editing: bool,
-    /// Opened from the top bar's menu orb, so it drops from the top and
-    /// lists every tab, rather than rising from the tab bar's "More".
-    pub(super) from_top: bool,
+    /// The sidebar keyboard shortcut offers every destination, including pinned tabs.
+    pub(super) all_tabs: bool,
     /// A row a finger is carrying while the tabs are being rearranged.
     pub(super) drag: Option<RowDrag>,
 }
@@ -345,6 +344,10 @@ impl Default for PhoneNavigation {
 }
 
 impl PhoneNavigation {
+    pub(super) fn editing_tabs(&self) -> bool {
+        self.more.is_some_and(|menu| menu.editing)
+    }
+
     /// Fresh navigation that opens on the first tab of `order`.
     pub(in crate::ui) fn with_order(order: TabOrder) -> Self {
         Self {

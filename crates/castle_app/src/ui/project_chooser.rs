@@ -14,6 +14,7 @@ use super::{
     brick::{CORNER, GAP, INK, OUTER_CORNER, Place},
     controls::{choice_button, primary_action, stone_button, words},
 };
+use crate::ui::elastic::ElasticScrollExt;
 use crate::{route::Route, theme::*};
 
 /// The least room for the castle above the projects.
@@ -72,7 +73,6 @@ impl CastleApp {
             .flex()
             .flex_col()
             .gap(px(GAP))
-            .overflow_y_scroll()
             .bg(rgb(CANVAS))
             .child(
                 self.sky(title, message.to_owned(), None, false)
@@ -131,6 +131,7 @@ impl CastleApp {
                     )),
             )
         })
+        .elastic_scroll()
         .into_any_element()
     }
 
@@ -332,7 +333,6 @@ impl CastleApp {
                             .id(id)
                             .debug_selector(move || id.into())
                             .size_full()
-                            .overflow_y_scroll()
                             .px(px(22.))
                             .child(
                                 div()
@@ -342,7 +342,8 @@ impl CastleApp {
                                     .pt(px(26.))
                                     .pb(px(26.))
                                     .child(content),
-                            ),
+                            )
+                            .elastic_scroll(),
                     ),
             )
             .into_any_element()

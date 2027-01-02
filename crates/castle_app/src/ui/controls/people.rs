@@ -238,6 +238,12 @@ impl PeopleInput {
         .track_scroll(&results.scroll)
         .w_full()
         .h(height * count.min(4) as f32);
-        group.child(list)
+        // A pull in this list belongs to the suggestions, even at the
+        // bottom of the enclosing form.
+        group.child(div().occlude().child(crate::ui::elastic::elastic(
+            ("people-results", self.query.entity_id()),
+            list,
+            &results.scroll,
+        )))
     }
 }

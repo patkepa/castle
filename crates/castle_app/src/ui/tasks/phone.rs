@@ -80,8 +80,7 @@ impl CastleApp {
         let (form, selected) = self.phone_task_layers(beneath);
         let selected =
             selected.filter(|selection| library.tasks.iter().any(|task| task.id == selection.id));
-        let listing = form.is_none() && selected.is_none();
-        let bar = self.phone_task_top_bar(form, selected, cx);
+        let bar = self.phone_task_detail_bar(form, selected, cx);
         let failed = self
             .tasks
             .drafts
@@ -92,10 +91,7 @@ impl CastleApp {
             .flex_1()
             .flex()
             .flex_col()
-            .child(bar)
-            .when(listing && self.tasks.phone_search_open, |page| {
-                page.child(self.phone_task_search(cx))
-            })
+            .children(bar)
             .children(self.task_form_recovery(cx))
             .children(self.task_reminder_notice(cx))
             .when_some(self.tasks.notice.clone(), |page, notice| {
@@ -184,38 +180,30 @@ impl CastleApp {
         self.render_phone_task_list(library, cx).into_any_element()
     }
 
-    fn phone_task_top_bar(
+    fn phone_task_detail_bar(
         &self,
         form: Option<&form::TaskForm>,
         selected: Option<&form::SelectedTask>,
         cx: &mut Context<Self>,
-    ) -> TopBar {
+    ) -> Option<TopBar> {
         let tab = crate::ui::phone::PhoneTab::Todo.label();
         let close = cx.listener(|this, _, window, cx| {
             this.focus_shell(window, cx);
             this.phone_pop(window, cx);
         });
         if let Some(form) = form {
-            return self.phone_bar("Edit task", cx).back(tab, close).action(
-                text_action("phone-save-task", "Save")
-                    .primary()
-                    .loading(form.busy)
-                    .on_click(cx.listener(|this, _, window, cx| this.submit_task_form(window, cx))),
+            return Some(
+                self.phone_bar("Edit task", cx).back(tab, close).action(
+                    text_action("phone-save-task", "Save")
+                        .primary()
+                        .loading(form.busy)
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.submit_task_form(window, cx)),
+                        ),
+                ),
             );
         }
-        if selected.is_some() {
-            return self.phone_bar("Task", cx).back(tab, close);
-        }
-        self.phone_bar("Todo", cx)
-            .action(
-                text_action("phone-task-search", "Filter")
-                    .accessibility_label("Filter tasks")
-                    .toggled(self.tasks.phone_search_open)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.toggle_phone_task_search(window, cx);
-                    })),
-            )
-            .action(self.phone_task_options(cx))
+        selected.map(|_| self.phone_bar("Task", cx).back(tab, close))
     }
 
     /// The "⋯" menu: whether completed tasks show, and which status the

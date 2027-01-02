@@ -185,7 +185,11 @@ impl CastleApp {
             .id(column_id)
             .min_h_0()
             .flex_1()
-            .child(items.size_full().pb_3());
+            .child(crate::ui::elastic::elastic(
+                "task-cards",
+                items.size_full().pb_3(),
+                &scroll.state,
+            ));
         div()
             .min_w(px(216.))
             .flex_1()

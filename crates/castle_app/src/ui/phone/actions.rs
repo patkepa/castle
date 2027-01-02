@@ -12,12 +12,18 @@ use crate::{
 use gpui::{App, ClickEvent, Context, Div, Window, div, prelude::*, px, rgb};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 
-/// On the side dock these two commands share the title row as icons.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ActionRow {
+    Header,
+    Bottom,
+    EditingTabs,
+}
+
 fn action(
     id: &'static str,
     glyph: &'static str,
     label: &'static str,
-    compact: bool,
+    row: ActionRow,
     primary: bool,
     cx: &App,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -33,16 +39,21 @@ fn action(
         .h(px(44.))
         .rounded(brick::CORNER)
         .bg(rgb(if primary { BUTTON } else { RAISED }))
-        .when(compact, |b| b.w(px(44.)))
-        .when(!compact, |b| b.min_w_0().flex_1())
+        .when(row == ActionRow::Header, |b| b.w(px(44.)))
+        .when(row != ActionRow::Header, |b| b.min_w_0().flex_1())
         .child(
             div()
                 .flex()
                 .gap_2()
                 .items_center()
                 .child(icon(glyph, 18, QUIET))
-                .when(!compact, |row| {
-                    row.child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(label))
+                .when(row == ActionRow::EditingTabs, |row| {
+                    row.child(
+                        div()
+                            .debug_selector(move || format!("{id}-label"))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(label),
+                    )
                 }),
         )
         .on_click(on_click)
@@ -52,7 +63,7 @@ impl CastleApp {
     pub(super) fn phone_actions(
         &self,
         tab: PhoneTab,
-        compact: bool,
+        row: ActionRow,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let root = self.phone_depth(tab) == 0;
@@ -71,7 +82,7 @@ impl CastleApp {
             "phone-project-search",
             "search",
             "Search project",
-            compact,
+            row,
             false,
             cx,
             cx.listener(|this, _, window, cx| this.begin_project_search(window, cx)),
@@ -81,7 +92,7 @@ impl CastleApp {
                 id,
                 "plus",
                 label,
-                compact,
+                row,
                 true,
                 cx,
                 cx.listener(move |this, _, window, cx| {

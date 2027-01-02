@@ -299,14 +299,23 @@ plus buttons. Press the percentage to return to 100%.
 
 ## Touch navigation
 
-- On iPhone, start the [header](crates/castle_app/src/ui/phone/top_bar.rs)
-  with the title on root screens and a named Back button on pushed screens.
-  Keep navigation in the tabs and More menu. Keep touch targets
-  at least 44 pt high. Include a visible alternative for drag gestures.
+- Start each iPhone tab with its content. Fit local controls into one
+  [row](crates/castle_app/src/ui/phone/top_bar.rs) and omit the row when
+  empty. Leave the tab name and destination menu out of the header.
+  Keep named Back buttons and titles on pushed screens. Give touch targets
+  at least 44 pt and include a visible alternative for drag gestures.
+- Use icons for the bottom buttons. Keep the due count and full accessible
+  names. Show button labels only while [editing the tabs](crates/castle_app/src/ui/phone/more_menu.rs).
+  Keep the preview visible as the list scrolls above it.
 - Keep the [action row](crates/castle_app/src/ui/phone/actions.rs) above
   the tabs on browsing screens. In landscape, move those actions to the
   header. Give the keyboard and bars their own space once. Keep the final
   list row and the text under the idle pencil readable.
+- Use [elastic scrolling](crates/castle_app/src/ui/elastic.rs) for vertical
+  touch lists, forms and readers. Let the content follow a pull past either
+  end with resistance, even on a short page. Keep navigation fixed and the
+  scroll position at the edge. Spring back on release, or return immediately
+  with Reduce Motion. Preserve horizontal swipes, drawing and sheet dismissal.
 - A [search opened from a browsing screen](crates/castle_app/src/ui/phone/search/return_path.rs)
   offers a way back to that screen. A hit returns to the same results with
   the keyboard dismissed. Keep the original route and save guards intact.

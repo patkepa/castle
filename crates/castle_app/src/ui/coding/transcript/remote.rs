@@ -90,7 +90,11 @@ impl CastleApp {
             .min_h_0()
             .overflow_hidden()
             .debug_selector(|| "remote-messages".into())
-            .child(gpui::list(transcript.list.clone(), render).size_full())
+            .child(crate::ui::elastic::elastic(
+                "remote-transcript",
+                gpui::list(transcript.list.clone(), render).size_full(),
+                &transcript.list,
+            ))
             .when(transcript.distance_to_end() > px(100.), |body| {
                 body.child(self.code_latest(cx))
             })

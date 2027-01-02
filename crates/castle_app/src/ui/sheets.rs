@@ -22,6 +22,7 @@ use super::{
     brick::{self, Place},
     text_input::{Copy, Cut, Paste, Redo, Undo},
 };
+use crate::ui::elastic::ElasticScrollExt;
 use crate::{route::Route, theme::*};
 use grid::{COLUMN_WIDTH, ROW_LABEL_WIDTH};
 
@@ -467,7 +468,6 @@ impl CastleApp {
             .id("sheet-folder")
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap(px(brick::GAP))
@@ -516,6 +516,7 @@ impl CastleApp {
                     }),
                 )
             }))
+            .elastic_scroll()
             .into_any_element()
     }
 
@@ -672,7 +673,8 @@ impl CastleApp {
                                 )
                                 .track_scroll(&self.sheets.grid.rows)
                                 .flex_1()
-                                .min_h_0(),
+                                .min_h_0()
+                                .map(|list| crate::ui::elastic::elastic("sheet-body", list, &self.sheets.grid.rows)),
                             ),
                     ),
             )

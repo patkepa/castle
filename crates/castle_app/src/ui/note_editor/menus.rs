@@ -12,6 +12,7 @@ use gpui_kit::component::{
 };
 
 use super::{FormFactor, NoteEditor, Step};
+use crate::ui::elastic::ElasticScrollExt;
 use crate::{
     theme::*,
     ui::{icons::icon, panel::afloat},
@@ -431,11 +432,7 @@ impl NoteEditor {
             )
         };
         let visible = ((room - px(42.)) / row_height).floor().clamp(1., 12.);
-        let mut choices = div()
-            .id("note-choices")
-            .overflow_y_scroll()
-            .track_scroll(&menu.scroll)
-            .max_h(row_height * visible);
+        let mut choices = div().id("note-choices").max_h(row_height * visible);
         for (index, item) in menu.choices.iter().enumerate() {
             let active = index == menu.index;
             let name = item.label.clone();
@@ -505,7 +502,7 @@ impl NoteEditor {
             .when(menu.choices.is_empty(), |el| {
                 el.child(div().px_2().py_1().text_sm().child("No matches"))
             })
-            .child(choices)
+            .child(choices.elastic_scroll_with(&menu.scroll))
     }
 
     fn toolbar(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {

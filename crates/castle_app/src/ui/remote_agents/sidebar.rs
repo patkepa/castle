@@ -6,6 +6,7 @@ use crate::ui::{
         view::{caption, column, row},
     },
     controls::{icon_button, toolbar_button},
+    elastic::ElasticScrollExt,
     icons::glyph,
     sidebar::{sidebar_label, sidebar_message},
 };
@@ -217,11 +218,7 @@ impl CastleApp {
         );
         let query = field.read(cx).value().trim().to_lowercase();
         if !query.is_empty() && self.remote_agents.in_thread() {
-            let mut hits = column()
-                .id("remote-results")
-                .gap_0()
-                .max_h(px(144.))
-                .overflow_y_scroll();
+            let mut hits = column().id("remote-results").gap_0().max_h(px(144.));
             let mut count = 0;
             for (i, turn) in self.remote_agents.history.turns.iter().enumerate() {
                 let items = turn.items.iter().enumerate().map(|(index, item)| {
@@ -263,7 +260,7 @@ impl CastleApp {
             if count == 0 {
                 hits = hits.child(caption("No matches in loaded messages.").p_2());
             }
-            panel = panel.child(hits);
+            panel = panel.child(hits.elastic_scroll());
         }
         panel
     }

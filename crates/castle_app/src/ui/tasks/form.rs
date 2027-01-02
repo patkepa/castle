@@ -26,6 +26,7 @@ use crate::{
     theme::*,
     ui::{
         controls::{PeopleInput, Picker, primary_action},
+        elastic::ElasticScrollExt,
         haptics,
         icons::icon,
         note_editor::FieldInput,
@@ -739,7 +740,6 @@ impl CastleApp {
             .id("task-form-fields")
             .min_h_0()
             .flex_1()
-            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap_3()
@@ -766,7 +766,8 @@ impl CastleApp {
                     .child(label("Status"))
                     .child(self.task_status_field(form)),
             )
-            .child(self.task_schedule_choices(form, cx));
+            .child(self.task_schedule_choices(form, cx))
+            .elastic_scroll();
         self.task_panel("task-form-panel", layout)
             .p(px(PANEL_INSET))
             .gap_3()

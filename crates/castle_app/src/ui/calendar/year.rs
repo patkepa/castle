@@ -10,6 +10,7 @@ use super::{
 use crate::ui::{
     brick::{CORNER, INK, OUTER_CORNER, Place},
     controls::stone_button,
+    elastic::ElasticScrollExt,
     ink::Page,
 };
 
@@ -44,7 +45,6 @@ impl CastleApp {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .overflow_y_scroll()
             .child(
                 // Wraps to four, three, two or one month across.
                 div()
@@ -58,6 +58,7 @@ impl CastleApp {
                     )
                     .child(self.calendar_ink.overlay(View::Year)),
             )
+            .elastic_scroll()
             .into_any_element()
     }
 

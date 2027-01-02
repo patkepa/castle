@@ -18,6 +18,7 @@ use crate::{
     ui::{
         actions::SaveNote,
         controls::{PeopleInput, Picker, panel_button},
+        elastic::ElasticScrollExt,
         note_editor::FieldInput,
     },
 };
@@ -590,7 +591,6 @@ impl CastleApp {
                     .id("calendar-event-form-scroll")
                     .min_h_0()
                     .flex_1()
-                    .overflow_y_scroll()
                     .px(px(FORM_INSET))
                     .pb(px(FORM_INSET))
                     .when_some(self.calendar.error.as_ref(), |body, error| {
@@ -610,7 +610,8 @@ impl CastleApp {
                     .when(!busy, |body| body.child(fields))
                     .when(busy, |body| {
                         body.child(form.title.read(cx).value().to_string())
-                    }),
+                    })
+                    .elastic_scroll(),
             )
             .when(
                 !busy && (form.editing.is_none() || form.confirm_discard),

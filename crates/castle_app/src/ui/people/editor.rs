@@ -15,6 +15,7 @@ use crate::{
         Navigation,
         brick::Brick,
         controls::{Picker, button, compact_button},
+        elastic::ElasticScrollExt,
         note_editor::FieldInput,
         panel::PANEL_INSET,
         text_input::{TextInput, TextInputKind},
@@ -584,14 +585,13 @@ impl CastleApp {
                 pane.child(
                     div()
                         .id("person-editor-fields")
-                        .track_scroll(&editor.scroll)
-                        .overflow_y_scroll()
                         .min_h_0()
                         .flex_1()
                         .px(px(PANEL_INSET))
                         .pt(px(8.))
                         .pb(px(40.))
-                        .child(column().child(self.render_person_fields(draft, cx))),
+                        .child(column().child(self.render_person_fields(draft, cx)))
+                        .elastic_scroll_with(&editor.scroll),
                 )
             })
     }

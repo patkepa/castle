@@ -6,6 +6,7 @@ use gpui::{Bounds, Corners, canvas, fill, relative, size};
 
 use super::*;
 use crate::ui::brick::{self, CORNER, INK, OUTER_CORNER, Place, SOFT_INK};
+use crate::ui::elastic::ElasticScrollExt;
 
 const HEADING: f32 = 42.;
 /// The width of a day's name when there is a single one.
@@ -209,7 +210,6 @@ impl CastleApp {
                     .debug_selector(|| "calendar-all-day".into())
                     .flex_none()
                     .max_h(px(112.))
-                    .overflow_y_scroll()
                     .child(
                         margin()
                             .pr(px(8.))
@@ -227,6 +227,7 @@ impl CastleApp {
                             .child(ink(Strip::AllDay, day.date))
                             .child(div().px(px(GAP)).children(items))
                     }))
+                    .elastic_scroll()
             });
 
         let label = |minute: u32| {
@@ -385,9 +386,8 @@ impl CastleApp {
                             .id("calendar-hours")
                             .flex_1()
                             .min_h_0()
-                            .overflow_y_scroll()
-                            .track_scroll(scroll)
-                            .child(tracks),
+                            .child(tracks)
+                            .elastic_scroll_with(scroll),
                     )
                     .child(self.calendar_ink.overlay(view)),
             )

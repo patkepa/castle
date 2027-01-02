@@ -21,6 +21,7 @@ use crate::{
         CastleApp,
         brick::{CORNER, FADED_INK, GAP, GROUND, INK, POINTED, Place, SOFT_INK},
         controls::{button, primary_action},
+        elastic::ElasticScrollExt,
         icons::icon,
         library_creation::EntryKind,
         preview::plain_preview,
@@ -89,7 +90,7 @@ impl CastleApp {
         scroll: &UniformListScrollHandle,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> gpui::Stateful<Div> {
+    ) -> AnyElement {
         let home = *route == Route::library_root();
         if home && !self.first_note_home(cx) {
             return self.render_home(library, scroll, window, cx);
@@ -111,9 +112,11 @@ impl CastleApp {
         }
         page = self.library_context_target(page, route.clone(), true, cx);
         if home {
-            return page.when(self.can_create_library_entry(EntryKind::Note), |page| {
-                page.child(self.first_note_prompt(cx))
-            });
+            return page
+                .when(self.can_create_library_entry(EntryKind::Note), |page| {
+                    page.child(self.first_note_prompt(cx))
+                })
+                .into_any_element();
         }
         let query = self.search_input.read(cx).text().trim().to_lowercase();
         if let Route::Library {
@@ -158,7 +161,7 @@ impl CastleApp {
                         .child(controls),
                 );
                 if let Some(body) = body {
-                    return page.child(body);
+                    return page.child(body).into_any_element();
                 }
             }
             if folders.is_empty() && notes.is_empty() {
@@ -166,7 +169,9 @@ impl CastleApp {
                     page.child(self.empty_library(cx))
                 } else {
                     page.child(self.empty_search())
-                };
+                }
+                .elastic_scroll()
+                .into_any_element();
             }
             page = page
                 .pb_0()
@@ -188,13 +193,17 @@ impl CastleApp {
                     )
                 } else {
                     page.child(self.empty_search())
-                };
+                }
+                .elastic_scroll()
+                .into_any_element();
             }
             page = page
                 .pb_0()
                 .child(self.render_collections(sections, columns, scroll, cx));
+        } else {
+            return page.into_any_element();
         }
-        page
+        crate::ui::elastic::elastic("library-scroll", page, scroll).into_any_element()
     }
 
     fn first_note_prompt(&self, cx: &mut Context<Self>) -> Div {

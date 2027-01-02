@@ -1,4 +1,4 @@
-//! One fixed row of named stones on every iPhone page.
+//! A single row for a phone screen's controls, or a named Back button and title.
 use crate::{
     theme::*,
     ui::{
@@ -12,13 +12,12 @@ use gpui::{
 };
 use gpui_kit::component::button::{Button, ButtonVariants};
 
-pub(in crate::ui) const TOP_BAR_HEIGHT: f32 = 44.;
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 #[derive(IntoElement)]
 pub(in crate::ui) struct TopBar {
     brick: Brick,
-    title: SharedString,
+    content: Option<AnyElement>,
     back: Option<(SharedString, ClickHandler)>,
     actions: Vec<AnyElement>,
     compact: Option<Div>,
@@ -30,25 +29,35 @@ impl CastleApp {
         title: impl Into<SharedString>,
         cx: &mut gpui::Context<Self>,
     ) -> TopBar {
+        self.phone_root_bar(cx).content(
+            self.brick.slab().flex().items_center().px_3().child(
+                div()
+                    .debug_selector(|| "phone-screen-title".into())
+                    .truncate()
+                    .font_family(HEAD_FONT)
+                    .child(title.into()),
+            ),
+        )
+    }
+
+    pub(in crate::ui) fn phone_root_bar(&self, cx: &mut gpui::Context<Self>) -> TopBar {
         let compact = self
             .phone
             .as_ref()
             .filter(|_| super::dock().is_side())
-            .and_then(|phone| self.phone_actions(phone.active, true, cx));
+            .and_then(|phone| {
+                self.phone_actions(phone.active, super::actions::ActionRow::Header, cx)
+            });
         let bar = TopBar {
             brick: self.brick.clone(),
-            title: title.into(),
+            content: None,
             back: None,
             actions: Vec::new(),
             compact,
         };
-        let destination = self
-            .phone_search_origin()
-            .map(|tab| tab.label())
-            .or_else(|| self.returning_to_results().then_some("Results"));
-        bar.when_some(destination, |bar, label| {
+        bar.when(self.returning_to_results(), |bar| {
             bar.back(
-                label,
+                "Results",
                 cx.listener(|this, _, window, cx| this.phone_pop(window, cx)),
             )
         })
@@ -56,6 +65,12 @@ impl CastleApp {
 }
 
 impl TopBar {
+    /// The part of the row that can shrink between Back and the trailing actions.
+    pub(in crate::ui) fn content(mut self, content: impl IntoElement + Styled) -> Self {
+        self.content = Some(content.min_w_0().flex_1().h_full().into_any_element());
+        self
+    }
+
     pub(in crate::ui) fn over(self, content: impl IntoElement) -> Div {
         div()
             .min_h_0()
@@ -110,6 +125,18 @@ pub(in crate::ui) fn text_action(
 
 impl RenderOnce for TopBar {
     fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let insets = window.insets();
+        let compact = self
+            .compact
+            .filter(|_| insets.ime.bottom <= insets.safe_area.bottom);
+        if self.back.is_none()
+            && self.content.is_none()
+            && self.actions.is_empty()
+            && compact.is_none()
+        {
+            return div();
+        }
+        let tile = || self.brick.slab().flex_none().h_full().flex().items_center();
         let leading = self.back.map(|(label, on_click)| {
             let plain = label.is_empty() || label == "Back";
             let spoken = if plain {
@@ -117,50 +144,39 @@ impl RenderOnce for TopBar {
             } else {
                 format!("Back to {label}")
             };
-            Button::new("phone-top-bar-back")
-                .ghost()
-                .h(px(44.))
-                .rounded(brick::CORNER)
-                .accessibility_label(spoken)
-                .max_w(px(116.))
-                .px_2()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(icon("chevron-left", 14, QUIET))
-                        .child(div().truncate().child(if plain {
-                            SharedString::from("Back")
-                        } else {
-                            label
-                        })),
-                )
-                .on_click(on_click)
+            tile().child(
+                Button::new("phone-top-bar-back")
+                    .ghost()
+                    .h(px(44.))
+                    .rounded(brick::CORNER)
+                    .accessibility_label(spoken)
+                    .max_w(px(116.))
+                    .px_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(icon("chevron-left", 14, QUIET))
+                            .child(div().truncate().child(if plain {
+                                SharedString::from("Back")
+                            } else {
+                                label
+                            })),
+                    )
+                    .on_click(on_click),
+            )
         });
-        let insets = window.insets();
-        let tile = || self.brick.slab().flex_none().h_full().flex().items_center();
         div()
+            .debug_selector(|| "phone-top-bar".into())
             .flex_none()
-            .h(px(TOP_BAR_HEIGHT))
+            .h(px(44.))
             .mb(px(brick::GAP))
             .flex()
             .gap(px(brick::GAP))
-            .children(leading.map(|button| tile().child(button)))
-            .child(
-                self.brick
-                    .slab()
-                    .min_w_0()
-                    .flex_1()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .px_3()
-                    .child(div().truncate().font_family(HEAD_FONT).child(self.title)),
-            )
+            .children(leading)
+            .children(self.content)
             .children(self.actions.into_iter().map(|action| tile().child(action)))
-            .when(insets.ime.bottom <= insets.safe_area.bottom, |bar| {
-                bar.children(self.compact)
-            })
+            .children(compact)
     }
 }

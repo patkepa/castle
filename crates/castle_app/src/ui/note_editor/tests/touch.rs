@@ -46,6 +46,57 @@ fn visible_height(height: f32, cx: &mut VisualTestContext) {
 }
 
 #[gpui::test]
+fn pulling_a_note_past_its_start_moves_the_text_then_settles_without_editing(
+    cx: &mut TestAppContext,
+) {
+    let source = format!("First paragraph here.\n\n{}", "More text.\n\n".repeat(90));
+    let (editor, cx) = open_sized(&source, 390., 600., cx);
+    cx.update(|window, cx| {
+        window.blur(cx);
+        cx.set_reduce_motion(false);
+    });
+    let at = point(px(140.), px(240.));
+    let pulled = at + point(px(0.), px(100.));
+    let rest = point_at(&editor, "irst", cx);
+    finger(TouchPhase::Started, at, cx);
+    finger(TouchPhase::Moved, pulled, cx);
+    let moved = point_at(&editor, "irst", cx);
+    assert!(moved.y > rest.y && moved.y < rest.y + px(100.));
+    finger(TouchPhase::Ended, pulled, cx);
+    crate::ui::motion::advance_frame(cx, 100);
+    let returning = point_at(&editor, "irst", cx);
+    assert!(returning.y > rest.y && returning.y < moved.y);
+    crate::ui::motion::advance_frame(cx, 800);
+    assert_eq!(point_at(&editor, "irst", cx), rest);
+    assert_eq!(written(&editor, cx), source);
+    cx.update(|window, cx| assert!(!editor.focus_handle(cx).is_focused(window)));
+}
+
+#[gpui::test]
+fn a_long_note_stretches_past_its_last_row_before_all_rows_are_measured(cx: &mut TestAppContext) {
+    let source = format!("{}Last paragraph.", "More text.\n\n".repeat(200));
+    let (editor, cx) = open_sized(&source, 390., 600., cx);
+    cx.update(|window, cx| {
+        window.blur(cx);
+        cx.set_reduce_motion(true);
+    });
+    editor.update(cx, |editor, cx| {
+        editor.list.scroll_to_end();
+        cx.notify();
+    });
+    draw(cx);
+    let rest = point_at(&editor, "ast", cx);
+    let at = point(px(140.), px(354.));
+    let pulled = at - point(px(0.), px(80.));
+    finger(TouchPhase::Started, at, cx);
+    finger(TouchPhase::Moved, pulled, cx);
+    let moved = point_at(&editor, "ast", cx);
+    assert!(moved.y < rest.y && moved.y > rest.y - px(80.));
+    finger(TouchPhase::Cancelled, pulled, cx);
+    assert_eq!(point_at(&editor, "ast", cx), rest);
+}
+
+#[gpui::test]
 fn a_pan_scrolls_without_starting_an_edit(cx: &mut TestAppContext) {
     let source = "First paragraph here.\n\n".repeat(90);
     let (editor, cx) = open_sized(&source, 390., 600., cx);

@@ -9,6 +9,7 @@ use crate::ui::{
         view::{caption, column, row},
     },
     controls::{icon_button, words},
+    elastic::ElasticScrollExt,
     icons::icon,
 };
 use castle_runtime::coding::{CastleContext, ContextKind};
@@ -204,12 +205,7 @@ impl CastleApp {
             .bordered(false)
             .w_full();
         let choices = self.remote_library_choices(picker.kind, &picker.input.read(cx).value(), cx);
-        let mut results = column()
-            .id("remote-items")
-            .gap_0()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll();
+        let mut results = column().id("remote-items").gap_0().flex_1().min_h_0();
         if choices.is_empty() {
             let message = if picker.kind == ContextKind::Canvas {
                 self.code_canvas_catalog().err()
@@ -289,7 +285,7 @@ impl CastleApp {
                     .when(picker.loading, |v| {
                         v.child(caption("Preparing canvas…").p_2())
                     })
-                    .child(results),
+                    .child(results.elastic_scroll()),
             )
     }
 }

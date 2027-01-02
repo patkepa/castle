@@ -30,6 +30,7 @@ use crate::{
     ui::{
         CastleApp,
         brick::{self, Place},
+        elastic::ElasticScrollExt,
         haptics::{self, Impact},
         icons::{icon, motion},
         phone::text_action,
@@ -64,13 +65,12 @@ impl CastleApp {
         library: &AppSnapshot,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> impl IntoElement {
         let fields = self.phone_task_fields(task);
         div()
             .id("phone-task-detail")
             .min_h_0()
             .flex_1()
-            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap(px(brick::GAP))
@@ -101,6 +101,7 @@ impl CastleApp {
                     .child(self.render_task_relations_section(task, &library.tasks, cx)),
             )
             .child(self.phone_detail_actions(task, cx))
+            .elastic_scroll()
     }
 
     fn phone_detail_heading(

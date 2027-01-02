@@ -6,6 +6,7 @@ use crate::ui::{
         view::{caption, chat_body, chat_stage, column},
     },
     controls::{icon_button, toolbar_button},
+    elastic::ElasticScrollExt,
 };
 use gpui_kit::base::ElementExt;
 use gpui_kit::component::{Disableable, input::Search};
@@ -25,9 +26,6 @@ impl CastleApp {
             .bg(rgb(CANVAS))
             .debug_selector(|| "remote-agents".into());
         let Some(view) = &remote.snapshot else {
-            if self.on_phone() {
-                page = page.child(self.phone_bar("Agents", cx));
-            }
             let (title, help) = match remote.connection {
                 Connection::Unpaired => (
                     "Connect to your Mac",
@@ -77,9 +75,6 @@ impl CastleApp {
             );
         };
         if beneath || !remote.in_thread() {
-            if self.on_phone() {
-                page = page.child(self.phone_bar("Agents", cx));
-            }
             if let Some(notice) = &remote.notice {
                 page = page.child(caption(notice.clone()).p_3().text_color(rgb(WAITING)));
             }
@@ -106,8 +101,8 @@ impl CastleApp {
                     .flex_1()
                     .min_h_0()
                     .px_2()
-                    .overflow_y_scroll()
-                    .child(self.remote_threads(cx)),
+                    .child(self.remote_threads(cx))
+                    .elastic_scroll(),
             );
         }
 
@@ -254,8 +249,6 @@ impl CastleApp {
                 .id("remote-diff-scroll")
                 .min_h_0()
                 .flex_1()
-                .overflow_y_scroll()
-                .track_scroll(&self.remote_agents.scroll)
                 .children(outside)
                 .when_else(
                     t.diff.is_empty(),
@@ -270,7 +263,8 @@ impl CastleApp {
                         )
                     },
                     |d| d.child(patch::view("remote-diff", &t.diff, false)),
-                ),
+                )
+                .elastic_scroll_with(&self.remote_agents.scroll),
         )
     }
 

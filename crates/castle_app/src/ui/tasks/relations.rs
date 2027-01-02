@@ -27,6 +27,7 @@ use crate::{
     ui::{
         actions::SaveNote,
         controls::{form_input, words},
+        elastic::ElasticScrollExt,
         icons::icon,
         panel::{afloat, section_heading},
     },
@@ -603,7 +604,6 @@ impl CastleApp {
         let mut list = div()
             .id("task-relation-candidates")
             .max_h(px(240.))
-            .overflow_y_scroll()
             .flex()
             .flex_col();
         if !query.is_empty() && !exact {
@@ -726,7 +726,7 @@ impl CastleApp {
                 "Search tasks or type a new title",
                 SaveNote,
             ))
-            .child(list)
+            .child(div().occlude().child(list.elastic_scroll()))
     }
 }
 

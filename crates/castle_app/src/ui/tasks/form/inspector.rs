@@ -5,6 +5,7 @@ use gpui_kit::{base::Popup, component::menu::PopupMenu};
 use super::{summary::summary, *};
 use crate::ui::{
     controls::{completion_checkbox, panel_button, stone_button, words},
+    elastic::ElasticScrollExt,
     panel::{PANEL_INSET, section_heading},
     sentence::ASIDE,
     tasks::{PanelLayout, stone::task_mark},
@@ -56,7 +57,6 @@ impl CastleApp {
             .opacity(opacity)
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
             .px(px(PANEL_INSET))
             .pb(px(24.))
             .flex()
@@ -84,7 +84,7 @@ impl CastleApp {
             });
         self.task_panel("task-inspector", layout)
             .child(self.inspector_header(task, layout, editable, opacity, cx))
-            .child(details)
+            .child(details.elastic_scroll())
     }
 
     /// The status, and what can be done with the task.

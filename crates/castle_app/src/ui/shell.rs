@@ -238,9 +238,9 @@ impl Render for CastleApp {
             .on_action(cx.listener(Self::focus_search))
             .on_action(cx.listener(Self::toggle_search_palette))
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
-                // On the phone the sidebar shortcut opens the destination menu.
+                // On a phone the shortcut lists all destinations in More.
                 if this.on_phone() {
-                    this.toggle_phone_destinations(window, cx);
+                    this.toggle_phone_more_menu(true, window, cx);
                 } else {
                     this.toggle_sidebar_from_window(window, cx);
                 }

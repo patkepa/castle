@@ -7,6 +7,7 @@ use super::{
 use crate::ui::{
     brick::{CORNER, INK, OUTER_CORNER, pointed},
     controls::{focus_ring, stone_button},
+    elastic::ElasticScrollExt,
 };
 
 const NUMBER_HEIGHT: f32 = 34.;
@@ -94,7 +95,6 @@ impl CastleApp {
                             .debug_selector(|| "calendar-month-grid".into())
                             .flex_1()
                             .min_h_0()
-                            .overflow_y_scroll()
                             .grid()
                             .grid_cols(7)
                             .gap(px(GAP))
@@ -109,7 +109,8 @@ impl CastleApp {
                                 };
                                 let outside = day.date.month() != month;
                                 self.month_day(day, height, outside, corners, sheet, cx)
-                            })),
+                            }))
+                            .elastic_scroll(),
                     )
                     .child(self.calendar_ink.overlay(View::Month)),
             )

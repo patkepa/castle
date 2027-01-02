@@ -24,6 +24,7 @@ use crate::{
         CastleApp,
         actions::{OpenSearchResult, SearchNext, SearchPrevious},
         brick::{self, Brick, Place},
+        elastic::ElasticScrollExt,
         icons::icon,
         tasks::stone::status_tone,
         text_input::{TextInput, TextInputKind},
@@ -37,7 +38,6 @@ const DEBOUNCE: Duration = Duration::from_millis(120);
 const PREVIEW: usize = 4;
 /// How many past searches the tab remembers.
 const RECENT_SEARCHES: usize = 8;
-const FIELD_HEIGHT: f32 = 46.;
 const ROW_HEIGHT: f32 = 66.;
 const TILE: f32 = 34.;
 const CHIP_HEIGHT: f32 = 44.;
@@ -60,11 +60,10 @@ pub(in crate::ui) struct PhoneSearch {
 impl PhoneSearch {
     pub(in crate::ui) fn new(brick: Brick, cx: &mut Context<CastleApp>) -> Self {
         let input = cx.new(|cx| {
-            let mut input =
-                TextInput::new(cx, TextInputKind::ProjectSearch, "People, tasks, notes…")
-                    .label("Search project")
-                    .fill_width()
-                    .with_cursor(Some(brick));
+            let mut input = TextInput::new(cx, TextInputKind::ProjectSearch, "Search…")
+                .label("Search project")
+                .fill_width()
+                .with_cursor(Some(brick));
             input.set_plain(true);
             input
         });
@@ -326,10 +325,17 @@ impl CastleApp {
                 {
                     this.open_phone_search_hit(target, window, cx);
                 }
-            }))
-            .child(self.phone_bar("Search", cx));
+            }));
+        let bar = self
+            .phone_root_bar(cx)
+            .when_some(self.phone_search_origin(), |bar, tab| {
+                bar.back(
+                    tab.label(),
+                    cx.listener(|this, _, window, cx| this.phone_pop(window, cx)),
+                )
+            });
         let Some(search) = &self.phone_search else {
-            return page;
+            return page.child(bar);
         };
         let focused = search.input.focus_handle(cx).is_focused(window);
         let typed = !search.input.read(cx).text().is_empty();
@@ -342,17 +348,30 @@ impl CastleApp {
                     .into_any_element(),
             ]
         };
-        page.child(self.phone_search_field(search, focused, typed, cx))
+        let bar = bar
+            .content(self.phone_search_field(search, typed, cx))
+            .when(focused, |bar| {
+                bar.action(
+                    text_action("phone-search-cancel", "Done")
+                        .on_click(cx.listener(|this, _, window, cx| this.focus_shell(window, cx))),
+                )
+            });
+        page.child(bar)
             .when(searching, |page| {
                 page.child(phone_search_scopes(search, cx))
             })
             .child(
                 div()
                     .id("phone-search-results")
+                    .debug_selector(|| "phone-search-results".into())
                     .min_h_0()
                     .flex_1()
-                    .overflow_y_scroll()
-                    .track_scroll(&search.scroll)
+                    .pt_1()
+                    .flex()
+                    .flex_col()
+                    .gap(px(brick::GAP))
+                    .children(body)
+                    .elastic_scroll_with(&search.scroll)
                     // Dragging the list lowers the keyboard, as in UIKit.
                     .on_scroll(cx.listener(|this, _, window, cx| {
                         let focused = this
@@ -362,28 +381,19 @@ impl CastleApp {
                         if focused {
                             this.focus_shell(window, cx);
                         }
-                    }))
-                    .pt_1()
-                    .flex()
-                    .flex_col()
-                    .gap(px(brick::GAP))
-                    .children(body),
+                    })),
             )
     }
 
     fn phone_search_field(
         &self,
         search: &PhoneSearch,
-        focused: bool,
         typed: bool,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> Stateful<Div> {
         let input = search.input.clone();
-        let field = div()
+        div()
             .id("phone-search-field")
-            .flex_1()
-            .min_w_0()
-            .h(px(FIELD_HEIGHT))
             .px_3()
             .flex()
             .items_center()
@@ -394,7 +404,7 @@ impl CastleApp {
             .on_click(cx.listener(move |_, _, window, cx| {
                 window.focus(&input.focus_handle(cx), cx);
             }))
-            .child(icon("search", 16, MUTED))
+            .when(!typed, |field| field.child(icon("search", 16, MUTED)))
             .child(
                 div()
                     .flex_1()
@@ -429,22 +439,6 @@ impl CastleApp {
                                 .justify_center()
                                 .child(icon("small-cross", 14, ACTIVE)),
                         ),
-                )
-            });
-        div()
-            .flex_none()
-            .mb(px(brick::GAP))
-            .flex()
-            .items_center()
-            .gap(px(brick::GAP))
-            .child(field)
-            .when(focused, |row| {
-                row.child(
-                    self.brick.slab().child(
-                        text_action("phone-search-cancel", "Done").on_click(
-                            cx.listener(|this, _, window, cx| this.focus_shell(window, cx)),
-                        ),
-                    ),
                 )
             })
     }

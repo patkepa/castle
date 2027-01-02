@@ -24,6 +24,7 @@ use super::{
     playback::{NATIVE_PLAYBACK_AVAILABLE, PlaybackOwner},
     reading,
 };
+use crate::ui::elastic::ElasticScrollExt;
 use crate::{route::Route, theme::*};
 
 impl TableAlignment {
@@ -244,9 +245,8 @@ impl CastleApp {
             .id(SharedString::from(format!("note-reader-{note_id}")))
             .min_h_0()
             .flex_1()
-            .overflow_y_scroll()
-            .track_scroll(&self.note_scroll)
-            .child(article.children(backlinks));
+            .child(article.children(backlinks))
+            .elastic_scroll_with(&self.note_scroll);
         let page = div()
             .relative()
             .size_full()

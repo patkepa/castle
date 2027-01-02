@@ -9,15 +9,14 @@ use super::{
     PhoneNavigation, PhoneTab,
     dock::{COLUMN, Dock, EDGE, END},
     navigation::{BAR_TABS, MoreMenu, RowDrag, format_order, move_tab, parse_order},
-    tab_bar::TAB_BAR_HEIGHT,
     text_action,
-    top_bar::TOP_BAR_HEIGHT,
 };
 use crate::{
     theme::*,
     ui::{
         CastleApp,
         brick::{self, Place},
+        elastic::ElasticScrollExt,
         icons::icon,
     },
 };
@@ -79,21 +78,9 @@ fn place_at(y: f32) -> Option<usize> {
 }
 
 impl CastleApp {
-    pub(super) fn toggle_phone_more_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(phone) = self.phone.as_mut() else {
-            return;
-        };
-        phone.more = match phone.more {
-            Some(_) => None,
-            None => Some(MoreMenu::default()),
-        };
-        self.focus_shell(window, cx);
-        cx.notify();
-    }
-
-    /// The sidebar shortcut offers every destination, including pinned tabs.
-    pub(in crate::ui) fn toggle_phone_destinations(
+    pub(in crate::ui) fn toggle_phone_more_menu(
         &mut self,
+        all_tabs: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -103,7 +90,7 @@ impl CastleApp {
         phone.more = match phone.more {
             Some(_) => None,
             None => Some(MoreMenu {
-                from_top: true,
+                all_tabs,
                 ..MoreMenu::default()
             }),
         };
@@ -200,14 +187,10 @@ impl CastleApp {
         bottom: Pixels,
         cx: &mut Context<Self>,
     ) -> Div {
-        let card = div().id("phone-more-menu").occlude();
-        let card = match dock {
-            _ if menu.from_top => card,
-            Dock::Bottom => card.absolute().bottom(bottom + px(TAB_BAR_HEIGHT + GAP)),
-            // Kept within the screen's height, which may not fit the editor.
-            Dock::Left | Dock::Right => card.max_h_full(),
-        };
-        let card = card
+        let card = div()
+            .id("phone-more-menu")
+            .occlude()
+            .max_h_full()
             .flex()
             .flex_col()
             .rounded(brick::CORNER)
@@ -217,12 +200,9 @@ impl CastleApp {
             // Keep a tap inside the menu from closing it.
             .on_click(|_, _, cx| cx.stop_propagation());
         let card = match (menu.editing, dock) {
-            (true, Dock::Bottom) if menu.from_top => card.w_full(),
-            (false, _) if menu.from_top => card.w(px(240.)),
-            (true, Dock::Bottom) => card.left_4().right_4(),
+            (true, Dock::Bottom) => card.w_full(),
             (true, Dock::Left | Dock::Right) => card.w(px(360.)),
-            (false, Dock::Bottom) => card.right_4().w(px(240.)),
-            (false, Dock::Left | Dock::Right) => card.w(px(240.)),
+            (false, _) => card.w(px(240.)),
         };
         let body = if menu.editing {
             self.render_phone_tab_editor(phone, menu, cx)
@@ -233,42 +213,23 @@ impl CastleApp {
             div()
                 .id("phone-more-scroll")
                 .min_h_0()
-                .overflow_y_scroll()
-                .child(body),
+                .child(body)
+                .elastic_scroll(),
         );
         let beside = px(EDGE + COLUMN + GAP);
-        let span = || div().absolute().flex().flex_col();
-        let card = match dock {
-            // Beside the bar's column in landscape, under the top bar always.
-            _ if menu.from_top => span()
-                .top(px(TOP_BAR_HEIGHT + GAP))
-                .bottom(if dock.is_side() {
-                    bottom
-                } else {
-                    bottom + px(TAB_BAR_HEIGHT + GAP)
-                })
-                .left(if dock == Dock::Left { beside } else { px(12.) })
-                .right(if dock == Dock::Right { beside } else { px(12.) })
-                .items_start()
-                .child(card.max_h_full())
-                .into_any_element(),
-            Dock::Bottom => card.into_any_element(),
-            Dock::Left => span()
-                .left(beside)
-                .top(px(END))
-                .bottom(px(END))
-                .justify_end()
-                .child(card)
-                .into_any_element(),
-            Dock::Right => span()
-                .right(beside)
-                .top(px(END))
-                .bottom(px(END))
-                .child(card)
-                .into_any_element(),
+        // Keep Done reachable even when the editor needs to scroll.
+        let span = div().absolute().top(px(END)).flex().flex_col();
+        let span = match dock {
+            Dock::Bottom => span
+                .left_4()
+                .right_4()
+                .bottom(bottom)
+                .items_end()
+                .justify_end(),
+            Dock::Left => span.left(beside).bottom(px(END)).justify_end(),
+            Dock::Right => span.right(beside).bottom(px(END)),
         };
-        // A dimmed backdrop: tapping it closes the menu. The tab bar stays
-        // above it, so "More" closes the menu too.
+        // Keep the labels legible while editing. Tapping the preview still dismisses the menu.
         div()
             .absolute()
             .inset_0()
@@ -278,11 +239,20 @@ impl CastleApp {
                     .occlude()
                     .absolute()
                     .inset_0()
-                    .bg(rgba(0x00000066))
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .when(menu.editing, |shade| match dock {
+                                Dock::Bottom => shade.bottom(bottom),
+                                _ => dock.inset(shade, beside),
+                            })
+                            .bg(rgba(0x00000066)),
+                    )
                     .on_click(cx.listener(|this, _, _, cx| this.close_phone_more_menu(cx))),
             )
             .child(self.brick.cover())
-            .child(card)
+            .child(span.child(card))
     }
 
     fn render_phone_more_list(
@@ -291,8 +261,7 @@ impl CastleApp {
         menu: MoreMenu,
         cx: &mut Context<Self>,
     ) -> Div {
-        // From the keyboard it lists every tab; from "More", those past the bar.
-        let (title, tabs) = if menu.from_top {
+        let (title, tabs) = if menu.all_tabs {
             ("Go to", &phone.order[..])
         } else {
             ("More", &phone.order[BAR_TABS..])
@@ -334,7 +303,7 @@ impl CastleApp {
                     .on_click(cx.listener(|this, _, _, cx| this.edit_phone_tabs(true, cx))),
             ))
             .gap(px(GAP))
-            .when(menu.from_top, |column| {
+            .when(menu.all_tabs, |column| {
                 column.child(
                     self.brick
                         .slab()
@@ -377,6 +346,7 @@ impl CastleApp {
                     format!("{name}, {}", tab.label()),
                 )
                 .disabled(to == place)
+                .when(to == place, |button| button.opacity(0.35))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(phone) = this.phone.as_mut() {
                         move_tab(&mut phone.order, tab, to);
@@ -412,7 +382,7 @@ impl CastleApp {
                 )
                 .child(move_button(true))
                 .child(move_button(false))
-                .child(icon("menu", 20, MUTED));
+                .child(crate::ui::icons::shape("grip", 20., MUTED));
             let row = match carried {
                 // Lifted above its neighbours while the finger carries it.
                 Some(_) => row.rounded(brick::CORNER).bg(rgb(brick::HELD)),

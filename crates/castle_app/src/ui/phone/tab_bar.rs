@@ -30,7 +30,6 @@ use gpui::{
 };
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 
-pub(super) const TAB_BAR_HEIGHT: f32 = 58.;
 /// How far a finger travels before a press on the bar becomes a slide.
 const SLIDE_SLOP: f32 = 6.0;
 impl CastleApp {
@@ -62,7 +61,7 @@ impl CastleApp {
     fn tap_phone_slot(&mut self, slot: Slot, window: &mut Window, cx: &mut Context<Self>) {
         match slot {
             Slot::Tab(tab) => self.tap_phone_tab(tab, window, cx),
-            Slot::More => self.toggle_phone_more_menu(window, cx),
+            Slot::More => self.toggle_phone_more_menu(false, window, cx),
         }
     }
 
@@ -153,13 +152,12 @@ impl CastleApp {
         phone: &PhoneNavigation,
         dock: Dock,
         turn: f32,
-        bottom: Pixels,
-        window: &Window,
+        height: Pixels,
         cx: &mut Context<Self>,
     ) -> Div {
         let active = phone.active;
         let order = phone.order;
-        let selected_slot = if phone.more.is_some_and(|menu| !menu.from_top) {
+        let selected_slot = if phone.more.is_some() {
             Slot::COUNT - 1
         } else {
             Slot::index_of(&order, active)
@@ -172,7 +170,7 @@ impl CastleApp {
             .and_then(|scrub| scrub.sliding)
             .map(|fraction| dock.place((fraction * count - 0.5).clamp(0., count - 1.), count))
             .unwrap_or(selected as f32);
-        let labels = !dock.is_side() && window.viewport_size().width >= px(355.);
+        let labels = phone.editing_tabs();
         let tabs = (0..Slot::COUNT)
             .map(|physical| {
                 let slot = Slot::at(&order, dock.place(physical as f32, count) as usize);
@@ -209,7 +207,16 @@ impl CastleApp {
                         },
                     ))
                     .when(labels, |column| {
-                        column.child(if label == "Documents" { "Docs" } else { label })
+                        column.child(
+                            div()
+                                .debug_selector(move || format!("phone-tab-label-{label}"))
+                                .truncate()
+                                .child(if slot == Slot::Tab(PhoneTab::Documents) {
+                                    "Docs"
+                                } else {
+                                    label
+                                }),
+                        )
                     });
                 let button = Button::new(("phone-tab", index))
                     .custom(ButtonCustomVariant::new(cx))
@@ -276,8 +283,8 @@ impl CastleApp {
             Dock::Bottom => place
                 .left(px(EDGE))
                 .right(px(EDGE))
-                .bottom(bottom)
-                .h(px(TAB_BAR_HEIGHT)),
+                .bottom(px(EDGE))
+                .h(height),
             _ => dock
                 .inset(place, px(EDGE))
                 .top(px(END))
