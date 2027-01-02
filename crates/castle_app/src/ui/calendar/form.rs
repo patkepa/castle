@@ -12,7 +12,7 @@ use gpui::{Context, Div, Entity, Focusable, Stateful, Window, div, prelude::*, p
 
 use gpui_kit::component::input::{Enter, Input, InputState};
 
-use super::{CastleApp, GAP, View, popover::EventAnchor, selection::Selection};
+use super::{CastleApp, GAP, View, external, popover::EventAnchor, selection::Selection};
 use crate::{
     theme::*,
     ui::{
@@ -218,6 +218,17 @@ impl CastleApp {
         }
         self.calendar_ink.stop();
         self.calendar.clear_selection();
+        if external::is_external(&note_id) {
+            if self.connections.event(&note_id).is_some() {
+                self.calendar.selected_event = Some(note_id);
+                self.calendar.popover = EventAnchor::new(day);
+                self.calendar.form = None;
+                self.calendar.error = None;
+                self.focus_shell(window, cx);
+                cx.notify();
+            }
+            return;
+        }
         let Some(client) = self.client.clone() else {
             return;
         };

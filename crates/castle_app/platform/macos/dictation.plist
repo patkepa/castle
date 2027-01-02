@@ -2,6 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>NSCalendarsFullAccessUsageDescription</key>
+    <string>Castle reads the calendars you choose to show their events on this device. It never changes your calendars.</string>
+    <key>NSCalendarsUsageDescription</key>
+    <string>Castle reads the calendars you choose to show their events on this device. It never changes your calendars.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Castle uses the microphone to dictate text on this device when you start dictation.</string>
 </dict>

@@ -31,9 +31,9 @@ impl CastleApp {
         // Beneath the form lies the event it edits, if any; beneath the
         // event, the day.
         let form = self.calendar.form.as_ref().filter(|_| !beneath);
-        let event = self
-            .selected_calendar_event(library)
-            .filter(|_| !beneath || self.calendar.form.is_some());
+        let event = (form.is_none() && (!beneath || self.calendar.form.is_some()))
+            .then(|| self.selected_event_details(library, cx))
+            .flatten();
         let page = div().min_h_0().flex_1().flex().flex_col().bg(rgb(CANVAS));
         let tab = PhoneTab::Calendar.label();
         let close = cx.listener(|this, _, window, cx| {
@@ -51,7 +51,7 @@ impl CastleApp {
         } else if let Some(event) = event {
             (
                 self.phone_bar("Event", cx).back(tab, close),
-                page.child(self.render_event_details(event, cx).w_full().flex_1()),
+                page.child(event.w_full().flex_1()),
             )
         } else {
             let date = self.calendar.anchor;
@@ -61,6 +61,13 @@ impl CastleApp {
                     text_action("calendar-today", "Today")
                         .on_click(cx.listener(|this, _, _, cx| this.show_calendar_today(cx))),
                 )
+                .when(external::SUPPORTED, |bar| {
+                    bar.action(
+                        icon_action("calendar-connections", "link", "External calendars")
+                            .debug_selector(|| "calendar-connections".into())
+                            .on_click(cx.listener(|this, _, _, cx| this.show_calendars(cx))),
+                    )
+                })
                 .action(
                     icon_action("phone-calendar-actions", "more", "Calendar actions")
                         .debug_selector(|| "phone-calendar-actions".into())

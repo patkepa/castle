@@ -26,7 +26,7 @@ pub(super) struct BrowsedMonth {
 }
 
 impl CalendarState {
-    fn mini_month(&self) -> NaiveDate {
+    pub(super) fn mini_month(&self) -> NaiveDate {
         self.browsed
             .filter(|browsed| browsed.from == self.anchor)
             .map_or(self.anchor, |browsed| browsed.month)
@@ -53,7 +53,12 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> Div {
         let now = Local::now().naive_local();
-        let days = upcoming(&library.calendar_events, &library.tasks, now);
+        let days = upcoming(
+            &library.calendar_events,
+            self.connections.events(),
+            &library.tasks,
+            now,
+        );
         div()
             .child(self.render_mini_month(library, now.date(), cx))
             .children(self.render_next_event(library, &days, now.date(), cx))
@@ -72,7 +77,15 @@ impl CastleApp {
         let busy = dates
             .first()
             .zip(dates.last())
-            .map(|(first, last)| busy_days(&library.calendar_events, &library.tasks, *first, *last))
+            .map(|(first, last)| {
+                busy_days(
+                    &library.calendar_events,
+                    self.connections.events(),
+                    &library.tasks,
+                    *first,
+                    *last,
+                )
+            })
             .unwrap_or_default();
         let arrow = |id: &'static str, icon_name, label: &'static str, forward| {
             panel_button(id, icon_name, label, cx)
@@ -181,10 +194,16 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let (date, item) = next_event(days)?;
-        let events = &library.calendar_events;
-        let event = events.iter().find(|event| event.note_id == item.note_id)?;
-        let about = describe_event(event, date, today);
-        let note_id = event.note_id.clone();
+        let about = if let Some(external) = item.external {
+            external.about(today)
+        } else {
+            let event = library
+                .calendar_events
+                .iter()
+                .find(|event| event.note_id == item.note_id)?;
+            describe_event(event, date, today)
+        };
+        let note_id = item.note_id.to_owned();
         Some(
             div()
                 .px(px(10.))
@@ -209,7 +228,7 @@ impl CastleApp {
                         .items_start()
                         .gap(px(8.))
                         .children(item.color.map(|c| color::mark(c).mt(px(7.))))
-                        .child(div().min_w_0().flex_1().child(event.title.clone()))
+                        .child(div().min_w_0().flex_1().child(item.title.to_owned()))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_upcoming(note_id.clone(), true, date, window, cx);
                         })),
@@ -282,6 +301,7 @@ impl CastleApp {
         let is_event = item.kind == ItemKind::Event;
         let time = match item.kind {
             ItemKind::AllDayTask => String::new(),
+            ItemKind::Event if item.all_day() => "All day".into(),
             ItemKind::Deadline => "Deadline".into(),
             _ => time_label(item.start),
         };

@@ -195,6 +195,7 @@ pub struct CastleApp {
     task_list_focus: FocusHandle,
     tasks: tasks::TasksState,
     calendar: calendar::CalendarState,
+    connections: calendar::Connections,
     calendar_ink: calendar::ink::CalendarInk,
     ink_styles: Option<ink::Styles>,
     ink_saves: ink::Saves,
@@ -366,6 +367,7 @@ impl CastleApp {
             task_list_focus: cx.focus_handle(),
             tasks: tasks::TasksState::new(policy),
             calendar,
+            connections: Default::default(),
             calendar_ink: calendar::ink::CalendarInk::new(cx),
             ink_styles: None,
             ink_saves: ink::Saves::default(),
@@ -665,6 +667,7 @@ impl CastleApp {
             .map(|_| phone::PhoneSearch::new(self.brick.clone(), cx));
         self.route = self.history().current().route.clone();
         self.calendar = calendar::CalendarState::for_layout(self.policy());
+        self.connections = Default::default();
         self.calendar_ink = calendar::ink::CalendarInk::new(cx);
         self.ink_styles = None;
         self.ink_saves.invalidate();

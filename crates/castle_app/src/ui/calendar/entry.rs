@@ -121,6 +121,7 @@ impl CastleApp {
         entry
             .role(gpui::Role::Button)
             .aria_label(label.clone())
+            .when(self.shows_event(&item), |entry| entry.aria_selected(true))
             .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
             .tab_index(0)
             .cursor_pointer()
@@ -317,7 +318,7 @@ impl CastleApp {
             .calendar_entry(item, day, cx)
             .h(px(full))
             .child(stone.child(content));
-        let entry = if height.is_some() && item.kind == ItemKind::Event {
+        let entry = if height.is_some() && item.editable_event() {
             self.event_drag_targets(entry, item, day, px(full), on_white, cx)
         } else {
             entry
@@ -361,7 +362,7 @@ impl CastleApp {
         day: NaiveDate,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if item.kind != ItemKind::Event {
+        if !item.editable_event() {
             return entry.into_any_element();
         }
         let entry = entry.when(self.touch_selected(&item), |entry| {

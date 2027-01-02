@@ -72,19 +72,37 @@ pub(super) fn describe_event(event: &CalendarEvent, date: NaiveDate, today: Naiv
     }
 }
 
-impl CastleApp {
-    pub(super) fn selected_calendar_event<'a>(
-        &self,
-        library: &'a AppSnapshot,
-    ) -> Option<&'a CalendarEvent> {
-        self.calendar.selected_event.as_ref().and_then(|id| {
-            library
-                .calendar_events
-                .iter()
-                .find(|event| &event.note_id == id || &event.id == id)
-        })
+impl external::Occurrence {
+    pub(super) fn about(&self, today: NaiveDate) -> Sentence {
+        let first = self.start.date();
+        let mut about = Sentence::new(capitalized(&day(first, today)));
+        if self.all_day {
+            about = about.words("all day");
+            if first != self.last_day() {
+                about = about
+                    .words("through")
+                    .strong(day_name(self.last_day(), today));
+            }
+        } else {
+            about = about
+                .words("from")
+                .strong(self.start.format("%-H:%M").to_string());
+            about = if self.end.date() == first {
+                about.words("to")
+            } else {
+                about.words(format!("until {} at", day_name(self.end.date(), today)))
+            };
+            about = about.strong(self.end.format("%-H:%M").to_string());
+        }
+        about
+            .words(".")
+            .words("From")
+            .strong(&self.calendar.title)
+            .words(".")
     }
+}
 
+impl CastleApp {
     /// The day an event's sentence is about.
     fn day_of(&self, event: &CalendarEvent, today: NaiveDate) -> NaiveDate {
         if event.recurrence.is_some() {
@@ -93,12 +111,65 @@ impl CastleApp {
         event.date.parse().unwrap_or(today)
     }
 
-    pub(super) fn render_event_details(
+    pub(super) fn selected_event_details(
         &self,
-        event: &CalendarEvent,
+        library: &AppSnapshot,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> Option<Stateful<Div>> {
         let today = Local::now().date_naive();
+        let id = self.calendar.selected_event.as_deref()?;
+        if let Some(event) = self.connections.event(id) {
+            let source = if event.calendar.account.is_empty() {
+                "Read-only".to_owned()
+            } else {
+                format!("{} · Read-only", event.calendar.account)
+            };
+            let extra = div()
+                .debug_selector(|| "external-event-details".into())
+                .mt(px(14.))
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(14.))
+                .text_color(rgb(QUIET))
+                .when(!event.location.is_empty(), |body| {
+                    body.child(
+                        div()
+                            .id("calendar-location")
+                            .role(gpui::Role::Label)
+                            .aria_label(event.location.clone())
+                            .child(event.location.clone()),
+                    )
+                })
+                .when_some(event.meeting.as_ref(), |body, meeting| {
+                    let url = meeting.url.clone();
+                    body.child(
+                        self.calendar_button("calendar-join", meeting.label, true)
+                            .debug_selector(|| "calendar-join".into())
+                            .on_click(move |_, _, cx| cx.open_url(&url)),
+                    )
+                })
+                .child(
+                    div()
+                        .id("calendar-source")
+                        .role(gpui::Role::Label)
+                        .aria_label(source.clone())
+                        .text_size(px(12.5))
+                        .child(source),
+                );
+            return Some(self.event_panel(
+                &event.title,
+                Some(event.calendar.color),
+                event.about(today),
+                None,
+                Some(extra),
+                cx,
+            ));
+        }
+        let event = library
+            .calendar_events
+            .iter()
+            .find(|event| event.note_id == id || event.id == id)?;
         let about = describe_event(event, self.day_of(event, today), today);
         let note_id = event.note_id.clone();
         let edit = panel_button("calendar-edit-event", "edit", "Edit event", cx).on_click(
@@ -106,20 +177,45 @@ impl CastleApp {
                 this.edit_calendar_event(note_id.clone(), this.calendar.popover.day, window, cx);
             }),
         );
+        let description = (!event.description.is_empty()).then(|| {
+            self.render_description(&event.description, &event.note_id, cx)
+                .mt(px(14.))
+                .line_height(px(21.))
+                .text_color(rgb(QUIET))
+        });
+        Some(self.event_panel(
+            &event.title,
+            event.color,
+            about,
+            Some(edit),
+            description,
+            cx,
+        ))
+    }
+
+    fn event_panel(
+        &self,
+        title: &str,
+        color: Option<CalendarEventColor>,
+        about: Sentence,
+        edit: Option<Button>,
+        description: Option<Div>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         // On iPhone the top bar's back button closes the details.
         let close = (!self.on_phone()).then(|| {
-            panel_button("close-calendar-details", "cross", "Close details", cx).on_click(
-                cx.listener(|this, _, window, cx| {
+            panel_button("close-calendar-details", "cross", "Close details", cx)
+                .size(self.metrics().task_relation_row)
+                .on_click(cx.listener(|this, _, window, cx| {
                     this.close_calendar_details(window, cx);
-                }),
-            )
+                }))
         });
         let header = div()
             .flex()
             .items_start()
             .gap(px(12.))
             .mr(px(10. - PANEL_INSET))
-            .children(event.color.map(|c| color::mark(c).mt(px(9.))))
+            .children(color.map(|c| color::mark(c).mt(px(9.))))
             .child(
                 div()
                     .flex_1()
@@ -127,9 +223,9 @@ impl CastleApp {
                     .font_family(HEAD_FONT)
                     .text_size(px(21.))
                     .line_height(px(27.))
-                    .child(crate::ui::brick::heading(event.title.clone())),
+                    .child(crate::ui::brick::heading(title.to_owned())),
             )
-            .child(div().flex_none().flex().child(edit).children(close));
+            .child(div().flex_none().flex().children(edit).children(close));
         let words = div()
             .id("calendar-event-words")
             .flex_1()
@@ -140,16 +236,11 @@ impl CastleApp {
             .pb(px(24.))
             .child(header)
             .child(self.sentence("event-about", &about, ASIDE, cx).mt(px(14.)))
-            .when(!event.description.is_empty(), |panel| {
-                panel.child(
-                    self.render_description(&event.description, &event.note_id, cx)
-                        .mt(px(14.))
-                        .line_height(px(21.))
-                        .text_color(rgb(QUIET)),
-                )
-            });
+            .children(description);
         self.side_panel()
             .id("calendar-event-details")
+            .role(gpui::Role::Group)
+            .aria_label(format!("{title}. {}", about.text()))
             .w(px(DETAILS_WIDTH - GAP))
             .min_h_0()
             .child(words)

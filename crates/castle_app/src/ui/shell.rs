@@ -59,6 +59,7 @@ impl Render for CastleApp {
         self.check_dictation(window);
         let heading = self.pending_heading.take();
         self.open_linked_calendar_event(window, cx);
+        self.ensure_external_calendars(window, cx);
         self.ensure_calendar_ink(cx);
         self.ensure_note_ink(cx);
         self.animate_people_graph(window, cx);
@@ -104,13 +105,16 @@ impl Render for CastleApp {
             self.brick.update_light(offline, window, cx);
         }
         let search = self.search_layer(has_bar, window, cx);
-        let creation_dialog = self
+        let dialog = self
             .library_dialog(window, cx)
-            .or_else(|| self.new_task_dialog(window, cx));
+            .or_else(|| self.new_task_dialog(window, cx))
+            .or_else(|| self.calendars_dialog(window, cx));
         // How high the white has to fly when something covers the page.
         // An on-page search palette carries its own flight. Otherwise the
         // phone orders its offers from the dock up through the front layer.
-        let flight = if self.on_phone() && fullscreen.is_none() && search.is_none() {
+        let flight = if dialog.is_some() {
+            None
+        } else if self.on_phone() && fullscreen.is_none() && search.is_none() {
             Some(95)
         } else if !has_bar {
             None
@@ -352,7 +356,7 @@ impl Render for CastleApp {
                             ))
                             // Over the bar and the page, but under everything
                             // that can cover them.
-                            .when(flight.is_none() && creation_dialog.is_none(), |row| {
+                            .when(flight.is_none() && dialog.is_none(), |row| {
                                 row.child(self.brick.flight())
                             })
                             .when(self.view_settings.narrow, |row| {
@@ -409,7 +413,7 @@ impl Render for CastleApp {
         .children(start.map(|start| self.brick.frame_times(start)));
         // A modal has its own focus scope. Shell shortcuts and tab traversal
         // must not reach the page behind it.
-        match creation_dialog {
+        match dialog {
             Some(dialog) => div().size_full().child(shell).child(dialog),
             None => shell,
         }

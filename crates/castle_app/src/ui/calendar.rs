@@ -1,6 +1,8 @@
 mod color;
 mod details;
 mod entry;
+mod external;
+pub(super) use external::Connections;
 mod form;
 pub(super) use form::AfterEdit;
 mod grid;
@@ -143,7 +145,7 @@ impl CastleApp {
         now: chrono::NaiveDateTime,
     ) -> Option<Coming> {
         let minute = now.hour() * 60 + now.minute();
-        let days = model::upcoming(&library.calendar_events, &[], now);
+        let days = model::upcoming(&library.calendar_events, &[], &[], now);
         let (_, items) = days.into_iter().find(|(day, _)| *day == now.date())?;
         let next = items.iter().find(|item| item.start >= minute);
         let item = next.or_else(|| items.first())?;
@@ -277,7 +279,13 @@ impl CalendarState {
                 background
                     .timer(Duration::from_secs(u64::from(60 - Local::now().second())))
                     .await;
-                if this.update(&mut *cx, |_, cx| cx.notify()).is_err() {
+                if this
+                    .update(&mut *cx, |app, cx| {
+                        app.connections.invalidate();
+                        cx.notify();
+                    })
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -375,8 +383,7 @@ impl CastleApp {
         } else {
             (
                 details::DETAILS_WIDTH,
-                self.selected_calendar_event(library)
-                    .map(|event| self.render_event_details(event, cx)),
+                self.selected_event_details(library, cx),
             )
         };
         let floating = self.calendar.uses_popover();
@@ -446,7 +453,13 @@ impl CastleApp {
                 .filter(|p| p.note_id == event.note_id)
                 .unwrap_or(event)
         });
-        let days = schedule(events, &library.tasks, draft.as_ref(), dates);
+        let days = schedule(
+            events,
+            self.connections.events(),
+            &library.tasks,
+            draft.as_ref(),
+            dates,
+        );
         match view {
             View::Day | View::Week => {
                 // The fading grid must not change the live scroll bounds.
@@ -560,6 +573,9 @@ impl CastleApp {
                         }))
                 }),
             ))
+            .when(external::SUPPORTED, |bar| {
+                bar.child(self.on_stone(self.calendars_button(cx)))
+            })
             .child(self.on_stone(self.calendar_create_button(cx)))
             .child(self.on_stone(
                 glyph_button("calendar-actions", "more", "Calendar actions", false, cx).on_click(
@@ -611,7 +627,7 @@ impl CastleApp {
     }
 
     fn touch_selected(&self, item: &Item<'_>) -> bool {
-        item.kind == ItemKind::Event && self.calendar.touch_event.as_deref() == Some(item.note_id)
+        item.editable_event() && self.calendar.touch_event.as_deref() == Some(item.note_id)
     }
 
     fn calendar_button(

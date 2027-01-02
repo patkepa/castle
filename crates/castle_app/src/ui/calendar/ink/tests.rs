@@ -214,6 +214,84 @@ impl Page<'_> {
 }
 
 #[gpui::test]
+fn connected_calendar_entries_open_read_only_and_disconnect_without_editing_the_project(
+    cx: &mut TestAppContext,
+) {
+    let project = Project::new();
+    for (layout, width) in [
+        (FormFactor::Desktop, 1280.),
+        (FormFactor::Tablet, 768.),
+        (FormFactor::Phone, 375.),
+    ] {
+        project.open(cx, layout, width, 820., |page| {
+            page.cx.simulate_accessibility_activation();
+            page.click("calendar-connections");
+            assert!(page.shows("calendar-dialog"));
+            assert!(page.shows("calendar-allow"));
+            page.click("calendar-setup");
+            assert!(!page.shows("calendar-allow"));
+            page.cx.update(|window, _| {
+                let tree = window.debug_a11y_tree_json().unwrap();
+                assert!(tree.contains("Choose Microsoft Exchange"));
+            });
+            page.click("calendar-setup");
+            page.click("calendar-allow");
+            page.cx.simulate_keystrokes("tab");
+            page.cx.update(|window, _| {
+                let tree = window.debug_a11y_tree_json().unwrap();
+                assert!(tree.contains("Exchange, Design team, Blue"));
+                assert!(crate::ui::brick::tests::white(window).is_empty());
+            });
+            page.click("calendar-option-0");
+            page.click("calendar-done");
+            assert!(!page.shows("calendar-dialog"));
+            let key = page.app.read_with(page.cx, |app, _| {
+                app.connections
+                    .events()
+                    .iter()
+                    .find(|e| e.title == "Studio review")
+                    .unwrap()
+                    .key
+                    .clone()
+            });
+            let entry = format!("calendar-entry-2026-12-23-{key}").leak();
+            page.click(entry);
+            assert!(page.shows("external-event-details"));
+            assert!(page.shows("calendar-join"));
+            assert!(!page.shows("calendar-edit-event"));
+            page.cx.update(|window, _| {
+                let tree = window.debug_a11y_tree_json().unwrap();
+                assert!(tree.contains("Join Teams meeting"));
+                assert!(tree.contains("Exchange · Read-only"));
+            });
+            page.app.read_with(page.cx, |app, _| {
+                assert!(app.calendar.form.is_none() && !app.calendar.busy());
+                assert_eq!(
+                    app.library_state.snapshot().unwrap().calendar_events.len(),
+                    1
+                );
+            });
+            if layout.is_phone() {
+                use gpui_kit::test::TestWindowExt;
+                page.cx.update(|window, cx| {
+                    window.render_frame(cx);
+                    window.click("phone-top-bar-back", cx);
+                });
+            } else {
+                page.click("close-calendar-details");
+            }
+            page.click("calendar-connections");
+            page.click("calendar-disconnect");
+            page.cx.simulate_keystrokes("escape");
+            assert!(!page.shows("calendar-dialog"));
+            assert!(!page.shows(entry));
+            let local = format!("calendar-entry-2026-12-23-{}", page.note()).leak();
+            assert!(page.shows(local));
+        });
+    }
+}
+
+#[gpui::test]
 fn calendar_lasso_selects_and_moves_without_opening_actions(cx: &mut TestAppContext) {
     Project::new().desktop(cx, 1400., |page| {
         page.click("calendar-draw");

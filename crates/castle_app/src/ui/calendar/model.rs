@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+use super::external::Occurrence;
 use castle_runtime::{CalendarEvent, CalendarEventColor, CalendarEventRecurrence, Task};
 use chrono::{Datelike, Days, Months, NaiveDate, NaiveDateTime, Timelike};
 
@@ -119,6 +120,7 @@ pub(super) struct Item<'a> {
     pub(super) color: Option<CalendarEventColor>,
     /// What it stands for, unless it is an event.
     pub(super) task: Option<&'a Task>,
+    pub(super) external: Option<&'a Occurrence>,
     pub(super) start: u32,
     pub(super) end: u32,
     // Midnight cuts through a multi-day event without creating a draggable edge.
@@ -144,6 +146,11 @@ impl<'a> Item<'a> {
 
     pub(super) fn all_day(&self) -> bool {
         matches!(self.kind, ItemKind::AllDayTask | ItemKind::Deadline)
+            || self.external.is_some_and(|event| event.all_day)
+    }
+
+    pub(super) fn editable_event(&self) -> bool {
+        self.kind == ItemKind::Event && self.external.is_none()
     }
 
     pub(super) fn heading(&self) -> String {
@@ -172,6 +179,9 @@ impl<'a> Item<'a> {
             day.format("%A %-d %B"),
             self.time()
         );
+        if let Some(event) = self.external {
+            label.push_str(&format!(", {}, read-only", event.calendar.title));
+        }
         if let Some(color) = self.color {
             label.push_str(", ");
             label.push_str(super::color::name(color));
@@ -183,7 +193,7 @@ impl<'a> Item<'a> {
         match self.kind {
             ItemKind::TaskStart => minutes_label(self.start),
             ItemKind::Deadline => "Deadline".to_owned(),
-            ItemKind::AllDayTask => "All day".to_owned(),
+            _ if self.all_day() => "All day".to_owned(),
             _ => format!("{}–{}", minutes_label(self.start), minutes_label(self.end)),
         }
     }
@@ -286,6 +296,7 @@ fn visit_event<'a>(
                     kind,
                     color: event.color,
                     task: None,
+                    external: None,
                     start,
                     end: end.max(start + SLOT_MINUTES).min(DAY_END),
                     starts_here: day == start_date,
@@ -300,6 +311,7 @@ fn visit_event<'a>(
 
 fn visit_items<'a>(
     events: impl IntoIterator<Item = &'a CalendarEvent>,
+    external: &'a [Occurrence],
     tasks: &'a [Task],
     draft: Option<&'a CalendarEvent>,
     first: NaiveDate,
@@ -308,6 +320,44 @@ fn visit_items<'a>(
 ) {
     for event in events {
         visit_event(event, ItemKind::Event, first, last, &mut visit);
+    }
+    for event in external {
+        // EventKit already expanded repeats. End dates, including all-day
+        // events, are exclusive, so midnight belongs to the preceding day.
+        let start_day = event.start.date();
+        let end_day = event.last_day();
+        let minutes = |time: NaiveDateTime| time.hour() * 60 + time.minute();
+        for day in start_day
+            .max(first)
+            .iter_days()
+            .take_while(|day| *day <= end_day.min(last))
+        {
+            let start = if day == start_day {
+                minutes(event.start)
+            } else {
+                0
+            };
+            let end = if day == event.end.date() {
+                minutes(event.end)
+            } else {
+                DAY_END
+            };
+            visit(
+                day,
+                Item {
+                    note_id: &event.key,
+                    title: &event.title,
+                    kind: ItemKind::Event,
+                    color: Some(event.calendar.color),
+                    task: None,
+                    external: Some(event),
+                    start,
+                    end: end.max(start + SLOT_MINUTES).min(DAY_END),
+                    starts_here: day == start_day,
+                    ends_here: day == end_day,
+                },
+            );
+        }
     }
     if let Some(event) = draft {
         visit_event(event, ItemKind::Draft, first, last, &mut visit);
@@ -345,6 +395,7 @@ fn task_item(task: &Task, kind: ItemKind, start: u32, end: u32) -> Item<'_> {
         kind,
         color: None,
         task: Some(task),
+        external: None,
         start,
         end,
         starts_here: true,
@@ -355,6 +406,7 @@ fn task_item(task: &Task, kind: ItemKind, start: u32, end: u32) -> Item<'_> {
 /// Dates are consecutive and ascending, so an item maps directly to its day.
 pub(super) fn schedule<'a>(
     events: impl IntoIterator<Item = &'a CalendarEvent>,
+    external: &'a [Occurrence],
     tasks: &'a [Task],
     draft: Option<&'a CalendarEvent>,
     dates: Vec<NaiveDate>,
@@ -369,7 +421,7 @@ pub(super) fn schedule<'a>(
             items: Vec::new(),
         })
         .collect::<Vec<_>>();
-    visit_items(events, tasks, draft, first, last, |day, item| {
+    visit_items(events, external, tasks, draft, first, last, |day, item| {
         days[(day - first).num_days() as usize].items.push(item);
     });
     for day in &mut days {
@@ -381,12 +433,13 @@ pub(super) fn schedule<'a>(
 /// A date with entries always has a mark, even when none have a color.
 pub(super) fn busy_days(
     events: &[CalendarEvent],
+    external: &[Occurrence],
     tasks: &[Task],
     first: NaiveDate,
     last: NaiveDate,
 ) -> HashMap<NaiveDate, Vec<CalendarEventColor>> {
     let mut busy = HashMap::new();
-    visit_items(events, tasks, None, first, last, |day, item| {
+    visit_items(events, external, tasks, None, first, last, |day, item| {
         let colors = busy.entry(day).or_insert_with(Vec::new);
         if let Some(color) = item.color
             && !colors.contains(&color)
@@ -397,13 +450,14 @@ pub(super) fn busy_days(
     busy
 }
 
-const UPCOMING_DAYS: u64 = 7;
+pub(super) const UPCOMING_DAYS: u64 = 7;
 const UPCOMING_LIMIT: usize = 10;
 
 /// The next events, scheduled tasks and deadlines by day, from now through the following week. An event that
 /// spans days is listed once, on the first day it is still to come or running.
 pub(super) fn upcoming<'a>(
     events: &'a [CalendarEvent],
+    external: &'a [Occurrence],
     tasks: &'a [Task],
     now: NaiveDateTime,
 ) -> Vec<(NaiveDate, Vec<Item<'a>>)> {
@@ -413,7 +467,7 @@ pub(super) fn upcoming<'a>(
     let dates = (0..=UPCOMING_DAYS)
         .filter_map(|offset| today.checked_add_days(Days::new(offset)))
         .collect();
-    schedule(events, tasks, None, dates)
+    schedule(events, external, tasks, None, dates)
         .into_iter()
         .filter_map(|day| {
             let mut items = day.items;
@@ -474,7 +528,10 @@ mod tests {
     use std::collections::HashSet;
 
     fn event_item(event: &CalendarEvent, day: NaiveDate) -> Option<Item<'_>> {
-        schedule([event], &[], None, vec![day]).pop()?.items.pop()
+        schedule([event], &[], &[], None, vec![day])
+            .pop()?
+            .items
+            .pop()
     }
 
     fn date(value: &str) -> NaiveDate {
@@ -530,7 +587,7 @@ mod tests {
         trip.repeat_until = Some("2026-12-14".into());
         let draft = event("draft", "2026-12-14", "07:00", "07:30");
         let dates = date("2026-12-13").iter_days().take(12).collect();
-        let days = schedule([&trip], &[], Some(&draft), dates);
+        let days = schedule([&trip], &[], &[], Some(&draft), dates);
         assert_eq!(days[0].items[0].time(), "00:00–24:00");
         assert_eq!(days[1].items.len(), 2);
         assert!(days[1].items[0].kind == ItemKind::Draft);
@@ -569,12 +626,15 @@ mod tests {
                 ..Default::default()
             },
         ];
-        let items = schedule(&[], &tasks, None, vec![day]).pop().unwrap().items;
+        let items = schedule(&[], &[], &tasks, None, vec![day])
+            .pop()
+            .unwrap()
+            .items;
         assert_eq!(
             items.iter().map(Item::time).collect::<Vec<_>>(),
             ["All day", "Deadline", "09:30", "23:50–24:00"]
         );
-        let days = upcoming(&[], &tasks, day.and_hms_opt(12, 0, 0).unwrap());
+        let days = upcoming(&[], &[], &tasks, day.and_hms_opt(12, 0, 0).unwrap());
         assert_eq!(days.len(), 2);
         assert_eq!(
             days[0].1.iter().map(|item| item.title).collect::<Vec<_>>(),
@@ -582,8 +642,11 @@ mod tests {
         );
         assert!(days[1].1[0].kind == ItemKind::Deadline);
         let next = day.succ_opt().unwrap();
-        assert!(busy_days(&[], &tasks, next, next)[&next].is_empty());
-        let items = schedule(&[], &tasks, None, vec![next]).pop().unwrap().items;
+        assert!(busy_days(&[], &[], &tasks, next, next)[&next].is_empty());
+        let items = schedule(&[], &[], &tasks, None, vec![next])
+            .pop()
+            .unwrap()
+            .items;
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].title, "Write");
         assert!(items[0].all_day());
@@ -597,6 +660,7 @@ mod tests {
             kind: ItemKind::Event,
             color: None,
             task: None,
+            external: None,
             start,
             end,
             starts_here: true,
@@ -657,12 +721,12 @@ mod tests {
             .iter_days()
             .take_while(|day| *day <= last)
             .filter(|day| {
-                !schedule(&events, &tasks, None, vec![*day])[0]
+                !schedule(&events, &[], &tasks, None, vec![*day])[0]
                     .items
                     .is_empty()
             })
             .collect::<HashSet<_>>();
-        let busy = busy_days(&events, &tasks, first, last);
+        let busy = busy_days(&events, &[], &tasks, first, last);
         assert_eq!(busy.into_keys().collect::<HashSet<_>>(), shown);
         assert!(shown.contains(&date("2026-06-12")) && shown.contains(&date("2026-03-08")));
         // An event that ends at midnight does not touch the next day.
@@ -682,7 +746,7 @@ mod tests {
         lunch.color = Some(CalendarEventColor::Amber);
         walk.color = Some(CalendarEventColor::Green);
         dinner.color = lunch.color;
-        let busy = busy_days(&[lunch, walk, dinner], &[], day, day);
+        let busy = busy_days(&[lunch, walk, dinner], &[], &[], day, day);
         assert_eq!(
             busy[&day],
             [CalendarEventColor::Amber, CalendarEventColor::Green]
@@ -691,7 +755,7 @@ mod tests {
 
     fn listed(events: &[CalendarEvent], now: &str) -> Vec<(String, Vec<String>)> {
         let now = NaiveDateTime::parse_from_str(now, "%Y-%m-%d %H:%M").unwrap();
-        upcoming(events, &[], now)
+        upcoming(events, &[], &[], now)
             .into_iter()
             .map(|(day, items)| {
                 let titles = items.iter().map(|item| item.title.to_owned()).collect();
