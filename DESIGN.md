@@ -299,6 +299,10 @@ plus buttons. Press the percentage to return to 100%.
 
 ## Touch navigation
 
+- In [Sync & devices](docs/cloud-sync.md), keep **Scan QR code** visible
+  on iPhone and iPad, including when reconnecting. Open the system scanner
+  only on tap. Cancel returns to Sync. Show the same host ID and **Continue**
+  step for scans and links opened from Camera.
 - On iPhone, start the [header](crates/castle_app/src/ui/phone/top_bar.rs)
   with the title on root screens and a named Back button on pushed screens.
   Keep navigation in the tabs and More menu. Keep touch targets

@@ -210,6 +210,9 @@ impl CastleApp {
             }
         };
         let mut view = page().child(statement(description));
+        if self.policy().scans_pairing_codes {
+            view = view.child(self.scan_controls(panel, cx));
+        }
         if panel.connection == Connection::Online {
             view = view.child(
                 div()
@@ -458,6 +461,10 @@ mod tests {
             cx.update(|window, cx| window.render_frame(cx));
             cx.run_until_parked();
             let app = handle.unwrap();
+            assert_eq!(
+                cx.debug_bounds("cloud-scan").is_some(),
+                layout != FormFactor::Desktop
+            );
             for id in [
                 "sync-device-0",
                 "sync-device-1",
