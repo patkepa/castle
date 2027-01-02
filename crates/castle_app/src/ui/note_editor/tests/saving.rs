@@ -728,7 +728,7 @@ fn live_carets_stay_in_their_note_and_do_not_move_the_local_selection(cx: &mut T
         assert_eq!(editor.state.selection(), selection);
         assert_eq!(
             editor
-                .peer_position(editor.peers[0].0)
+                .resolve_caret(editor.peers[0].0)
                 .unwrap()
                 .position
                 .offset,
@@ -736,7 +736,7 @@ fn live_carets_stay_in_their_note_and_do_not_move_the_local_selection(cx: &mut T
         );
         assert!(
             editor
-                .peer_position(NoteCaret {
+                .resolve_caret(NoteCaret {
                     block: usize::MAX,
                     ..caret
                 })

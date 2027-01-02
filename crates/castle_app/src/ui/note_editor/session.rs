@@ -8,7 +8,8 @@ use std::{
 
 use castle_runtime::{
     AppSnapshot, CatalogNote, DrawingChange, DrawingFile, DrawingPage, EditorState, LibraryClient,
-    NoteDocument, NoteForm, SaveSourceInput, SessionEpoch, SourceConflict, SourceDocument,
+    NoteCaret, NoteDocument, NoteForm, Position, SaveSourceInput, Selection, SessionEpoch,
+    SourceConflict, SourceDocument,
 };
 use gpui::{
     AnyElement, App, Context, Entity, EntityId, Subscription, Task, Window, div, prelude::*, rgb,
@@ -22,13 +23,26 @@ use super::{
 use crate::{
     route::Route,
     theme::*,
-    ui::{CastleApp, Navigation, app_menu, markdown_help, note_placement::PlacementKind},
+    ui::{
+        CastleApp, Navigation, app_menu, markdown_help, note_placement::PlacementKind,
+        route_history::PagePosition,
+    },
 };
 
 pub(in crate::ui) struct OpenNote {
     note_id: String,
     epoch: SessionEpoch,
     state: State,
+}
+
+/// Both ends of the selection use block indices because IDs belong to one editor.
+#[derive(Clone)]
+pub(in crate::ui) struct NotePosition {
+    scroll: gpui::ListOffset,
+    revision: String,
+    empty_paragraphs: Vec<usize>,
+    anchor: NoteCaret,
+    head: NoteCaret,
 }
 
 /// What waits for the open note to be saved.
@@ -162,23 +176,40 @@ impl Ready {
     }
 }
 
+impl NoteEditor {
+    fn note_caret(&self, at: Position, upstream: bool) -> Option<NoteCaret> {
+        Some(NoteCaret {
+            block: self.document().index_of(at.block)?,
+            cell: at.cell,
+            offset: at.offset,
+            upstream,
+        })
+    }
+
+    fn restore_position(&mut self, position: &NotePosition, revision: &str) {
+        if position.scroll.item_ix < self.list.item_count() {
+            self.list.scroll_to(position.scroll);
+        }
+        if position.revision == revision
+            && let Some(head) = self.resolve_caret(position.head)
+        {
+            let anchor = self.resolve_caret(position.anchor).unwrap_or(head);
+            self.state.select(Selection {
+                anchor: anchor.position,
+                head: head.position,
+            });
+            self.upstream = head.upstream;
+        }
+    }
+}
+
 impl OpenNote {
-    pub(in crate::ui) fn live_caret(
-        &self,
-        id: &str,
-        cx: &App,
-    ) -> Option<castle_runtime::NoteCaret> {
+    pub(in crate::ui) fn live_caret(&self, id: &str, cx: &App) -> Option<NoteCaret> {
         let editor = self.editor()?.read(cx);
         if self.note_id != id || !editor.sharing_caret || editor.composing.is_some() {
             return None;
         }
-        let head = editor.state.selection().head;
-        Some(castle_runtime::NoteCaret {
-            block: editor.document().index_of(head.block)?,
-            cell: head.cell,
-            offset: head.offset,
-            upstream: editor.upstream,
-        })
+        editor.note_caret(editor.state.selection().head, editor.upstream)
     }
 
     pub(in crate::ui) fn refresh_connections(&self, cx: &mut App) {
@@ -195,8 +226,19 @@ impl OpenNote {
         }
     }
 
-    pub(in crate::ui) fn scroll_position(&self, cx: &App) -> Option<gpui::ListOffset> {
-        Some(self.editor()?.read(cx).list.logical_scroll_top())
+    pub(in crate::ui) fn position(&self, cx: &App) -> Option<NotePosition> {
+        let State::Ready(ready) = &self.state else {
+            return None;
+        };
+        let editor = ready.editor.read(cx);
+        let selection = editor.state.selection();
+        Some(NotePosition {
+            scroll: editor.list.logical_scroll_top(),
+            revision: ready.saving.revision().to_owned(),
+            empty_paragraphs: editor.state.empty_paragraphs(),
+            anchor: editor.note_caret(selection.anchor, false)?,
+            head: editor.note_caret(selection.head, editor.upstream)?,
+        })
     }
 
     #[cfg(target_os = "macos")]
@@ -292,7 +334,7 @@ impl CastleApp {
             editor.update(cx, |editor, cx| editor.jump_to_passage(&query, cx));
         } else {
             self.history_mut()
-                .set_position(crate::ui::route_history::PagePosition::Passage(query));
+                .set_position(PagePosition::Passage(query));
         }
     }
 
@@ -619,6 +661,20 @@ impl CastleApp {
             self.library_state.snapshot().cloned(),
         );
         let editor = cx.new(|cx| {
+            // Rendering consumes pending_heading before the async read
+            // finishes. The committed destination still has the anchor.
+            let destination = self.history().current();
+            let position = self.history().position().filter(|_| {
+                !created
+                    && destination.heading.is_none()
+                    && matches!(&destination.route, Route::Note(id) if id == &source.note_id)
+            });
+            let state = match position {
+                Some(PagePosition::Note(saved)) if saved.revision == source.revision => {
+                    state.with_empty_paragraphs(&saved.empty_paragraphs)
+                }
+                _ => state,
+            };
             let mut editor = NoteEditor::from_state(state, host, cx);
             editor.show_ink(ink, cx);
             editor.pen.borrow(self.brick.clone());
@@ -629,26 +685,14 @@ impl CastleApp {
             } else {
                 Opening::Continue
             };
-            // Rendering consumes pending_heading before the async read
-            // finishes. The committed destination still has the anchor.
-            let destination = self.history().current();
             if destination.route == self.route
                 && let Some(anchor) = &destination.heading
             {
                 editor.jump_to(anchor, cx);
-            } else if !created
-                && matches!(&destination.route, Route::Note(id) if id == &source.note_id)
-            {
-                use crate::ui::route_history::PagePosition;
-                match self.history().position() {
-                    Some(PagePosition::Note(offset))
-                        if offset.item_ix < editor.list.item_count() =>
-                    {
-                        editor.list.scroll_to(*offset);
-                    }
-                    Some(PagePosition::Passage(query)) => editor.jump_to_passage(query, cx),
-                    _ => {}
-                }
+            } else if let Some(PagePosition::Note(saved)) = position {
+                editor.restore_position(saved, &source.revision);
+            } else if let Some(PagePosition::Passage(query)) = position {
+                editor.jump_to_passage(query, cx);
             }
             editor
         });

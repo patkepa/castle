@@ -350,7 +350,7 @@ fn open_in_layout<'a>(
             app.library_state.activate(session.epoch());
             app.library_state.apply(ready);
             app.client = Some(session.client());
-            app.route = Route::Note(id.into());
+            app.navigate(Route::Note(id.into()), cx);
             app
         });
         content = Some(app.clone());
@@ -368,16 +368,79 @@ fn open_in_layout<'a>(
 }
 
 #[gpui::test]
+fn returning_to_library_resumes_typing_in_a_new_paragraph(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app("# Walk\n\nInto town.\n\nLast stop.\n", cx);
+    input::place(&library.editor(cx), "In|to town.", cx);
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("Go 🚲 ");
+
+    header::press("app-tasks", cx);
+    library.settle(cx);
+    assert_eq!(
+        library.app.read_with(cx, |app, _| app.route.clone()),
+        Route::Tasks
+    );
+    header::press("app-library", cx);
+    library.settle(cx);
+
+    let editor = library.editor(cx);
+    assert_eq!(input::shown(&editor, cx), "Go 🚲 |to town.");
+    cx.simulate_input("back ");
+    assert_eq!(input::shown(&editor, cx), "Go 🚲 back |to town.");
+}
+
+#[gpui::test]
+fn returning_to_library_keeps_the_empty_paragraph_between_two_others(cx: &mut TestAppContext) {
+    let (library, cx) = open_in_app("# Walk\n\nStart.\n\nFinish.\n", cx);
+    input::place(&library.editor(cx), "Start.|", cx);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(input::shown(&library.editor(cx), cx), "|");
+    header::press("app-tasks", cx);
+    library.settle(cx);
+    header::press("app-library", cx);
+    library.settle(cx);
+
+    let editor = library.editor(cx);
+    assert_eq!(input::shown(&editor, cx), "|");
+    cx.simulate_input("Stop.");
+    assert_eq!(
+        input::written(&editor, cx),
+        "# Walk\n\nStart.\n\nStop.\n\nFinish.\n"
+    );
+}
+
+#[gpui::test]
+fn switching_note_tabs_keeps_each_selection(cx: &mut TestAppContext) {
+    use crate::ui::top_bar::tests::drag_into_tabs;
+
+    let (library, cx) = open_in_app("# Walk\n\n| A | B |\n| - | - |\n| Left | Right |\n", cx);
+    drag_into_tabs(cx, "note-toolbar");
+    let editor = library.editor(cx);
+    let at = input::point_at(&editor, "ht", cx);
+    input::click(at, 1, Default::default(), cx);
+    cx.simulate_keystrokes("shift-left shift-left");
+    assert_eq!(input::shown(&editor, cx), "R|ig^ht");
+    library.app.update(cx, |app, cx| {
+        app.navigate(Route::Note("notes/harbor".into()), cx);
+    });
+    library.settle(cx);
+    drag_into_tabs(cx, "note-toolbar");
+    input::place(&library.editor(cx), "Boa|ts", cx);
+
+    for expected in ["R|ig^ht", "Boa|ts."] {
+        cx.simulate_keystrokes("ctrl-tab");
+        library.settle(cx);
+        assert_eq!(input::shown(&library.editor(cx), cx), expected);
+    }
+}
+
+#[gpui::test]
 fn back_restores_the_reading_position_in_an_editable_note(cx: &mut TestAppContext) {
-    use crate::ui::route_history::{HistoryDirection, Navigation};
+    use crate::ui::route_history::HistoryDirection;
     let (library, cx) = open_in_app(
         &format!("# Walk\n\n{}", "Over the bridge.\n\n".repeat(90)),
         cx,
     );
-    library.app.update(cx, |app, _| {
-        let route = app.route.clone();
-        app.history_mut().commit(Navigation::push(route, None));
-    });
     let editor = library.editor(cx);
     editor.update(cx, |editor, cx| {
         editor.list.scroll_to(gpui::ListOffset {

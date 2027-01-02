@@ -1932,6 +1932,21 @@ fn editing_links_preserves_titles_and_inline_styles_and_undo() {
 }
 
 #[test]
+fn resuming_empty_paragraphs_leaves_the_file_and_undo_history_alone() {
+    for source in ["", "# Walk\n\nOne\n\nTwo\n", "---\n"] {
+        let open = || EditorState::for_note(source, "walk.md");
+        let mut editor = open();
+        editor.enter();
+        editor.enter();
+        let gaps = editor.empty_paragraphs();
+        let mut resumed = open().with_empty_paragraphs(&gaps);
+        assert_eq!(resumed.empty_paragraphs(), gaps);
+        assert_eq!(resumed.document().try_write().unwrap(), source);
+        assert!(!resumed.undo());
+    }
+}
+
+#[test]
 fn blocks_have_the_numbers_they_get_when_the_file_is_read_again() {
     let number = |state: &EditorState, text: &str| {
         let blocks = state.document().blocks().iter();
