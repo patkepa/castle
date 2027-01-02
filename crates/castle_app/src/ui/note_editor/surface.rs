@@ -48,11 +48,10 @@ pub(super) struct PressedLink {
 }
 
 impl NoteEditor {
-    pub(super) fn peer_position(&self, caret: castle_runtime::NoteCaret) -> Option<Hit> {
+    pub(super) fn resolve_caret(&self, caret: castle_runtime::NoteCaret) -> Option<Hit> {
         let block = self.document().blocks().get(caret.block)?;
         let (_, text) = block.leaves().find(|(cell, _)| *cell == caret.cell)?;
-        // The text revision may still be in flight. Never pass an invalid
-        // UTF-8 boundary or a remote block ID to the local text layout.
+        // The text may have changed since the caret was recorded.
         Some(Hit {
             position: Position {
                 block: block.id(),
@@ -65,7 +64,7 @@ impl NoteEditor {
 
     fn paint_peers(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         for &(caret, ref name) in &self.peers {
-            let Some(hit) = self.peer_position(caret) else {
+            let Some(hit) = self.resolve_caret(caret) else {
                 continue;
             };
             let Some(geometry) = self.geometry_of(hit.position) else {

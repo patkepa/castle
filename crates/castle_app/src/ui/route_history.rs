@@ -1,7 +1,7 @@
 use gpui::{Context, Div, Window, div, prelude::*};
 use gpui_kit::component::Disableable;
 
-use super::{CastleApp, controls::icon_button};
+use super::{CastleApp, controls::icon_button, note_editor::session::NotePosition};
 use crate::route::Route;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,7 +40,7 @@ pub(super) enum PagePosition {
         selected: Option<Route>,
         offset: gpui::Point<gpui::Pixels>,
     },
-    Note(gpui::ListOffset),
+    Note(NotePosition),
     /// A search destination waiting for the editable document to load.
     Passage(String),
     Reader(gpui::Point<gpui::Pixels>),
@@ -187,10 +187,10 @@ impl CastleApp {
             }
             Route::Note(_) => {
                 if let Some(open) = &self.open_note {
-                    let Some(offset) = open.scroll_position(cx) else {
+                    let Some(position) = open.position(cx) else {
                         return;
                     };
-                    PagePosition::Note(offset)
+                    PagePosition::Note(position)
                 } else {
                     PagePosition::Reader(self.note_scroll.offset())
                 }

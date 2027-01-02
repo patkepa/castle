@@ -121,6 +121,38 @@ impl EditorState {
         &self.document
     }
 
+    /// Plain empty paragraphs have no representation in the saved Markdown.
+    /// Keep their places when resuming an edit in the same revision.
+    pub fn empty_paragraphs(&self) -> Vec<usize> {
+        self.document
+            .blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(index, block)| is_empty_paragraph(block).then_some(index))
+            .collect()
+    }
+
+    /// Restore the gaps before laying out a freshly loaded document, without
+    /// creating an edit or an undo step.
+    pub fn with_empty_paragraphs(self, indices: &[usize]) -> Self {
+        if indices.is_empty() {
+            return self;
+        }
+        let mut document = self.document;
+        // An otherwise uneditable note already got a paragraph in new().
+        let blocks = std::mem::take(&mut document.blocks);
+        let mut blocks = blocks
+            .into_iter()
+            .filter(|block| !is_empty_paragraph(block));
+        for &index in indices {
+            let count = index.saturating_sub(document.blocks.len());
+            document.blocks.extend(blocks.by_ref().take(count));
+            document.insert(document.blocks.len(), Vec::new(), empty());
+        }
+        document.blocks.extend(blocks);
+        Self::new(document)
+    }
+
     pub fn selection(&self) -> Selection {
         self.selection
     }
@@ -489,6 +521,11 @@ impl EditorState {
 
 fn empty() -> Content {
     Content::Paragraph(Text::default())
+}
+
+fn is_empty_paragraph(block: &Block) -> bool {
+    block.containers.is_empty()
+        && matches!(&block.content, Content::Paragraph(text) if text.text.is_empty())
 }
 
 /// The texts of a block that the caret can be in.
