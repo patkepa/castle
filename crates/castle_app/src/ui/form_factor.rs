@@ -192,6 +192,8 @@ pub(in crate::ui) struct Policy {
     pub hold_to_scrub_apps: bool,
     /// Holding a calendar event selects it for touch moves and resizes.
     pub hold_to_move_events: bool,
+    /// An idle board accepts Apple Pencil without a toolbar selection.
+    pub pencil_starts_canvas_drawing: bool,
     pub show_canvas_zoom_controls: bool,
 }
 
@@ -209,6 +211,7 @@ const DESKTOP_POLICY: Policy = Policy {
     hold_to_move_tools: false,
     hold_to_scrub_apps: false,
     hold_to_move_events: false,
+    pencil_starts_canvas_drawing: false,
     show_canvas_zoom_controls: true,
 };
 
@@ -220,6 +223,7 @@ const TABLET_POLICY: Policy = Policy {
     hold_to_move_tools: true,
     hold_to_scrub_apps: true,
     hold_to_move_events: true,
+    pencil_starts_canvas_drawing: true,
     show_canvas_zoom_controls: false,
     ..DESKTOP_POLICY
 };
@@ -238,6 +242,7 @@ const PHONE_POLICY: Policy = Policy {
     hold_to_move_tools: false,
     hold_to_scrub_apps: false,
     hold_to_move_events: true,
+    pencil_starts_canvas_drawing: false,
     show_canvas_zoom_controls: true,
 };
 

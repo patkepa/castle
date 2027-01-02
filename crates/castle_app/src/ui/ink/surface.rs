@@ -61,6 +61,7 @@ pub(in crate::ui) fn surface(
         focus,
         window,
         cx,
+        |_, _| None,
         move |pointer, at, window, cx| draw(pointer, at, window, cx),
         choose,
     );

@@ -28,6 +28,7 @@ note_drawing_edge = "right"
 calendar_drawing_edge = "right"
 canvas_tool_edges = ["bottom", "right"]
 canvas_tools_visible = [true, true]
+canvas_drawing_tool = "pen"
 saved_drawing_colors = []
 drawing_styles = {}
 drawing_stamps = []
@@ -75,6 +76,10 @@ fn default_canvas_tool_edges() -> [DrawingEdge; 2] {
 
 fn default_canvas_tools_visible() -> [bool; 2] {
     [true; 2]
+}
+
+fn default_canvas_drawing_tool() -> String {
+    "pen".into()
 }
 
 /// RGB and a position in the tool's five widths, independent of page zoom.
@@ -128,6 +133,9 @@ pub struct ViewPreferences {
     /// Visibility in the same order as `canvas_tool_edges`.
     #[serde(default = "default_canvas_tools_visible")]
     pub canvas_tools_visible: [bool; 2],
+    /// Tool to resume when Apple Pencil enters a board in this project.
+    #[serde(default = "default_canvas_drawing_tool")]
+    pub canvas_drawing_tool: String,
     /// Custom RGB swatches shared by all drawing surfaces in this project.
     #[serde(default)]
     pub saved_drawing_colors: Vec<u32>,
@@ -163,6 +171,7 @@ impl Default for ViewPreferences {
             calendar_drawing_edge: DrawingEdge::default(),
             canvas_tool_edges: default_canvas_tool_edges(),
             canvas_tools_visible: default_canvas_tools_visible(),
+            canvas_drawing_tool: default_canvas_drawing_tool(),
             saved_drawing_colors: Vec::new(),
             drawing_styles: BTreeMap::new(),
             drawing_stamps: Vec::new(),
@@ -182,6 +191,7 @@ pub enum UpdateViewPreference {
     CalendarDrawingEdge(DrawingEdge),
     CanvasToolEdges([DrawingEdge; 2]),
     CanvasToolsVisible([bool; 2]),
+    CanvasDrawingTool(String),
     DrawingStamp { stamp: String, saved: bool },
     DrawingColor { color: u32, saved: bool },
     DrawingStyle { tool: String, style: DrawingStyle },
@@ -272,6 +282,9 @@ fn top_level_update(
         }
         UpdateViewPreference::CanvasToolsVisible(visible) => {
             ("canvas_tools_visible", serde_json::to_string(&visible)?)
+        }
+        UpdateViewPreference::CanvasDrawingTool(tool) => {
+            ("canvas_drawing_tool", serde_json::to_string(&tool)?)
         }
         UpdateViewPreference::DrawingStamp { stamp, saved } => {
             let mut stamps = current.drawing_stamps;
@@ -485,6 +498,7 @@ fn parse(source: &str) -> Result<ViewPreferences> {
                 | "calendar_drawing_edge"
                 | "canvas_tool_edges"
                 | "canvas_tools_visible"
+                | "canvas_drawing_tool"
                 | "saved_drawing_colors"
                 | "drawing_styles"
                 | "drawing_stamps"
@@ -585,6 +599,21 @@ mod tests {
             assert_eq!(prefs.canvas_tools_visible, visible);
             assert_eq!(prefs.canvas_tool_edges, [Left, Top]);
         }
+    }
+
+    #[test]
+    fn canvas_drawing_tool_defaults_to_pen_and_survives_reopening() {
+        let older = DEFAULT_SETTINGS.replace("canvas_drawing_tool = \"pen\"\n", "");
+        assert_eq!(parse(&older).unwrap().canvas_drawing_tool, "pen");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        update(
+            path,
+            UpdateViewPreference::CanvasDrawingTool("marker".into()),
+        )
+        .unwrap();
+        update(path, UpdateViewPreference::CanvasToolsVisible([false; 2])).unwrap();
+        assert_eq!(read(path).unwrap().canvas_drawing_tool, "marker");
     }
 
     #[test]

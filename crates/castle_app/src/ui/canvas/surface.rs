@@ -349,7 +349,9 @@ impl CastleApp {
             )
             .child(active.render_drawings())
             .children(self.canvas_peers(active, cx))
-            .when(drawing, |stage| stage.child(self.drawing_input(active, window, cx)))
+            .when(drawing || self.policy().pencil_starts_canvas_drawing, |stage| {
+                stage.children(self.drawing_input(active, window, cx))
+            })
             .children(active.drag_guides(&nodes))
             .children(self.render_resize_handles(active, cx))
             .children(self.render_port(active, cx))

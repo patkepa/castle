@@ -583,13 +583,19 @@ Moving a note to Trash takes its ink along, and restoring it brings the ink
 back. Markdown files stay unchanged. Castle saves ink as JSON in the project's
 `castle-drawings` folder, and syncs it stroke by stroke.
 
-## Apple Pencil Pro on iPad
+## Apple Pencil on iPad
 
-Choose a drawing tool on Canvas or tap **Draw** in a note or Calendar.
-Press harder with **Pen** for a wider line. Tilt **Pencil** to shade and
-vary pressure for a lighter or heavier stroke. With **Highlighter**, roll the
-barrel to turn the chisel tip and tilt the Pencil for a wider mark. Hover
-to preview the tip or eraser before touching the page.
+In Canvas, hover Apple Pencil over the board to resume the
+[last drawing tool](../../DESIGN.md#motion-and-layout) you used in this
+project. The first time, Castle selects **Pen**. If hover is unavailable
+or turned off, the first Pencil touch selects the tool and starts the
+stroke. In notes and Calendar, tap **Draw** first.
+
+On supported models, press harder with **Pen** for a wider line.
+Tilt **Pencil** to shade and vary pressure for a lighter or heavier
+stroke. With **Highlighter**, roll the barrel to turn the chisel tip
+and tilt the Pencil for a wider mark. Hover to preview the tip or
+eraser before touching the page.
 
 Castle follows **Settings → Apple Pencil** while drawing.
 

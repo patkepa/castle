@@ -11,7 +11,35 @@ pub(super) const HIGHLIGHTER_WIDTHS: [u8; 5] = [6, 10, 18, 32, 40];
 pub(super) const ERASER_WIDTHS: [u8; 5] = [4, 8, 16, 32, 64];
 const LASER_WIDTHS: [u8; 5] = [1, 2, 3, 5, 8];
 
+// Only choices that make sense on a fresh board. Move and the eyedropper
+// are temporary, and a custom stamp needs the actual stencil.
+const CANVAS_TOOLS: &[Tool] = &[
+    Tool::Draw(Kind::Pen),
+    Tool::Draw(Kind::Highlighter),
+    Tool::Draw(Kind::Arrow),
+    Tool::Brush(Brush::Pencil),
+    Tool::Brush(Brush::Fountain),
+    Tool::Brush(Brush::Marker),
+    Tool::Shape(Shape::Line),
+    Tool::Shape(Shape::Rectangle),
+    Tool::Shape(Shape::Ellipse),
+    Tool::Shape(Shape::Triangle),
+    Tool::Shape(Shape::Diamond),
+    Tool::Shape(Shape::Check),
+    Tool::Shape(Shape::Star),
+    Tool::Shape(Shape::Cross),
+    Tool::Shape(Shape::Question),
+    Tool::Laser,
+    Tool::Fill,
+    Tool::Lasso,
+    Tool::Erase,
+];
+
 impl Tool {
+    fn from_canvas_key(key: &str) -> Option<Self> {
+        CANVAS_TOOLS.iter().copied().find(|t| t.style_key() == key)
+    }
+
     // Keep preference names independent of icons, menu order and shortcuts.
     fn style_key(self) -> &'static str {
         match self {
@@ -78,6 +106,7 @@ impl Style {
 struct Settings {
     // Keep the wheel's exact hue and saturation, including at zero brightness.
     tools: BTreeMap<String, (Color, usize)>,
+    canvas_tool: Option<Tool>,
     pending: Vec<UpdateViewPreference>,
 }
 
@@ -102,6 +131,32 @@ impl Styles {
 }
 
 impl Tools {
+    pub(in crate::ui) fn canvas_tool(&self) -> Tool {
+        if self.previous == Tool::Stamp && self.stamp.is_some() {
+            return Tool::Stamp;
+        }
+        self.styles
+            .0
+            .borrow()
+            .canvas_tool
+            .unwrap_or(Tool::Draw(Kind::Pen))
+    }
+
+    pub(in crate::ui) fn remember_canvas_tool(&self) {
+        let Some(tool) = self.tool.filter(|tool| CANVAS_TOOLS.contains(tool)) else {
+            return;
+        };
+        let mut settings = self.styles.0.borrow_mut();
+        if settings.canvas_tool != Some(tool) {
+            settings.canvas_tool = Some(tool);
+            settings
+                .pending
+                .push(UpdateViewPreference::CanvasDrawingTool(
+                    tool.style_key().into(),
+                ));
+        }
+    }
+
     pub(super) fn style(&self) -> Style {
         let tool = self.tool.unwrap_or(Tool::Draw(Kind::Pen));
         let mut style = self.styles.get(tool);
@@ -143,15 +198,15 @@ impl CastleApp {
     pub(in crate::ui) fn ink_styles(&mut self) -> Styles {
         self.ink_styles
             .get_or_insert_with(|| {
-                let tools = self
-                    .library_state
-                    .preferences()
+                let preferences = self.library_state.preferences();
+                let tools = preferences
                     .drawing_styles
                     .iter()
                     .map(|(key, style)| (key.clone(), (style.color.into(), style.weight)))
                     .collect();
                 Styles(Rc::new(RefCell::new(Settings {
                     tools,
+                    canvas_tool: Tool::from_canvas_key(&preferences.canvas_drawing_tool),
                     pending: Vec::new(),
                 })))
             })
@@ -175,37 +230,39 @@ mod tests {
     use crate::ui::ink::Action;
 
     #[test]
-    fn switching_tools_keeps_each_color_and_size_even_after_closing_the_palette() {
-        let choices = [
-            Tool::Draw(Kind::Pen),
-            Tool::Draw(Kind::Highlighter),
-            Tool::Draw(Kind::Arrow),
-            Tool::Smart,
-            Tool::Brush(Brush::Pencil),
-            Tool::Brush(Brush::Fountain),
-            Tool::Brush(Brush::Marker),
-            Tool::Shape(Shape::Line),
-            Tool::Shape(Shape::Rectangle),
-            Tool::Shape(Shape::Ellipse),
-            Tool::Shape(Shape::Triangle),
-            Tool::Shape(Shape::Diamond),
-            Tool::Shape(Shape::Check),
-            Tool::Shape(Shape::Star),
-            Tool::Shape(Shape::Cross),
-            Tool::Shape(Shape::Question),
-            Tool::Stamp,
-            Tool::Laser,
-            Tool::Fill,
-            Tool::Lasso,
-        ];
+    fn canvas_tool_keys_round_trip_and_temporary_tools_do_not_replace_the_choice() {
         let mut tools = Tools::default();
-        for (i, tool) in choices.into_iter().enumerate() {
+        assert!(tools.canvas_tool() == Tool::Draw(Kind::Pen));
+        assert!(Tool::from_canvas_key("unknown").is_none());
+        for &tool in CANVAS_TOOLS {
+            assert!(Tool::from_canvas_key(tool.style_key()) == Some(tool));
+            tools.apply(Action::Tool(tool));
+            tools.remember_canvas_tool();
+            tools.close();
+            tools.apply(Action::Tool(Tool::Pick));
+            tools.remember_canvas_tool();
+            tools.close();
+            assert!(tools.canvas_tool() == tool);
+        }
+    }
+
+    #[test]
+    fn switching_tools_keeps_each_color_and_size_even_after_closing_the_palette() {
+        let choices = || {
+            CANVAS_TOOLS
+                .iter()
+                .copied()
+                .filter(|&t| t != Tool::Erase)
+                .chain([Tool::Smart, Tool::Stamp])
+        };
+        let mut tools = Tools::default();
+        for (i, tool) in choices().enumerate() {
             tools.apply(Action::Tool(tool));
             tools.apply(Action::Color((0x112200 + i as u32).into()));
             tools.apply(Action::Weight(i % 5));
         }
         tools.close();
-        for (i, tool) in choices.into_iter().enumerate() {
+        for (i, tool) in choices().enumerate() {
             tools.apply(Action::Tool(tool));
             assert_eq!(tools.rgb(), 0x112200 + i as u32, "{}", tool.style_key());
             assert_eq!(tools.style().weight, i % 5, "{}", tool.style_key());
