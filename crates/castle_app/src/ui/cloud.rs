@@ -4,6 +4,7 @@ mod hosting;
 pub(super) mod live;
 mod management;
 mod pairing;
+mod scanner;
 
 use super::*;
 use castle_runtime::{CloudClient, CloudDevice, CloudProjectInfo, CloudRequest};
@@ -174,6 +175,7 @@ pub(super) struct CloudPanel {
     code: Entity<TextInput>,
     screen: Screen,
     pairing: Option<pairing::Pairing>,
+    scan_error: Option<scanner::ScanError>,
     #[cfg(not(target_os = "ios"))]
     resume_host: bool,
     confirm: Option<(String, castle_runtime::CloudRequest)>,
@@ -219,6 +221,7 @@ impl CloudPanel {
             }),
             screen: Screen::Projects,
             pairing: None,
+            scan_error: None,
             #[cfg(not(target_os = "ios"))]
             resume_host: false,
             confirm: None,
@@ -314,13 +317,17 @@ impl CastleApp {
             view = view.child(div().text_color(rgb(TEXT)).child(panel.message.clone()));
         }
         if panel.loaded_from.is_none() {
+            if self.policy().scans_pairing_codes {
+                return view
+                    .child(statement(
+                        "On your computer, choose Sync & devices → Pair device.",
+                    ))
+                    .child(self.scan_controls(panel, cx))
+                    .into_any_element();
+            }
             #[cfg(not(target_os = "ios"))]
             {
                 view = view.child(self.hosting_controls(panel, cx));
-            }
-            #[cfg(target_os = "ios")]
-            {
-                view = view.child(statement("On your computer, open Sync & devices and choose Pair device. Scan the QR code with Camera, then open Castle."));
             }
             return view.into_any_element();
         }
@@ -328,7 +335,9 @@ impl CastleApp {
         let connected = panel.connection == Connection::Online;
         view = view.child(self.device_overview(panel, cx));
         #[cfg(not(target_os = "ios"))]
-        if matches!(panel.connection, Connection::Unpaired | Connection::Offline) {
+        if !self.policy().scans_pairing_codes
+            && matches!(panel.connection, Connection::Unpaired | Connection::Offline)
+        {
             let own = panel
                 .loaded_from
                 .as_deref()

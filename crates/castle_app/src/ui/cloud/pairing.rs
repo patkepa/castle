@@ -459,7 +459,7 @@ impl CastleApp {
             }
             (Some(Peer::Host { qr, project, .. }), PairingStatus::Waiting) => {
                 view = view
-                    .child("Scan with Camera on your iPhone or iPad, then open Castle.")
+                    .child("On your iPhone or iPad, open Sync & devices in Castle and tap Scan QR code.")
                     .child(
                         gpui::img(qr.clone())
                             .size(px(264.))

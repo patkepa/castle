@@ -3,7 +3,7 @@ fn main() {
         std::env::var("CARGO_CFG_TARGET_OS").as_deref(),
         Ok("ios" | "macos")
     ) {
-        build_dictation();
+        build_swift();
         println!("cargo:rerun-if-changed=platform/calendars.m");
         println!("cargo:rustc-link-lib=framework=EventKit");
         let mut calendars = cc::Build::new();
@@ -90,7 +90,7 @@ fn main() {
         .compile("castle_app_platform");
 }
 
-fn build_dictation() {
+fn build_swift() {
     use std::{env, path::PathBuf, process::Command};
 
     let arch = match env::var("CARGO_CFG_TARGET_ARCH").unwrap().as_str() {
@@ -131,8 +131,15 @@ fn build_dictation() {
     // The Rust linker must read the .tbd stubs from its own SDK.
     let link_sdk = xcrun(&["--show-sdk-path"], false);
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let object = out.join("dictation.o");
-    println!("cargo:rerun-if-changed=platform/dictation.swift");
+    let object = out.join("castle_swift.o");
+    let mut sources = vec!["platform/dictation.swift"];
+    if sdk != "macosx" {
+        sources.push("platform/ios/pairing_scanner.swift");
+        println!("cargo:rustc-link-lib=framework=VisionKit");
+    }
+    for source in &sources {
+        println!("cargo:rerun-if-changed={source}");
+    }
     println!("cargo:rerun-if-env-changed=DEVELOPER_DIR");
     let status = Command::new(&swift)
         .args([
@@ -145,15 +152,17 @@ fn build_dictation() {
         ])
         .arg("-module-cache-path")
         .arg(out.join("swift-cache"))
-        .args(["-emit-object", "platform/dictation.swift", "-o"])
+        .args(["-emit-object", "-whole-module-optimization"])
+        .args(sources)
+        .arg("-o")
         .arg(&object)
         .status()
         .unwrap();
     assert!(
         status.success(),
-        "Swift dictation bridge requires Xcode 26 or newer"
+        "Castle’s Swift bridges require Xcode 26 or newer"
     );
-    cc::Build::new().object(object).compile("castle_dictation");
+    cc::Build::new().object(object).compile("castle_swift");
     let lib = swift
         .parent()
         .unwrap()

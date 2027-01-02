@@ -7,8 +7,11 @@ The host and all devices must support `castle/sync/2` over Iroh. Castle opens on
 ## Pair an iPhone or iPad with Iroh
 
 1. Open the project you want on your computer. Choose **Sync & devices → Pair device**. The first time, Castle starts hosting that project. If you already host other projects, enable **Sync local project** for this one first.
-2. Scan it with Camera on your iPhone or iPad. Open Castle, compare the Iroh ID on the two screens and tap **Continue**.
-3. Check that the six digits match. Choose **Codes match · Approve** on the computer. Castle automatically opens the same project on the new device. Your previous project stays on that device.
+2. Open **Sync & devices** in Castle on your iPhone or iPad. On iPhone, find it in **Settings**. On iPad, tap the project name in the top bar.
+3. Tap [**Scan QR code**](../DESIGN.md#touch-navigation), allow camera access and point the camera at the code on your computer. Compare the Iroh ID on both screens and tap **Continue** if it matches.
+4. Check that the six digits match. Choose **Codes match, approve** on the computer. Castle automatically opens the same project on the new device. Your previous project stays on that device.
+
+If you prefer to keep camera access off for Castle, scan the code with the Camera app and open the link in Castle.
 
 Keep both apps open for the first transfer. If the device is already paired, you can scan a fresh code to open the project without pairing again. If you have unsaved edits, finish saving them before switching.
 

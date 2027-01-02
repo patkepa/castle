@@ -8,7 +8,7 @@ fn link() -> PairingLink {
     PairingLink::new(SERVER, "0123456789abcdef0123456789abcdef".into()).unwrap()
 }
 
-/// Render both sides of the pairing disclosure with a disposable code.
+/// Render onboarding and both sides of the pairing disclosure with a disposable code.
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore = "requires a Metal device"]
@@ -28,6 +28,11 @@ fn render_paired_agents() {
     cx.update(crate::ui::bind_keys);
     cx.update(|cx| cx.set_reduce_motion(true));
     for (name, layout, width, height) in [
+        ("iphone-scan", FormFactor::Phone, 390., 844.),
+        ("ipad-scan", FormFactor::Tablet, 1024., 768.),
+        ("iphone-scan-denied", FormFactor::Phone, 320., 568.),
+        ("iphone-scan-reconnect", FormFactor::Phone, 375., 667.),
+        ("mac-qr", FormFactor::Desktop, 1024., 720.),
         ("iphone-pairing", FormFactor::Phone, 390., 844.),
         ("mac-pairing", FormFactor::Desktop, 1024., 720.),
     ] {
@@ -42,6 +47,17 @@ fn render_paired_agents() {
                         layout,
                         cx,
                     );
+                    if name.contains("scan") {
+                        app.show_cloud(cx);
+                        let panel = app.cloud.as_mut().unwrap();
+                        if name == "iphone-scan-denied" {
+                            panel.scan_error = Some(scanner::ScanError::Denied);
+                        } else if name == "iphone-scan-reconnect" {
+                            panel.loaded_from = Some(SERVER.into());
+                            panel.connection = Connection::Unpaired;
+                        }
+                        return app;
+                    }
                     app.review_pairing(link(), cx);
                     if layout == FormFactor::Desktop {
                         let pair = app.cloud.as_mut().unwrap().pairing.as_mut().unwrap();
@@ -50,10 +66,12 @@ fn render_paired_agents() {
                             qr: qr_image(&link()).unwrap(),
                             project: None,
                         }));
-                        pair.status = PairingStatus::Confirm {
-                            code: "482193".into(),
-                            device: "iPhone".into(),
-                        };
+                        if name == "mac-pairing" {
+                            pair.status = PairingStatus::Confirm {
+                                code: "482193".into(),
+                                device: "iPhone".into(),
+                            };
+                        }
                     }
                     app
                 });
@@ -61,6 +79,8 @@ fn render_paired_agents() {
             })
             .unwrap();
         cx.simulate_window_scale_factor_change(window.into(), 1.);
+        cx.update_window(window.into(), |_, window, _| window.activate_window())
+            .unwrap();
         cx.run_until_parked();
         cx.advance_clock(Duration::from_millis(100));
         cx.capture_screenshot(window.into())
