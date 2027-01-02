@@ -278,6 +278,11 @@ bounds of its top bar stone. Keep the top right corner fixed and reveal any
 extra width over the neighboring stones as the results unfold. Keep results
 at their final width throughout. **Reduce Motion** shows the full panel at once.
 
+List apps first in top bar order, with the same icons and names. Highlight
+the first matching app as soon as someone types the start of its name.
+Keep the keyboard selection steady when project results arrive. Return
+opens the highlighted item.
+
 On desktop, [interface zoom](crates/castle_app/src/ui/zoom.rs) scales the
 whole layout. Keep Brick measurements in logical pixels and use
 `window.viewport_size()` for breakpoints. Convert bounds to native window

@@ -694,8 +694,11 @@ Press **⌥⌘←** or **⌥⌘→** to move to the previous or next app in the 
 The shortcuts wrap between Library and the last available app. Switching tabs keeps your place.
 Select Library again to return to its home page.
 
-Press **⌘K** to search the current project by keyword. Castle uses basic
-results while the index is unavailable.
+Press **⌘K** or **Ctrl+K** to [switch apps](../../DESIGN.md#motion-and-layout),
+run a command or search the current project. Apps appear first. Type **t**
+for Tasks or **l** for Library, then press **Return**. For Calendar and
+Canvas, type **cal** or **can**, or use the arrow keys to choose.
+Castle uses basic search results while the index is unavailable.
 
 ## Package for macOS
 

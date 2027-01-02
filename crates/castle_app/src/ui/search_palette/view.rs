@@ -555,6 +555,10 @@ impl CastleApp {
             .when(selected, |item| {
                 item.child(self.brick.spot_in(place, ROW_CORNER, Some(view)))
             })
+            .children(match row.target {
+                PaletteTarget::App(app) => Some(icons::icon(app.icon(), 16, inks.title)),
+                _ => None,
+            })
             .child(words)
             .child(
                 div()

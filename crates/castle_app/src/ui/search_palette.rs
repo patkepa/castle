@@ -16,10 +16,10 @@ use super::{
 use crate::route::Route;
 use commands::ActiveAction;
 use projects::ProjectStep;
-use results::{PaletteTarget, ResultRow};
+use results::{Group, PaletteTarget, ResultRow};
 pub(super) use view::{Host, Unfolding};
 
-pub(super) const SEARCH_PROMPT: &str = "Search or run a command";
+pub(super) const SEARCH_PROMPT: &str = "Switch apps, search or run a command";
 
 pub(super) struct SearchPalette {
     input: Entity<InputState>,
@@ -34,6 +34,7 @@ pub(super) struct SearchPalette {
     previous_rows: Vec<ResultRow>,
     backend: Option<&'static str>,
     selection: usize,
+    /// An explicit choice to keep while the user narrows the search.
     preferred: Option<PaletteTarget>,
     scroll: ScrollHandle,
     active_action: Option<ActiveAction>,
@@ -43,9 +44,12 @@ pub(super) struct SearchPalette {
 
 impl SearchPalette {
     fn replace_rows(&mut self, rows: Vec<ResultRow>, selected: Option<PaletteTarget>) {
-        let selection = selected
-            .and_then(|target| rows.iter().position(|row| row.target == target))
-            .unwrap_or(0);
+        let selection =
+            selected.and_then(|target| rows.iter().position(|row| row.target == target));
+        if selection.is_none() && !self.pending {
+            self.preferred = None;
+        }
+        let selection = selection.unwrap_or(0);
         if selection != self.selection {
             self.scroll.scroll_to_item(selection);
         }
@@ -57,6 +61,10 @@ impl SearchPalette {
         self.rows.get(self.selection).map(|row| row.target.clone())
     }
 
+    fn selection_to_restore(&self) -> Option<PaletteTarget> {
+        self.preferred.clone().or_else(|| self.selected_target())
+    }
+
     fn displayed_rows(&self) -> &[ResultRow] {
         if self.pending && !self.show_progress && self.rows.is_empty() {
             &self.previous_rows
@@ -65,10 +73,10 @@ impl SearchPalette {
         }
     }
 
-    /// Whether a divider goes above this row, between actions and the rest.
+    /// Whether to leave space between this group and the previous one.
     fn starts_group(&self, index: usize) -> bool {
         let rows = self.displayed_rows();
-        index > 0 && rows[index].is_action() != rows[index - 1].is_action()
+        index > 0 && rows[index].group() != rows[index - 1].group()
     }
 }
 
@@ -188,9 +196,17 @@ impl CastleApp {
         let same_snapshot =
             palette.snapshot.replace(library.sequence()) == Some(library.sequence());
         let refinement = same_snapshot && query.starts_with(&palette.query) && !query.is_empty();
-        if palette.query != query {
+        // While typing, follow the best match unless the user chose a row.
+        // Refreshing the same search should keep the highlight in place.
+        let selected = if palette.query == query {
+            palette.selection_to_restore()
+        } else {
+            if !refinement || palette.query.is_empty() {
+                palette.preferred = None;
+            }
             palette.query = query.to_owned();
-        }
+            palette.preferred.clone()
+        };
         palette.revision += 1;
         if !palette.pending {
             palette.previous_rows.clone_from(&palette.rows);
@@ -199,30 +215,27 @@ impl CastleApp {
         palette.show_progress = false;
         palette.backend = None;
 
-        let selected = palette
-            .preferred
-            .clone()
-            .or_else(|| palette.selected_target());
-        palette.preferred = if refinement { selected.clone() } else { None };
         let input_id = palette.input.entity_id();
         let revision = palette.revision;
         let query = palette.query.clone();
-        let mut actions = self.palette_action_rows(&library, &query);
+        let mut rows = results::suggestions(&query, self.palette_action_rows(&library, &query));
         if let Some(palette) = &mut self.search_palette {
             if refinement {
                 let normalized = castle_runtime::normalize_search_text(&query);
-                actions.extend(palette.rows.drain(..).filter(|row| {
+                rows.extend(palette.rows.drain(..).filter(|row| {
+                    if row.group() != Group::Results {
+                        return false;
+                    }
                     let text = castle_runtime::normalize_search_text(&format!(
                         "{} {} {}",
                         row.label, row.about, row.detail
                     ));
-                    !row.is_action()
-                        && normalized
-                            .split_whitespace()
-                            .all(|word| text.contains(word))
+                    normalized
+                        .split_whitespace()
+                        .all(|word| text.contains(word))
                 }));
             }
-            palette.replace_rows(actions, selected);
+            palette.replace_rows(rows, selected);
         }
         // Short searches finish without flashing a busy indicator. A new
         // query, project step or reopened palette invalidates this timer.
@@ -268,12 +281,9 @@ impl CastleApp {
                 palette.pending = false;
                 palette.previous_rows.clear();
                 palette.show_progress = false;
-                let selected = palette
-                    .preferred
-                    .take()
-                    .or_else(|| palette.selected_target());
+                let selected = palette.selection_to_restore();
                 let mut rows = std::mem::take(&mut palette.rows);
-                rows.retain(ResultRow::is_action);
+                rows.retain(|row| row.group() != Group::Results);
                 for row in results.rows {
                     if !rows.iter().any(|known| known.target == row.target) {
                         rows.push(row);
@@ -360,6 +370,14 @@ impl CastleApp {
         }
         match target {
             PaletteTarget::Action(action) => self.select_palette_action(action, window, cx),
+            PaletteTarget::App(app) => {
+                if self.on_phone() {
+                    self.select_phone_tab(super::phone::PhoneTab::for_route(&app.start_page()), cx);
+                    self.focus_shell(window, cx);
+                } else {
+                    self.open_app(app, window, cx);
+                }
+            }
             PaletteTarget::Route(route) => {
                 self.follow_reader_route(route.clone(), None, window, cx);
                 if self.route == route
