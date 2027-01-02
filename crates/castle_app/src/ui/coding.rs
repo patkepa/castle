@@ -17,7 +17,6 @@ mod open_in;
 mod panels;
 pub(super) mod patch;
 mod permissions;
-mod project_files;
 mod project_menu;
 mod projects;
 mod queue;

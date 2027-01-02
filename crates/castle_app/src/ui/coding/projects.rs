@@ -20,7 +20,6 @@ pub(super) struct Saved {
 
 #[derive(Default)]
 pub(super) struct Projects {
-    pub files: Option<project_files::Browser>,
     pub saved: Saved,
     /// The default folder's repositories and the projects of open threads.
     pub list: Vec<git::Project>,

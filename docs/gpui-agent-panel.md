@@ -305,12 +305,6 @@ own history, and agents working in the same folder can see file changes.
 
 ## Projects and worktrees
 
-Click a project name in the sidebar to browse the selected chat’s checkout.
-The disclosure arrow still folds the chats. Open a folder, use the back
-arrow to go up a level or click a file for a [read-only preview](../DESIGN.md#motion-and-layout).
-Refresh to see new files. The browser lists untracked files too and skips
-Git metadata and symbolic links.
-
 **Default folder** in Agent settings is where your first chat starts.
 **New thread** uses the folder where the selected chat began, even if its
 agent has since moved to a worktree. You can pick another project in the
