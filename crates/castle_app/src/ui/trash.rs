@@ -187,6 +187,16 @@ impl CastleApp {
         else {
             return;
         };
+        let person = note.section == "people";
+        if person && self.people_has_editor() {
+            return;
+        }
+        // The snapshot may already have dropped this node when the write finishes.
+        let person_id = if person {
+            self.person_node_id(&id)
+        } else {
+            None
+        };
         let parent = if castle_runtime::is_library_section(&note.section) {
             Route::browse(&note.section, note_directory(note))
         } else {
@@ -222,7 +232,11 @@ impl CastleApp {
                 let answer = window.prompt(
                     PromptLevel::Warning,
                     &format!("Move “{title}” to Trash?"),
-                    Some("You can restore this note from Trash."),
+                    Some(if person {
+                        "This removes the person from People. You can restore their profile from Trash."
+                    } else {
+                        "You can restore this note from Trash."
+                    }),
                     &[
                         PromptButton::cancel("Cancel"),
                         PromptButton::new("Move to Trash"),
@@ -268,6 +282,10 @@ impl CastleApp {
                     Ok(_) => {
                         this.document_tabs
                             .remove(&super::document_tabs::Document::Note(id.clone()));
+                        if let Some(person_id) = &person_id {
+                            this.person_removed(person_id);
+                            this.document_tabs.remove(&super::document_tabs::Document::Person(id.clone()));
+                        }
                         if this.route == Route::Note(id) {
                             this.navigate_with_history(
                                 Navigation::Replace(Destination {
@@ -278,7 +296,11 @@ impl CastleApp {
                             );
                             this.focus_shell(window, cx);
                         }
-                        this.show_context_feedback("Note moved to Trash.", cx);
+                        this.show_context_feedback(if person {
+                            "Person moved to Trash."
+                        } else {
+                            "Note moved to Trash."
+                        }, cx);
                     }
                     Err(error) => this.show_context_feedback(
                         format!("Could not move note to Trash. {error:#}"),

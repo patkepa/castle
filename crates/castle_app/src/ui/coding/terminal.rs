@@ -79,16 +79,32 @@ pub(super) struct Terminals {
     height: Option<Pixels>,
 }
 
+#[derive(Default)]
 struct Slot {
-    view: Entity<Terminal>,
+    tabs: Vec<Entity<Terminal>>,
+    selected: usize,
     open: bool,
+    scroll: gpui::ScrollHandle,
+}
+
+impl Slot {
+    fn active(&self) -> &Entity<Terminal> {
+        &self.tabs[self.selected]
+    }
+
+    fn select(&mut self, index: usize, window: &mut Window, cx: &mut App) {
+        self.selected = index;
+        self.scroll.scroll_to_item(index);
+        window.focus(&self.active().read(cx).focus.clone(), cx);
+    }
 }
 
 impl Terminals {
     pub(super) fn running(&self, cx: &App) -> bool {
         self.by_checkout
             .values()
-            .any(|slot| !slot.view.read(cx).exited)
+            .flat_map(|slot| &slot.tabs)
+            .any(|view| !view.read(cx).exited)
     }
 
     pub(super) fn forget(&mut self, checkout: &Path) {
@@ -120,12 +136,15 @@ struct Terminal {
     scroll_remainder: Pixels,
     marked: String,
     exited: bool,
+    command: Option<String>,
     _updates: gpui::Task<()>,
 }
 
 struct ResizeTerminal;
 
 enum Control {
+    Add,
+    Cycle(bool),
     Hide,
     Restart,
     End,
@@ -179,12 +198,12 @@ impl CastleApp {
         if let Some(slot) = self.coding.terminals.by_checkout.get_mut(folder.checkout()) {
             slot.open = !slot.open;
             if slot.open {
-                window.focus(&slot.view.read(cx).focus.clone(), cx);
+                slot.select(slot.selected, window, cx);
             } else {
                 self.focus_after_terminal(window, cx);
             }
         } else {
-            self.start_terminal(folder, window, cx);
+            self.start_terminal(folder, false, None, window, cx);
         }
         self.close_sidebar_overlay(cx);
         cx.notify();
@@ -200,14 +219,63 @@ impl CastleApp {
         }
     }
 
-    fn start_terminal(&mut self, folder: Workspace, window: &mut Window, cx: &mut Context<Self>) {
+    /// Only an explicit submission in the local composer can run a command.
+    /// Never type into an existing shell, which might be running another program.
+    pub(super) fn run_chat_command(
+        &mut self,
+        command: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let t = self.coding.current();
+        if self.chooser_open
+            || self.search_palette.is_some()
+            || !self.coding.open()
+            || t.picking(cx)
+            || t.repo.action
+            || t.waiting()
+            || !matches!(t.activity, super::Activity::Idle | super::Activity::Working)
+        {
+            return;
+        }
+        let Some(folder) = t.place().cloned() else {
+            return;
+        };
+        if command.is_empty() || command.contains(['\n', '\r', '\0']) {
+            self.coding.current_mut().notice = Some("Enter one shell command after !".into());
+        } else if self.start_terminal(folder, false, Some(command), window, cx) {
+            let t = self.coding.current_mut();
+            t.history = None;
+            t.set_draft(String::new(), window, cx);
+            self.coding.dirty = true;
+        }
+        cx.notify();
+    }
+
+    fn start_terminal(
+        &mut self,
+        folder: Workspace,
+        replace: bool,
+        command: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let checkout = folder.checkout().to_owned();
         if self.coding.projects.removing.contains(&checkout) {
-            return;
+            return false;
         }
         // Alacritty picks the user's login shell on macOS and the platform
         // default elsewhere. Tests use a plain interactive shell with no profile.
-        let shell = if cfg!(all(test, unix)) {
+        let shell = if let Some(command) = command {
+            #[cfg(unix)]
+            let shell = Shell::new("/bin/sh".into(), vec!["-c".into(), command.into()]);
+            #[cfg(windows)]
+            let shell = Shell::new(
+                "cmd.exe".into(),
+                vec!["/D".into(), "/C".into(), command.into()],
+            );
+            Some(shell)
+        } else if cfg!(all(test, unix)) {
             Some(Shell::new("/bin/sh".into(), vec!["-i".into()]))
         } else {
             None
@@ -216,7 +284,7 @@ impl CastleApp {
             Ok(session) => session,
             Err(error) => {
                 self.coding.current_mut().notice = Some(format!("Couldn’t open terminal. {error}"));
-                return;
+                return false;
             }
         };
         let brick = self.brick.clone();
@@ -241,6 +309,7 @@ impl CastleApp {
                 focus: cx.focus_handle(),
                 folder,
                 exited: false,
+                command: command.map(str::to_owned),
                 _updates: updates,
                 bounds: Default::default(),
                 cursor: Default::default(),
@@ -253,27 +322,103 @@ impl CastleApp {
             if !app
                 .coding
                 .terminal()
-                .is_some_and(|s| s.open && &s.view == view)
+                .is_some_and(|s| s.open && s.active() == view)
             {
                 return;
             }
             match control {
                 Control::Hide => app.toggle_code_terminal(&ToggleTerminal, window, cx),
-                Control::Restart if view.read(cx).exited => {
-                    let folder = app.coding.current().place().unwrap().clone();
-                    app.start_terminal(folder, window, cx);
-                    cx.notify();
+                Control::Add | Control::Restart => {
+                    let restart = matches!(control, Control::Restart);
+                    if !restart || view.read(cx).exited {
+                        let folder = app.coding.current().place().unwrap().clone();
+                        app.start_terminal(folder, restart, None, window, cx);
+                        cx.notify();
+                    }
+                }
+                Control::Cycle(forward) => {
+                    let slot = app.coding.terminal().unwrap();
+                    let n = slot.tabs.len();
+                    let next = (slot.selected + if *forward { 1 } else { n - 1 }) % n;
+                    app.select_terminal(&slot.tabs[next].clone(), window, cx);
                 }
                 Control::End => app.end_terminal(view, window, cx),
-                _ => {}
             }
         })
         .detach();
-        window.focus(&view.read(cx).focus.clone(), cx);
-        self.coding
+        let slot = self
+            .coding
             .terminals
             .by_checkout
-            .insert(checkout, Slot { view, open: true });
+            .entry(checkout)
+            .or_default();
+        let index = if replace {
+            slot.tabs[slot.selected] = view;
+            slot.selected
+        } else {
+            slot.tabs.push(view);
+            slot.tabs.len() - 1
+        };
+        slot.open = true;
+        slot.select(index, window, cx);
+        true
+    }
+
+    fn select_terminal(
+        &mut self,
+        view: &Entity<Terminal>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let path = view.read(cx).folder.checkout();
+        if self.coding.current().checkout() == Some(path)
+            && let Some(slot) = self.coding.terminals.by_checkout.get_mut(path)
+            && slot.open
+            && let Some(index) = slot.tabs.iter().position(|tab| tab == view)
+        {
+            slot.select(index, window, cx);
+            cx.notify();
+        }
+    }
+
+    // A confirmation can arrive after switching tabs or even checkouts.
+    fn remove_terminal(
+        &mut self,
+        path: &Path,
+        id: gpui::EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self
+            .coding
+            .threads
+            .get(self.coding.selected)
+            .and_then(|t| t.checkout())
+            == Some(path);
+        let Some(slot) = self.coding.terminals.by_checkout.get_mut(path) else {
+            return;
+        };
+        let Some(index) = slot.tabs.iter().position(|view| view.entity_id() == id) else {
+            return;
+        };
+        let refocus = current && slot.open && slot.selected == index;
+        slot.tabs.remove(index);
+        if slot.tabs.is_empty() {
+            self.coding.terminals.forget(path);
+            if refocus {
+                self.focus_after_terminal(window, cx);
+            }
+        } else {
+            slot.selected = if index < slot.selected {
+                slot.selected - 1
+            } else {
+                slot.selected.min(slot.tabs.len() - 1)
+            };
+            if refocus {
+                slot.select(slot.selected, window, cx);
+            }
+        }
+        cx.notify();
     }
 
     fn end_terminal(
@@ -285,9 +430,7 @@ impl CastleApp {
         let terminal = view.read(cx);
         let path = terminal.folder.checkout().to_owned();
         if terminal.exited {
-            self.coding.terminals.forget(&path);
-            self.focus_after_terminal(window, cx);
-            cx.notify();
+            self.remove_terminal(&path, view.entity_id(), window, cx);
             return;
         }
         let id = view.entity_id();
@@ -300,23 +443,7 @@ impl CastleApp {
         cx.spawn_in(window, async move |app, cx| {
             if answer.await.ok() == Some(1) {
                 let _ = app.update_in(cx, |app, window, cx| {
-                    let sessions = &mut app.coding.terminals.by_checkout;
-                    if sessions
-                        .get(&path)
-                        .is_some_and(|s| s.view.entity_id() == id)
-                    {
-                        sessions.remove(&path);
-                        if app
-                            .coding
-                            .threads
-                            .get(app.coding.selected)
-                            .and_then(|t| t.checkout())
-                            == Some(&path)
-                        {
-                            app.focus_after_terminal(window, cx);
-                        }
-                        cx.notify();
-                    }
+                    app.remove_terminal(&path, id, window, cx);
                 });
             }
         })
@@ -378,7 +505,32 @@ impl CastleApp {
                         )
                         .on_drag(ResizeTerminal, |_, _, _, cx| cx.new(|_| Empty)),
                 )
-                .child(slot.view.clone())
+                .when(slot.tabs.len() > 1, |panel| {
+                    panel.child(
+                        row()
+                            .id("code-terminal-tabs")
+                            .track_scroll(&slot.scroll)
+                            .overflow_x_scroll()
+                            .flex_none()
+                            .px(px(10.))
+                            .gap(px(brick::GAP))
+                            .children(slot.tabs.iter().enumerate().map(|(index, view)| {
+                                let selected = slot.selected == index;
+                                let tab = view.clone();
+                                toolbar_button(("terminal-tab", index))
+                                    .debug_selector(move || format!("terminal-tab-{index}"))
+                                    .flex_none()
+                                    .toggled(selected)
+                                    .selected(selected)
+                                    .when(selected, |button| button.bg(rgb(ACTIVE)))
+                                    .label(format!("Terminal {}", index + 1))
+                                    .on_click(cx.listener(move |app, _, window, cx| {
+                                        app.select_terminal(&tab, window, cx)
+                                    }))
+                            })),
+                    )
+                })
+                .child(slot.active().clone())
         });
         let target = if panel.is_some() { 1. } else { 0. };
         // Size the actual PTY at the final height throughout the transition.
@@ -411,15 +563,18 @@ impl Render for Terminal {
             .pb_1()
             .child(words("Terminal"))
             .child(
-                caption(name(path))
-                    .id("terminal-folder")
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(full_path.clone())
-                            .build(window, cx)
-                    }),
+                caption(
+                    self.command
+                        .as_ref()
+                        .map_or_else(|| name(path), |command| format!("$ {command}")),
+                )
+                .id("terminal-folder")
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(full_path.clone()).build(window, cx)
+                }),
             )
             .when(self.exited, |bar| {
                 bar.child(caption("Shell exited")).child(
@@ -427,6 +582,10 @@ impl Render for Terminal {
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(Control::Restart))),
                 )
             })
+            .child(
+                icon_button("code-terminal-add", "plus", "New terminal", false)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Control::Add))),
+            )
             .child(
                 icon_button("code-terminal-end", "trash", "End terminal", false)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(Control::End))),

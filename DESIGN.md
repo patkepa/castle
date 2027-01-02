@@ -68,6 +68,10 @@ Use the same [task marks](crates/castle_app/src/ui/tasks/stone.rs) in
 lists, menus, Calendar and Canvas. In code changes, pair green and red
 with the addition and deletion signs.
 
+Use [dropdown rows](crates/castle_app/src/ui/controls/dropdown.rs) for choices.
+Use the shared menu row height, keep checks on the right and give counts a separate
+column. Let long menus scroll within the safe area above the keyboard.
+
 ## Calendar colors
 
 Tint the [event](crates/castle_app/src/ui/calendar/entry.rs) and keep a
@@ -125,6 +129,13 @@ in a centered [dialog](crates/castle_app/src/ui/panel.rs). Keep the list or
 board in place beneath the dimmer. The title caret takes the white. Keep focus
 inside the dialog and scroll the fields between the header and actions. **More**
 expands the same draft. Return focus to the task browser on dismissal.
+Use the same centered dialog for new notes and folders on Mac and iPad.
+Show the destination beside the heading and keep the name field above
+the actions at every width.
+
+Edit an existing task’s [title](crates/castle_app/src/ui/tasks/form/inspector.rs)
+in its heading. Keep the same type and position, with **Save** and **Cancel**
+in the inspector header.
 
 Keep the [Canvas palettes](crates/castle_app/src/ui/canvas/toolbars.rs)
 on the board at every width. Put a grip and a close button at opposite ends.
@@ -146,8 +157,10 @@ beside the rail. Pair each label with an icon and use the same icon on the
 rail when that tool is active. Give the button an accessible name. Put
 **Outline** and **Filled** above the shapes and preview the chosen style
 in the shape icons. Page long lists within the available space. Show the
-active tool's [color and size](crates/castle_app/src/ui/ink/tools/styles.rs)
-on the rail. Remember them per tool across all three surfaces in the project.
+active tool’s [color](crates/castle_app/src/ui/ink/tools/styles.rs)
+on the rail. Tap the active tool again to choose a width alongside its
+options. Remember the color and width per tool across all three surfaces in
+the project. Keep event creation in Calendar’s own controls.
 Preview wheel adjustments during the drag and save the choice on release.
 
 Outline selected ink with a dashed line. In Calendar, use the lasso only to
@@ -183,7 +196,9 @@ so the selection, formatting and undo history stay with the draft.
 
 In [Agents](crates/castle_app/src/ui/coding/transcript/message.rs), give each
 message a full-width stone with the same body type and padding for both
-speakers. Use a lighter stone for user messages and announce the sender to
+speakers. Keep conversation text bright and use the quieter gray for tool
+commands and filenames. Color only the running verb and status mark.
+Use a lighter stone for user messages and announce the sender to
 screen readers. Start directly with the text. Leave 6 px above and below
 each message in addition to the 3 px gap between stones. Tint only the
 message under the pointer. Reserve room beside the text for **Copy** so it
@@ -216,6 +231,10 @@ and return focus to the draft after the decision. In the
 only when they apply. Preview the next queued message while running and
 let the whole list scroll in place when paused.
 
+In the Agents sidebar, clicking the project name expands or collapses its
+chats. Put terminal tabs inside their own drawer, above the active shell.
+Keep local commands clearly labeled beside the draft before submission.
+
 Open [chat file previews](crates/castle_app/src/ui/coding/media_preview/view.rs)
 in the same right panel as Changes. Keep the conversation usable beside
 the preview. At narrow widths, replace the transcript and keep the composer
@@ -246,8 +265,9 @@ plus buttons. Press the percentage to return to 100%.
 
 ## Touch navigation
 
-- On iPhone, put a named Back button or the destination menu in the
-  [header](crates/castle_app/src/ui/phone/top_bar.rs). Keep touch targets
+- On iPhone, start the [header](crates/castle_app/src/ui/phone/top_bar.rs)
+  with the title on root screens and a named Back button on pushed screens.
+  Keep navigation in the tabs and More menu. Keep touch targets
   at least 44 pt high. Include a visible alternative for drag gestures.
 - Keep the [action row](crates/castle_app/src/ui/phone/actions.rs) above
   the tabs on browsing screens. In landscape, move those actions to the

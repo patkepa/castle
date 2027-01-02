@@ -18,7 +18,7 @@ use gpui_kit::component::{
     Sizable,
     button::{Button, ButtonVariants},
     input::{InputEvent, InputState},
-    menu::{DropdownMenu, PopupMenuItem},
+    menu::DropdownMenu,
 };
 
 use super::{CastleApp, TaskEdit, readable_status, stone::task_mark};
@@ -409,18 +409,19 @@ impl CastleApp {
     ) -> impl IntoElement {
         let app = cx.weak_entity();
         let task_id = task_id.to_owned();
+        let dropdown = self.dropdown();
         Button::new(SharedString::from(format!("task-add-relation-{task_id}")))
             .ghost()
             .small()
             .child(words("Add relation").text_color(rgb(MUTED)))
             .accessibility_label("Add relation")
-            .dropdown_menu(move |menu, _, _| {
+            .dropdown_menu(move |menu, window, _| {
                 RELATION_KINDS
                     .into_iter()
-                    .fold(menu.min_w(px(200.)), |menu, kind| {
+                    .fold(dropdown.menu(menu, window), |menu, kind| {
                         let app = app.clone();
                         let task_id = task_id.clone();
-                        menu.item(PopupMenuItem::new(relation_menu_label(kind)).on_click(
+                        menu.item(dropdown.item(relation_menu_label(kind)).on_click(
                             move |_, window, cx| {
                                 let _ = app.update(cx, |view, cx| {
                                     view.open_relation_picker(task_id.clone(), kind, window, cx);

@@ -1709,7 +1709,7 @@ fn run_library_session(
                 }
             }
             LibraryCommand::CreateTask { input, reply } => {
-                let result = service.commit_write(|service| service.create_task(input));
+                let result = service.commit_create_task(input);
                 updates.finish_mutation(&service, reply, result);
             }
             LibraryCommand::DeleteTask { input, reply } => {

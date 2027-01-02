@@ -117,38 +117,6 @@ impl CalendarInk {
         })
     }
 
-    fn event_range(&self, view: View, trace: &ink::Trace) -> Option<Selection> {
-        let ((x, y), (r, b)) = trace.extents();
-        let start = point(px(x as f32), px(y as f32));
-        let end = point(px(r as f32), px(b as f32));
-        let (pin, frame) = self.nearest(view, start)?;
-        if pin.strip == Strip::Hours {
-            let slot = |at: Pixels| {
-                let minutes = f64::from(f32::from(at - frame.origin.y)) / frame.scale.1;
-                let step = model::SLOT_MINUTES;
-                Spot::Slot(
-                    pin.date,
-                    ((minutes as u32 / step) * step).min(DAY_END - step),
-                )
-            };
-            return Some(Selection::between(slot(start.y), slot(end.y - px(0.5))));
-        }
-        let days = self.regions.borrow();
-        let touched = days
-            .iter()
-            .filter(|(p, region)| {
-                p.view == view
-                    && p.strip == pin.strip
-                    && (region.area.contains(&start)
-                        || region.area.contains(&end)
-                        || Bounds::from_corners(start, end).contains(&region.area.center()))
-            })
-            .map(|(p, _)| p.date);
-        let first = touched.clone().min().unwrap_or(pin.date);
-        let last = touched.max().unwrap_or(pin.date);
-        Some(Selection::between(Spot::Day(first), Spot::Day(last)))
-    }
-
     fn frame_of(&self) -> impl Fn(&Pin) -> Option<Frame> + use<> {
         let regions = self.regions.clone();
         move |pin| regions.borrow().get(pin).map(|region| region.frame)
@@ -457,13 +425,6 @@ impl CastleApp {
             Pointer::Move(nib) => ink.layer.extend(at, false, nib, frame_of),
             #[cfg(any(target_os = "ios", test))]
             Pointer::Correct(nib) => ink.layer.correct(nib),
-            Pointer::Up if ink.tools.tool == Some(Tool::Event) => {
-                if let Some(trace) = ink.layer.take_trace(at)
-                    && let Some(selection) = ink.event_range(view, &trace)
-                {
-                    self.new_calendar_event(selection, window, cx);
-                }
-            }
             Pointer::Up if ink.tools.tool == Some(Tool::Laser) => {
                 ink.layer.release_laser(at, &ink.tools, cx);
             }

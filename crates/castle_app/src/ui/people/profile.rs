@@ -219,6 +219,14 @@ impl CastleApp {
                 },
             ))
         });
+        let remove = note.filter(|_| editable).map(|note| {
+            let id = note.id.clone();
+            panel_button("person-remove", "trash", "Remove person", cx)
+                .size(self.metrics().menu_row)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.confirm_note_removal(id.clone(), window, cx);
+                }))
+        });
         let close = closes.then(|| {
             panel_button("person-close-profile", "cross", "Close details", cx).on_click(
                 cx.listener(|this, _, _, cx| {
@@ -247,7 +255,15 @@ impl CastleApp {
                     .line_height(px(27.))
                     .child(crate::ui::brick::heading(node.label.clone())),
             )
-            .child(div().flex_none().flex().children(edit).children(close))
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .children(edit)
+                    .children(remove)
+                    .children(close),
+            )
     }
 
     pub(super) fn person_profile_body(

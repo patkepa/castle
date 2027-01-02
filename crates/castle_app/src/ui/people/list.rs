@@ -1,7 +1,5 @@
 //! Everyone in a list, or below the groups they belong to.
 
-use std::cell::Cell;
-
 use gpui::{Corners, Role};
 
 use super::*;
@@ -16,13 +14,95 @@ const GAP_BETWEEN: f32 = 2.;
 /// Rows are a little lower than the stones above the page.
 const LOWER: f32 = 4.;
 
-/// A tree of groups while it is drawn.
-struct Tree<'a> {
-    index: &'a RelationshipIndex<'a>,
-    matches: HashSet<&'a str>,
+/// A path identifies one occurrence of someone in multiple groups.
+pub(super) struct Entry<'a> {
+    pub node: &'a RelationshipNode,
+    pub path: String,
+    pub depth: usize,
+    pub expanded: bool,
+}
+
+impl PeopleState {
+    /// If filtering or a change of view hides an occurrence, use the first
+    /// visible row for that person for both selection and keyboard movement.
+    pub(super) fn selected_row(&self, rows: &[Entry]) -> Option<usize> {
+        let id = self.selected.as_ref()?;
+        self.clicked_row
+            .as_ref()
+            .filter(|(clicked, _)| clicked == id)
+            .and_then(|(_, path)| {
+                rows.iter()
+                    .position(|row| row.path == *path && row.node.id == *id)
+            })
+            .or_else(|| rows.iter().position(|row| row.node.id == *id))
+    }
+
+    pub(super) fn shows_hierarchy(&self) -> bool {
+        self.mode == Mode::Hierarchy || (self.mode == Mode::Split && self.browser == Browser::Tree)
+    }
+
+    /// The list renderer and the keyboard follow the same visible branches.
+    pub(super) fn hierarchy<'a>(
+        &self,
+        index: &RelationshipIndex<'a>,
+        matches: &HashSet<&'a str>,
+        searching: bool,
+    ) -> Vec<Entry<'a>> {
+        let mut rows = Vec::new();
+        let tree = Tree {
+            state: self,
+            index,
+            matches,
+            searching,
+        };
+        for node in index.children_of("root:owner") {
+            tree.add(node, "", 0, &mut rows);
+        }
+        rows
+    }
+}
+
+struct Tree<'tree, 'a> {
+    state: &'tree PeopleState,
+    index: &'tree RelationshipIndex<'a>,
+    matches: &'tree HashSet<&'a str>,
     searching: bool,
-    /// Whether a row has the white already. Someone can be in several groups.
-    white: Cell<bool>,
+}
+
+impl<'a> Tree<'_, 'a> {
+    fn add(
+        &self,
+        node: &'a RelationshipNode,
+        parent: &str,
+        depth: usize,
+        rows: &mut Vec<Entry<'a>>,
+    ) {
+        if (node.kind == Kind::Category && !visible_category(node, &self.state.excluded))
+            || (node.kind == Kind::Person && !self.matches.contains(node.id.as_str()))
+        {
+            return;
+        }
+        let path = format!("{parent}/{}", node.id);
+        let expanded = self.searching || !self.state.collapsed.contains(&path);
+        let start = rows.len();
+        rows.push(Entry {
+            node,
+            path: path.clone(),
+            depth,
+            expanded,
+        });
+        if node.kind == Kind::Person {
+            return;
+        }
+        for child in self.index.children_of(&node.id) {
+            self.add(child, &path, depth + 1, rows);
+        }
+        if rows.len() == start + 1 {
+            rows.pop();
+        } else if !expanded {
+            rows.truncate(start + 1);
+        }
+    }
 }
 
 impl CastleApp {
@@ -31,9 +111,15 @@ impl CastleApp {
         people: &[&RelationshipNode],
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let rows = people
-            .iter()
-            .map(|node| self.person_row(node, &node.id, 0, &Cell::new(false), cx));
+        let rows = people.iter().map(|node| {
+            self.person_row(
+                node,
+                &node.id,
+                0,
+                self.people.selected.as_ref() == Some(&node.id),
+                cx,
+            )
+        });
         let rows = rows.collect::<Vec<_>>();
         self.people_rows("people-list", rows)
     }
@@ -45,16 +131,25 @@ impl CastleApp {
         searching: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let tree = Tree {
-            index,
-            matches: people.iter().map(|node| node.id.as_str()).collect(),
-            searching,
-            white: Cell::new(false),
-        };
-        let mut rows = Vec::new();
-        for node in index.children_of("root:owner") {
-            self.add_branch(&tree, node, "", 0, &mut rows, cx);
-        }
+        let matches = people.iter().map(|node| node.id.as_str()).collect();
+        let entries = self.people.hierarchy(index, &matches, searching);
+        let selected = self.people.selected_row(&entries);
+        let rows = entries
+            .into_iter()
+            .enumerate()
+            .map(|(i, entry)| {
+                let active = Some(i) == selected;
+                if entry.node.kind == Kind::Person {
+                    return self.person_row(entry.node, &entry.path, entry.depth, active, cx);
+                }
+                let count = index
+                    .people_in(&entry.node.id)
+                    .iter()
+                    .filter(|person| matches.contains(person.id.as_str()))
+                    .count();
+                self.group_row(entry, count, active, cx)
+            })
+            .collect();
         self.people_rows("people-hierarchy", rows)
     }
 
@@ -64,6 +159,7 @@ impl CastleApp {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.people.list_scroll)
             .flex()
             .flex_col()
             .gap(px(GAP_BETWEEN))
@@ -74,36 +170,19 @@ impl CastleApp {
             .into_any_element()
     }
 
-    /// Adds a person or a group with everyone in it, unless nobody matches.
-    fn add_branch(
+    fn group_row(
         &self,
-        tree: &Tree,
-        node: &RelationshipNode,
-        parent: &str,
-        depth: usize,
-        rows: &mut Vec<AnyElement>,
+        entry: Entry,
+        people: usize,
+        rests_here: bool,
         cx: &mut Context<Self>,
-    ) {
-        let path = format!("{parent}/{}", node.id);
-        if node.kind == Kind::Person {
-            if tree.matches.contains(node.id.as_str()) {
-                rows.push(self.person_row(node, &path, depth, &tree.white, cx));
-            }
-            return;
-        }
-        let mut inside = Vec::new();
-        for child in tree.index.children_of(&node.id) {
-            self.add_branch(tree, child, &path, depth + 1, &mut inside, cx);
-        }
-        if inside.is_empty() {
-            return;
-        }
-        let expanded = tree.searching || !self.people.collapsed.contains(&path);
-        let people = tree.index.people_in(&node.id);
-        let people = people
-            .iter()
-            .filter(|person| tree.matches.contains(person.id.as_str()))
-            .count();
+    ) -> AnyElement {
+        let Entry {
+            node,
+            path,
+            depth,
+            expanded,
+        } = entry;
         let group = path.clone();
         let toggle = stone_button(SharedString::from(format!("people-expand-{path}")), cx)
             .size(px(24.))
@@ -116,7 +195,7 @@ impl CastleApp {
                 super::toggle(&mut this.people.collapsed, &group);
                 cx.notify();
             }));
-        let row = self.people_row(node, &path, depth, &tree.white, |row, on_white| {
+        let row = self.people_row(node, &path, depth, rests_here, |row, on_white| {
             let quiet = if on_white { SOFT_INK } else { MUTED };
             let toggle = toggle.child(motion::disclosure(expanded, 12, quiet));
             row.child(toggle)
@@ -135,13 +214,8 @@ impl CastleApp {
                         .child(people.to_string()),
                 )
         });
-        rows.push(
-            self.people_row_action(row, node, &path, cx)
-                .into_any_element(),
-        );
-        if expanded {
-            rows.append(&mut inside);
-        }
+        self.people_row_action(row, node, &path, cx)
+            .into_any_element()
     }
 
     fn person_row(
@@ -149,10 +223,10 @@ impl CastleApp {
         node: &RelationshipNode,
         path: &str,
         depth: usize,
-        white: &Cell<bool>,
+        rests_here: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let row = self.people_row(node, path, depth, white, |row, on_white| {
+        let row = self.people_row(node, path, depth, rests_here, |row, on_white| {
             row.child(
                 div()
                     .flex_1()
@@ -181,18 +255,10 @@ impl CastleApp {
         node: &RelationshipNode,
         path: &str,
         depth: usize,
-        white: &Cell<bool>,
+        rests_here: bool,
         content: impl FnOnce(Stateful<Div>, bool) -> Stateful<Div>,
     ) -> Stateful<Div> {
         let selected = self.people.selected.as_deref() == Some(&node.id);
-        let clicked = self
-            .people
-            .clicked_row
-            .as_ref()
-            .filter(|(id, _)| *id == node.id)
-            .is_none_or(|(_, clicked)| clicked == path);
-        let rests_here = selected && clicked && !white.get();
-        white.set(white.get() || rests_here);
         let place = Place::Person(path.to_owned().into());
         let on_white = rests_here && self.brick.is_on(&place);
         let base = if selected { SELECTED } else { 0. };

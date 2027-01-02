@@ -257,6 +257,7 @@ impl CastleApp {
         let (mut body, inset) = chat_body(width, inline_preview.is_some());
         let place = (inset, inspector.is_none() && !coding.terminal_open());
         let mut foot = None;
+        let mut visible_question = None;
         if let Some(pending) = &thread.resume {
             let key = thread.key();
             body = body.child(
@@ -317,6 +318,8 @@ impl CastleApp {
                 visible_approval = Some((thread.key(), approval.request));
                 foot = Some(self.code_approval(thread, approval, place, cx));
             } else if !thread.questions.is_empty() && !stopping {
+                let question = &thread.questions[0];
+                visible_question = Some((thread.key(), question.request, question.answers.len()));
                 foot = Some(self.code_questions(thread, place, window, cx));
             } else if !first {
                 foot = Some(self.code_composer(thread, width, place, window, cx));
@@ -344,7 +347,7 @@ impl CastleApp {
                 page.key_context("CastleAgentApproval")
             })
             .capture_key_down(cx.listener(move |app, event, window, cx| {
-                app.code_key(event, visible_approval, window, cx);
+                app.code_key(event, visible_approval, visible_question, window, cx);
             }))
             .capture_action(cx.listener(|app, _: &input::Search, window, cx| {
                 cx.stop_propagation();

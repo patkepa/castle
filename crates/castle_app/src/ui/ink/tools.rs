@@ -39,7 +39,6 @@ pub(in crate::ui) enum Tool {
     Pick,
     Fill,
     Smart,
-    Event,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,7 +150,6 @@ impl Tool {
             Self::Fill => "ink-fill",
             Self::Pick => "ink-picker",
             Self::Smart => "ink-smart",
-            Self::Event => "calendar",
         }
     }
 
@@ -321,7 +319,7 @@ impl Tools {
 
     pub(in crate::ui) fn picked(&mut self, color: u32) {
         let tool = match self.previous {
-            Tool::Erase | Tool::Move | Tool::Pick | Tool::Event => Tool::Draw(Kind::Pen),
+            Tool::Erase | Tool::Move | Tool::Pick => Tool::Draw(Kind::Pen),
             tool => tool,
         };
         self.apply(Action::Tool(tool));
@@ -367,10 +365,7 @@ impl Tools {
                 self.panel = (!close).then_some(Panel::Eraser);
             }
             Action::Palette | Action::Size => {
-                if matches!(
-                    self.tool,
-                    None | Some(Tool::Erase | Tool::Pick | Tool::Event)
-                ) {
+                if matches!(self.tool, None | Some(Tool::Erase | Tool::Pick)) {
                     self.apply(Action::Tool(Tool::Draw(Kind::Pen)));
                 }
                 self.saved_page = 0;
@@ -390,7 +385,12 @@ impl Tools {
             Action::PreviewColor(color) => self.preview_color = Some(color),
             Action::Color(color) => self.change_style(|style| style.color = color),
             Action::SavedPage(page) => self.saved_page = page,
-            Action::Weight(weight) => self.change_style(|style| style.weight = weight),
+            Action::Weight(weight) => {
+                self.change_style(|style| style.weight = weight);
+                if self.choosing_tool() || self.panel == Some(Panel::Size) {
+                    self.dismiss_panel();
+                }
+            }
         }
     }
 
@@ -492,10 +492,7 @@ fn tool_button(
             matches!(tools.tool, Some(Tool::Shape(_) | Tool::Stamp))
         }
         Tool::Laser => {
-            matches!(
-                tools.tool,
-                Some(Tool::Laser | Tool::Pick | Tool::Fill | Tool::Event)
-            )
+            matches!(tools.tool, Some(Tool::Laser | Tool::Pick | Tool::Fill))
         }
         _ => tools.tool == Some(item),
     };
@@ -514,6 +511,7 @@ fn tool_button(
         Tool::Laser => Some(Panel::More),
         Tool::Lasso => tools.selection_panel(),
         Tool::Erase => Some(Panel::Eraser),
+        Tool::Draw(_) if active => Some(Panel::Size),
         _ => None,
     };
     let selected = active || expanded.is_some_and(|p| tools.panel == Some(p));
@@ -539,7 +537,6 @@ fn tool_button(
         (Tool::Laser, Some(Tool::Laser)) => "Laser pointer (Z) · More tools",
         (Tool::Laser, Some(Tool::Pick)) => "Eyedropper · More tools",
         (Tool::Laser, Some(Tool::Fill)) => "Fill · More tools",
-        (Tool::Laser, Some(Tool::Event)) => "Event draft · More tools",
         _ => label,
     };
     button(format!("{name}-{id}"), label, size, selected)
@@ -645,54 +642,30 @@ impl<'a> Toolbar<'a> {
                     .selection_panel()
                     .map_or(Action::Tool(Tool::Lasso), Action::Panel),
                 Tool::Erase if self.tools.panel != Some(Panel::Eraser) => Action::Eraser,
+                Tool::Draw(_) if self.tools.tool == Some(spec.0) => Action::Size,
                 t => Action::Tool(t),
             },
         )
     }
 
-    fn style_buttons(&self, size: Pixels) -> [Button; 2] {
-        let tools = self.tools;
-        let style = tools.style();
-        let eraser = tools.tool == Some(Tool::Erase);
-        let label = if eraser {
-            "Partial eraser size"
-        } else {
-            "Stroke size"
-        };
-        let width = style.width();
-        let colors = tools.colors_open();
-        let sizes = tools.panel == Some(Panel::Size)
-            || (tools.panel == Some(Panel::Eraser) && tools.partial_eraser);
-        [
-            self.bind(
-                button(format!("{}-ink", self.name), "Ink color", size, colors)
-                    .aria_expanded(colors)
-                    .child(swatch(style.color.rgb())),
-                Action::Palette,
-            ),
-            self.bind(
-                button(
-                    format!("{}-size", self.name),
-                    format!("{label} · {width} px"),
-                    size,
-                    sizes,
-                )
-                .aria_expanded(sizes)
-                .child(size_preview(style.weight, width, sizes, eraser)),
-                Action::Size,
-            ),
-        ]
+    fn color_button(&self, size: Pixels) -> Button {
+        let open = self.tools.colors_open();
+        self.bind(
+            button(format!("{}-ink", self.name), "Ink color", size, open)
+                .aria_expanded(open)
+                .child(swatch(self.tools.style().color.rgb())),
+            Action::Palette,
+        )
     }
 
-    /// The tools followed by ink color and stroke size.
     pub(in crate::ui) const TOOL_COUNT: usize = TOOLS.len();
-    pub(in crate::ui) const BUTTON_COUNT: usize = Self::TOOL_COUNT + 2;
+    pub(in crate::ui) const BUTTON_COUNT: usize = Self::TOOL_COUNT + 1;
 
     pub(in crate::ui) fn buttons(&self, size: Pixels) -> impl Iterator<Item = Button> + '_ {
         TOOLS
             .iter()
             .map(move |spec| self.tool(spec, size))
-            .chain(self.style_buttons(size))
+            .chain([self.color_button(size)])
     }
 
     /// Notes and Calendar add a toggle to the same set of drawing tools.
@@ -726,20 +699,27 @@ impl<'a> Toolbar<'a> {
                     .flex()
                     .children(row.iter().map(|spec| self.tool(spec, size)))
             }));
-        // When the tools wrap, the two settings share one row or column too.
-        let stack = if horizontal {
-            columns < TOOLS.len()
-        } else {
-            columns == 1
-        };
-        let settings = div()
-            .flex()
-            .when(stack, |row| row.flex_col())
-            .children(self.style_buttons(size));
         rail.child(buttons)
             .child(divider())
-            .child(settings)
+            .child(self.color_button(size))
             .when_some(toggle, |rail, toggle| rail.child(divider()).child(toggle))
+    }
+
+    fn widths(&self, side: Pixels, eraser: bool) -> Div {
+        let style = self.tools.style();
+        div()
+            .flex()
+            .children(SIZES.into_iter().enumerate().map(|(i, label)| {
+                let width = style.widths[i];
+                let selected = style.weight == i;
+                let name = if eraser { "Eraser diameter" } else { label };
+                self.bind(
+                    button(label, format!("{name} · {width} px"), side, selected)
+                        .h(self.action + px(8.))
+                        .child(size_preview(i, width, selected, eraser)),
+                    Action::Weight(i),
+                )
+            }))
     }
 
     pub(in crate::ui) fn settings(
@@ -756,7 +736,6 @@ impl<'a> Toolbar<'a> {
             )),
             Panel::Size | Panel::Eraser => {
                 let eraser = self.tools.panel == Some(Panel::Eraser);
-                let style = self.tools.style();
                 let side = self.action.min((room.width - px(8.)) / 5.).max(px(26.));
                 let mut picker = panel();
                 if eraser {
@@ -805,21 +784,7 @@ impl<'a> Toolbar<'a> {
                     }
                     picker = picker.child(colors::divider());
                 }
-                Some(
-                    picker.child(div().flex().children(SIZES.into_iter().enumerate().map(
-                        |(i, label)| {
-                            let width = style.widths[i];
-                            let selected = style.weight == i;
-                            let name = if eraser { "Eraser diameter" } else { label };
-                            self.bind(
-                                button(label, format!("{name} · {width} px"), side, selected)
-                                    .h(self.action + px(8.))
-                                    .child(size_preview(i, width, selected, eraser)),
-                                Action::Weight(i),
-                            )
-                        },
-                    ))),
-                )
+                Some(picker.child(self.widths(side, eraser)))
             }
             panel => Some(self.menu(panel, room, app, cx)),
         }

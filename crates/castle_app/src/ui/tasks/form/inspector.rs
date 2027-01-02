@@ -73,7 +73,7 @@ impl CastleApp {
                 )
             })
             .child(
-                self.inline_form(&[InspectorField::Schedule, InspectorField::Estimate], cx)
+                self.inline_properties(cx)
                     .unwrap_or_else(|| self.sentence("task-summary", &summary, ASIDE, cx))
                     .flex_none()
                     .mt(px(14.)),
@@ -105,28 +105,71 @@ impl CastleApp {
             .flex()
             .items_center()
             .child(self.inspector_status(task, editable, opacity, cx))
-            .child(div().flex_1())
-            .child(self.inspector_actions(task, editable, cx))
-            .when(layout == PanelLayout::Sidebar, |row| {
-                row.child(
-                    panel_button("close-task-inspector", "cross", "Close task details", cx)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            if this.can_leave_task_form(cx) {
-                                this.tasks.form = None;
-                                this.tasks.relation_picker = None;
-                                this.tasks.selected = None;
-                                this.tasks.inspector_dismissed = true;
-                                this.task_list_focus.focus(window, cx);
-                                cx.notify();
-                            }
-                        })),
-                )
+            .map(|row| {
+                if let Some(form) = self.inline_title_form() {
+                    return row.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.task_form_actions(form, cx)),
+                    );
+                }
+                row.child(div().flex_1())
+                    .child(self.inspector_actions(task, editable, cx))
             })
+            .when(
+                layout == PanelLayout::Sidebar && self.inline_title_form().is_none(),
+                |row| {
+                    row.child(
+                        panel_button("close-task-inspector", "cross", "Close task details", cx)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if this.can_leave_task_form(cx) {
+                                    this.tasks.form = None;
+                                    this.tasks.relation_picker = None;
+                                    this.tasks.selected = None;
+                                    this.tasks.inspector_dismissed = true;
+                                    this.task_list_focus.focus(window, cx);
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                },
+            )
     }
 
     fn inspector_title(&self, task: &Task, editable: bool, cx: &mut Context<Self>) -> AnyElement {
-        if let Some(form) = self.inline_form(&[InspectorField::Title], cx) {
-            return form.flex_none().into_any_element();
+        let heading = || {
+            div()
+                .flex_1()
+                .min_w_0()
+                .font_family(HEAD_FONT)
+                .text_size(px(21.))
+                .line_height(px(27.))
+        };
+        if let Some(form) = self.inline_title_form() {
+            let title = heading().map(|title| {
+                if form.busy {
+                    title.child(form.inputs[0].text(cx).to_owned())
+                } else {
+                    title.child(form.inputs[0].clone())
+                }
+            });
+            return div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .debug_selector(|| "task-editing-title".into())
+                        .flex()
+                        .gap_2()
+                        .child(title)
+                        .child(div().flex_none().w(px(14.))),
+                )
+                .when_some(form.error.as_ref(), |row, error| {
+                    row.child(form_error(error))
+                })
+                .into_any_element();
         }
         let id = task.id.clone();
         let pencil = div()
@@ -141,15 +184,7 @@ impl CastleApp {
             .flex_none()
             .flex()
             .gap_2()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .font_family(HEAD_FONT)
-                    .text_size(px(21.))
-                    .line_height(px(27.))
-                    .child(task.title.clone()),
-            )
+            .child(heading().child(task.title.clone()))
             .when(editable, |title| {
                 title
                     .debug_selector(|| "task-edit-title".into())
@@ -188,17 +223,20 @@ impl CastleApp {
         self.start_task_form(Some(id), mode, window, cx);
     }
 
-    /// The inputs that stand in for one of these parts while it is edited.
-    fn inline_form(&self, fields: &[InspectorField], cx: &mut Context<Self>) -> Option<Div> {
+    fn inline_title_form(&self) -> Option<&TaskForm> {
+        self.tasks
+            .form
+            .as_ref()
+            .filter(|form| form.mode == FormMode::Inline(InspectorField::Title))
+    }
+
+    fn inline_properties(&self, cx: &mut Context<Self>) -> Option<Div> {
         let form = self.tasks.form.as_ref()?;
         let FormMode::Inline(field) = form.mode else {
             return None;
         };
-        if !fields.contains(&field) {
-            return None;
-        }
         let index = match field {
-            InspectorField::Title => 0,
+            InspectorField::Title => return None,
             InspectorField::Schedule => 2,
             InspectorField::Estimate => 5,
         };
@@ -277,8 +315,10 @@ impl CastleApp {
         }
         let app = cx.weak_entity();
         let focus = self.task_list_focus.clone();
-        let popup = PopupMenu::build(window, cx, move |menu, _, _| {
-            let menu = menu
+        let dropdown = self.dropdown();
+        let popup = PopupMenu::build(window, cx, move |menu, window, _| {
+            let menu = dropdown
+                .menu(menu, window)
                 .action_context(focus)
                 .accessibility_label("Change status")
                 .min_w(px(180.));
@@ -286,7 +326,7 @@ impl CastleApp {
                 let app = app.clone();
                 let id = id.clone();
                 menu.item(
-                    stone::status_item(next)
+                    stone::status_item(next, dropdown)
                         .checked(status == next)
                         .disabled(status == next)
                         .on_click(move |_, _, cx| {

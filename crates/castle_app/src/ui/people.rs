@@ -4,6 +4,7 @@ mod editor;
 mod graph;
 #[cfg(test)]
 mod graph_tests;
+mod keyboard;
 mod list;
 mod map;
 mod model;
@@ -49,7 +50,7 @@ use model::{RelationshipIndex, matches_query, visible_category};
 /// How wide someone's profile is, with the gap before it.
 const PROFILE_WIDTH: f32 = 339.;
 /// How far the graph can be zoomed out, and in if its names have room sooner.
-const FARTHEST: f32 = 0.15;
+const FARTHEST: f32 = 0.04;
 const CLOSEST: f32 = 1.8;
 /// The least space between the graph and the edges of its page.
 const MARGIN: f32 = 26.;
@@ -70,6 +71,12 @@ enum Browser {
     Graph,
 }
 
+#[derive(Default)]
+struct GroupFilters {
+    excluded: HashSet<String>,
+    collapsed: HashSet<String>,
+}
+
 pub(super) struct PeopleState {
     pub(super) search: Entity<TextInput>,
     mode: Mode,
@@ -77,6 +84,7 @@ pub(super) struct PeopleState {
     grouping: &'static str,
     excluded: HashSet<String>,
     collapsed: HashSet<String>,
+    other_grouping: GroupFilters,
     selected: Option<String>,
     /// The person and the row that was clicked last in the lists.
     clicked_row: Option<(String, String)>,
@@ -85,6 +93,7 @@ pub(super) struct PeopleState {
     show_departments: bool,
     show_relations: bool,
     show_links: bool,
+    list_scroll: ScrollHandle,
     graph_scroll: ScrollHandle,
     graph_focus: FocusHandle,
     node_focus: HashMap<String, FocusHandle>,
@@ -158,6 +167,7 @@ impl PeopleState {
             grouping: "known_from",
             excluded: HashSet::new(),
             collapsed: HashSet::new(),
+            other_grouping: GroupFilters::default(),
             selected: None,
             clicked_row: None,
             controls_open: false,
@@ -165,6 +175,7 @@ impl PeopleState {
             show_departments: false,
             show_relations: true,
             show_links: false,
+            list_scroll: ScrollHandle::new(),
             graph_scroll: ScrollHandle::new(),
             graph_focus: cx.focus_handle().tab_stop(true),
             node_focus: HashMap::new(),
@@ -210,6 +221,9 @@ impl PeopleState {
         self.mode = Mode::Graph;
         self.browser = Browser::Tree;
         self.set_grouping("known_from");
+        self.other_grouping = GroupFilters::default();
+        self.excluded.clear();
+        self.collapsed.clear();
         self.selected = None;
         self.controls_open = false;
         self.show_connections = true;
@@ -217,6 +231,7 @@ impl PeopleState {
         self.show_relations = true;
         self.show_links = false;
         self.simulation_running = true;
+        self.list_scroll = ScrollHandle::new();
         self.graph_scroll = ScrollHandle::new();
         self.graph_origin = Point::default();
         self.profile_scroll = ScrollHandle::new();
@@ -232,9 +247,12 @@ impl PeopleState {
     }
 
     fn set_grouping(&mut self, grouping: &'static str) {
-        self.grouping = grouping;
-        self.excluded.clear();
-        self.collapsed.clear();
+        if self.grouping != grouping {
+            std::mem::swap(&mut self.excluded, &mut self.other_grouping.excluded);
+            std::mem::swap(&mut self.collapsed, &mut self.other_grouping.collapsed);
+            self.grouping = grouping;
+        }
+        self.clicked_row = None;
         self.reset_simulation();
         self.drag = None;
     }
@@ -518,13 +536,24 @@ impl CastleApp {
         self.people.mode = Mode::Split;
         self.people.search.update(cx, |input, cx| input.clear(cx));
         self.people.set_grouping("known_from");
+        self.people.excluded.clear();
+        self.people.collapsed.clear();
         cx.notify();
         true
     }
 
     pub(super) fn clear_person_selection(&mut self) {
         self.people.selected = None;
+        self.people.clicked_row = None;
         self.people.centering = None;
+    }
+
+    pub(super) fn person_removed(&mut self, node_id: &str) {
+        self.people.pins.remove(node_id);
+        if self.people.selected.as_deref() == Some(node_id) {
+            self.clear_person_selection();
+            self.people.phone_profile = false;
+        }
     }
 
     pub(super) fn selected_person(&self) -> Option<&RelationshipNode> {
@@ -539,16 +568,17 @@ impl CastleApp {
             .find(|node| node.id == id && node.kind == Kind::Person)
     }
 
+    pub(super) fn person_node_id(&self, note_id: &str) -> Option<String> {
+        self.people_view(self.library_state.snapshot()?)?
+            .nodes
+            .iter()
+            .find(|node| node.kind == Kind::Person && node.note_id == note_id)
+            .map(|node| node.id.clone())
+    }
+
     /// Opens a search result by its source note ID in the current People view.
     pub(super) fn open_person_profile(&mut self, note_id: &str, cx: &mut Context<Self>) -> bool {
-        let Some(id) = self
-            .library_state
-            .snapshot()
-            .and_then(|library| library.relationship_views())
-            .and_then(|graph| graph.views.get(self.people.grouping))
-            .and_then(|view| view.nodes.iter().find(|node| node.note_id == note_id))
-            .map(|node| node.id.clone())
-        else {
+        let Some(id) = self.person_node_id(note_id) else {
             return false;
         };
         if self.on_phone() {
@@ -590,9 +620,6 @@ impl CastleApp {
         self.people.mode = mode;
         self.people.hovered = None;
         self.people.auto_fit = true;
-        if mode == Mode::Split {
-            self.people.set_grouping("known_from");
-        }
         self.people.map.end_drag(cx);
         cx.notify();
     }
@@ -645,8 +672,7 @@ impl CastleApp {
         if mode == Mode::Map {
             return page.child(self.render_people_map(library, view, cx));
         }
-        let hierarchy =
-            mode == Mode::Hierarchy || (mode == Mode::Split && browser == Browser::Tree);
+        let hierarchy = self.people.shows_hierarchy();
         let index = RelationshipIndex::new(view, hierarchy, self.people.selected.as_deref());
         let selected = self
             .people

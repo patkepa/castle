@@ -5,7 +5,7 @@ use crate::ui::{
     actions::{Cancel, SaveNote},
     brick,
     controls::panel_button,
-    panel::afloat,
+    panel::creation_panel,
 };
 use gpui_kit::base::Dialog;
 
@@ -35,7 +35,6 @@ impl CastleApp {
             return None;
         }
         let library = self.library_state.snapshot()?;
-        let viewport = window.viewport_size();
         let header = div()
             .flex_none()
             .flex()
@@ -100,23 +99,8 @@ impl CastleApp {
                 .children(self.task_people_field(form, library, cx))
                 .child(self.task_schedule_choices(form, cx))
             });
-        let panel = afloat(div())
-            .id("new-task-dialog")
-            .debug_selector(|| "new-task-dialog".into())
+        let panel = creation_panel("new-task-dialog", 620., window)
             .key_context("CastleTaskDialog")
-            .occlude()
-            .tab_group()
-            .w(px(620.).min(viewport.width - px(24.)))
-            .max_h(viewport.height - px(36.))
-            .flex()
-            .flex_col()
-            .px(px(PANEL_INSET))
-            .py(px(16.))
-            .gap(px(12.))
-            .font_family(UI_FONT)
-            .text_size(px(UI_SIZE))
-            .line_height(px(UI_LINE))
-            .text_color(rgb(TEXT))
             .on_action(
                 cx.listener(|this, _: &SaveNote, window, cx| this.submit_task_form(window, cx)),
             )

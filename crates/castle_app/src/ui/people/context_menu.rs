@@ -50,6 +50,19 @@ impl CastleApp {
                         view.focus_relationship_node(&id, cx);
                     }));
                 }
+                if node.kind == Kind::Person
+                    && !node.note_id.is_empty()
+                    && view.client.is_some()
+                    && !view.people_has_editor()
+                {
+                    let note_id = node.note_id.clone();
+                    menu = menu.separator().item(
+                        popup_item(&app, cx, "Remove person…", move |view, window, cx| {
+                            view.confirm_note_removal(note_id.clone(), window, cx);
+                        })
+                        .danger(),
+                    );
+                }
                 menu
             })
             .into_any_element()

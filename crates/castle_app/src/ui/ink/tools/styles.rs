@@ -15,7 +15,7 @@ impl Tool {
     // Keep preference names independent of icons, menu order and shortcuts.
     fn style_key(self) -> &'static str {
         match self {
-            Self::Draw(Kind::Pen) | Self::Pick | Self::Event => "pen",
+            Self::Draw(Kind::Pen) | Self::Pick => "pen",
             Self::Draw(Kind::Arrow) => "arrow",
             Self::Draw(Kind::Highlighter) => "highlighter",
             Self::Brush(Brush::Pencil) => "pencil",

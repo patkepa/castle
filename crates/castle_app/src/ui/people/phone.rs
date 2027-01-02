@@ -292,7 +292,15 @@ impl CastleApp {
             .when_some(note.filter(|_| editable), |bar, note| {
                 let id = note.id.clone();
                 let name = node.label.clone();
+                let remove_id = id.clone();
                 bar.action(
+                    crate::ui::phone::icon_action("person-remove", "trash", "Remove person")
+                        .debug_selector(|| "person-remove".into())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.confirm_note_removal(remove_id.clone(), window, cx);
+                        })),
+                )
+                .action(
                     text_action("phone-person-edit", "Edit").on_click(cx.listener(
                         move |this, _, window, cx| {
                             this.open_person_editor(id.clone(), name.clone(), window, cx);

@@ -334,6 +334,45 @@ impl CastleApp {
             .expect("task list has a library")
             .clone();
         let heading = self.phone_task_heading(today, model.open, &model.groups, cx);
+        let page = div()
+            .id("phone-task-list")
+            .min_h_0()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .child(heading);
+        // A virtual row knows only its content height. Use the remaining page
+        // height when there are no task rows, keeping the filter and Completed
+        // controls accessible. Short landscape windows can still scroll.
+        let body = &model.rows[usize::from(model.key.filter.is_some())..];
+        if matches!(
+            body,
+            [ListRow::Empty] | [ListRow::Empty, ListRow::Completed(_, false)]
+        ) {
+            return page
+                .when_some(model.key.filter, |page, status| {
+                    page.child(self.phone_status_filter_chip(status, cx))
+                })
+                .child(
+                    div()
+                        .id("phone-task-empty-space")
+                        .debug_selector(|| "phone-task-empty-space".into())
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .overflow_y_scroll()
+                        .child(div().flex_1())
+                        .child(self.phone_task_empty(&model.key.query))
+                        .child(div().flex_1()),
+                )
+                .map(|page| match body.last() {
+                    Some(ListRow::Completed(count, false)) => {
+                        page.child(self.phone_completed_heading(*count, false, cx))
+                    }
+                    _ => page,
+                });
+        }
         let items = gpui::list(
             list.state.clone(),
             cx.processor(move |this, index: usize, _, cx| match &model.rows[index] {
@@ -352,18 +391,11 @@ impl CastleApp {
                 ListRow::Completed(count, open) => this.phone_completed_heading(*count, *open, cx),
             }),
         );
-        div()
-            .id("phone-task-list")
-            .min_h_0()
-            .flex_1()
-            .flex()
-            .flex_col()
-            .child(heading)
-            .child(crate::ui::elastic::elastic(
-                items.flex_1().min_h_0().w_full(),
-                &list.state,
-                &list.stretch,
-            ))
+        page.child(crate::ui::elastic::elastic(
+            items.flex_1().min_h_0().w_full(),
+            &list.state,
+            &list.stretch,
+        ))
     }
 
     fn phone_task_heading(
@@ -373,11 +405,12 @@ impl CastleApp {
         groups: &[(TaskGroup, usize)],
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+        use gpui_kit::component::menu::DropdownMenu;
         let group = self.tasks.group.clone();
         let name = group.label().to_owned();
         let place = Place::Choice(format!("todo-group-{name}").into());
         let inks = self.brick.inks(&place);
+        let dropdown = self.dropdown();
         let groups = groups.to_vec();
         let app = cx.weak_entity();
         let button = Button::new("phone-task-group")
@@ -403,12 +436,14 @@ impl CastleApp {
                     .child(open.to_string()),
             )
             .child(icon("chevron-down", 16, inks.body))
-            .dropdown_menu_with_anchor(gpui::Anchor::TopLeft, move |mut menu, _, _| {
+            .dropdown_menu_with_anchor(gpui::Anchor::TopLeft, move |menu, window, _| {
+                let mut menu = dropdown.menu(menu, window);
                 for (choice, count) in &groups {
                     let app = app.clone();
                     let choice = choice.clone();
                     menu = menu.item(
-                        PopupMenuItem::new(format!("{}   {count}", choice.label()))
+                        dropdown
+                            .counted(choice.label(), *count)
                             .checked(group.same_filter(&choice))
                             .on_click(move |_, _, cx| {
                                 let _ = app.update(cx, |this, cx| {
@@ -475,10 +510,12 @@ impl CastleApp {
     fn phone_task_empty(&self, query: &str) -> gpui::Div {
         let (title, hint) = empty_message(&self.tasks.group, query);
         div()
+            .debug_selector(|| "phone-task-empty".into())
             .flex_none()
-            .pt_16()
-            .pb_8()
+            .w_full()
+            .py_6()
             .px_8()
+            .text_center()
             .flex()
             .flex_col()
             .items_center()
@@ -486,6 +523,7 @@ impl CastleApp {
             .child(icon("tick-circle", 40, MUTED))
             .child(
                 div()
+                    .w_full()
                     .text_lg()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(TEXT_SECONDARY))

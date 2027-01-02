@@ -101,7 +101,7 @@ impl CastleApp {
             state.room.height
         };
         let capacity = ((length - px(50.)) / size).floor().max(3.) as usize;
-        let along = if length == px(0.) || capacity >= count + 3 {
+        let along = if length == px(0.) || capacity >= count + 2 {
             count
         } else {
             (capacity - 2).min(count)

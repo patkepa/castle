@@ -3,21 +3,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use super::{PackageArgs, Xtask};
 use anyhow::{Context, Result, bail};
 use castle_core::load_castle_configuration;
-use clap::Args;
-
-use super::Xtask;
-
-#[derive(Debug, Args)]
-pub(super) struct PackageArgs {
-    /// Create a zipped distributable.
-    #[arg(long)]
-    make: bool,
-    /// macOS signing identity. Defaults to ad-hoc signing (`-`).
-    #[arg(long, default_value = "-")]
-    identity: String,
-}
 
 #[cfg(not(target_os = "macos"))]
 pub(super) fn install(_: &Xtask, _: Option<String>) -> Result<()> {

@@ -45,7 +45,7 @@ impl Widget for Map {
             }
         };
         let points = map::preview_positions(&pins::markers(data));
-        let dot = px((10. * zoom).clamp(5., 15.));
+        let dot = px(10. * zoom);
         div()
             .flex_1()
             .min_h_0()
@@ -63,7 +63,7 @@ impl Widget for Map {
                             .absolute()
                             .left(gpui::relative(n as f32 / 8.))
                             .h_full()
-                            .w(px(1.))
+                            .w(px(zoom))
                             .bg(gpui::rgba(0xffffff0a))
                     }))
                     .children((1..4).map(|n| {
@@ -71,13 +71,13 @@ impl Widget for Map {
                             .absolute()
                             .top(gpui::relative(n as f32 / 4.))
                             .w_full()
-                            .h(px(1.))
+                            .h(px(zoom))
                             .bg(gpui::rgba(0xffffff0a))
                     }))
                     .when(points.is_empty(), |pane| {
                         pane.flex().justify_center().items_center().child(glyph(
                             "map-marker",
-                            24.,
+                            24. * zoom,
                             MUTED,
                         ))
                     })
@@ -101,7 +101,8 @@ impl Widget for Map {
                     .text_size(px(12. * zoom))
                     .text_color(rgb(QUIET))
                     .truncate()
-                    .child(label),
+                    .line_height(px(17. * zoom))
+                    .child(super::super::CanvasText::new(label, zoom.into())),
             )
     }
     fn mount(

@@ -22,6 +22,17 @@ pub(super) struct CycleAgentThread {
 
 #[derive(Clone, Copy, PartialEq, gpui::Action)]
 #[action(namespace = castle, no_json)]
+pub(super) enum BrowsePeople {
+    Up,
+    Down,
+    Left,
+    Right,
+    First,
+    Last,
+}
+
+#[derive(Clone, Copy, PartialEq, gpui::Action)]
+#[action(namespace = castle, no_json)]
 pub(super) enum BrowseTask {
     Row(isize),
     Column(isize),
@@ -93,6 +104,8 @@ actions!(
 
 pub(crate) fn bind_keys(cx: &mut App) {
     let tasks = Some(TASK_BROWSE_CONTEXT);
+    let people =
+        Some("CastlePeople && !CastleTextInput && !Input && !PopupMenu && !PopoverContent");
     let sidebar_keys = Some(
         "Castle && !CastleTextInput && !Input && !CastleTerminal && !CastleWidget && !PopupMenu",
     );
@@ -251,6 +264,12 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-right", NavigateForward, Some(FOCUS_REGION_CONTEXT)),
         KeyBinding::new("home", PlaylistQueueFirst, Some("CastlePlaylistQueue")),
         KeyBinding::new("end", PlaylistQueueLast, Some("CastlePlaylistQueue")),
+        KeyBinding::new("up", BrowsePeople::Up, people),
+        KeyBinding::new("down", BrowsePeople::Down, people),
+        KeyBinding::new("left", BrowsePeople::Left, people),
+        KeyBinding::new("right", BrowsePeople::Right, people),
+        KeyBinding::new("home", BrowsePeople::First, people),
+        KeyBinding::new("end", BrowsePeople::Last, people),
         KeyBinding::new("up", BrowseTask::Row(-1), tasks),
         KeyBinding::new("down", BrowseTask::Row(1), tasks),
         KeyBinding::new("left", BrowseTask::Column(-1), tasks),

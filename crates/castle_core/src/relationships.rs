@@ -428,7 +428,10 @@ fn build_view(
         }
     }
     categories.sort_by(|left, right| category_cmp(mode, left, right));
-    let dimensions = (1600.0, 1000.0, 800.0, 500.0);
+    // Give both groupings the same space to spread out. The starting rings
+    // keep their radii so a small network still opens as one compact group.
+    let (width, height) = (3200.0, 2000.0);
+    let dimensions = (width, height, width / 2.0, height / 2.0);
     let nodes = layout_nodes(
         &categories,
         people,

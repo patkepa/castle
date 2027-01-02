@@ -36,9 +36,10 @@ refreshes credentials. Signing in affects the shared CLI account.
 to the account’s limits.
 
 Use `/permissions`, the permissions menu in the composer or **Agent settings → Permissions**
-to choose how much access to give Codex or Claude. Change it while the thread
-is idle. The choice applies when you send a message, including a queued
-follow-up. Castle remembers it for that thread, project folder and agent
+to choose how much access to give Codex or Claude. You can change it during a turn.
+The new choice applies to the next turn, including a queued follow-up.
+A running turn and messages that steer it keep their original permissions.
+Stop the turn to end its current access. Castle remembers it for that thread, project folder and agent
 account on this device. New threads and forks start with default permissions.
 
 - **Default permissions** allow edits to project files and sandboxed
@@ -100,7 +101,7 @@ forms are declined. Unsupported callbacks return an error.
     message, you can only choose models from the thread’s agent.
   - **/permissions full** asks for confirmation. **/permissions default**
     restores the usual restrictions. Like the model and effort, this
-    choice applies to the current thread. Change it while the thread is idle.
+    choice applies to the current thread. You can set it while the agent works.
   - **/settings** opens Agent settings, **/diff** shows Changes and
     **/compact** asks the agent to compact the current conversation.
   - **/review** opens the base branch picker. Filter by name and press
@@ -285,10 +286,17 @@ to open it. **⌘J** and **Control + backtick** both toggle the panel.
 Drag its top edge to resize it. Select text and use ⌘C or ⌘V to copy or paste.
 Control-C interrupts a foreground command.
 
-Each checkout has one shell per window. Hiding the panel or switching chats
+Use **+** to open another shell for this checkout. Click a tab or press
+**Ctrl Tab** or **Ctrl Shift Tab** to move between shells. End and Restart
+affect the selected tab. Hiding the panel or switching chats
 keeps its processes and scrollback. Return to that checkout to resume. After
 `exit`, **Restart** opens a fresh shell. Closing the window, ending the
 terminal or removing its worktree closes the session.
+
+Start a local chat draft with `!`, for example `!cargo test`. Choose
+**Run locally** or use the usual send shortcut. The command runs in a
+fresh terminal in the chat’s working folder, even during an agent turn.
+Use one line. The agent doesn’t receive the command or its output.
 
 Commands run with your local shell’s permissions. The agent’s approval rules
 apply only to the agent. Castle keeps terminal output and keystrokes out of
@@ -420,3 +428,11 @@ open Agents and select a disposable checkout. Ask Codex to add a small test
 and run it. Compare the displayed changes with the working tree, interrupt
 a follow-up, then reopen the folder and resume the thread. Repeat with
 Claude. This uses the signed-in ChatGPT and Claude accounts.
+
+### Answering questions
+
+When an agent asks a question, choose a [numbered answer](../DESIGN.md#motion-and-layout)
+or type your own. With the conversation focused, press **1** through **9**
+to choose an option or **0** to write a reply. In the answer field, numbers
+are text. Press **⌘ Return** or **Ctrl Return** to send. Castle collects all
+answers for the request before returning them to the agent.

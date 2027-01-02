@@ -43,6 +43,7 @@ impl CastleApp {
             _ => ("pick-task-group", "Choose group", "folder-close"),
         };
         let app = cx.weak_entity();
+        let dropdown = self.dropdown();
         let field = input.clone();
         let button = Button::new(id)
             .ghost()
@@ -52,7 +53,8 @@ impl CastleApp {
             .tooltip(label)
             .child(icon(glyph, 16, QUIET))
             .dropdown_caret(true)
-            .dropdown_menu(move |menu, _, cx| {
+            .dropdown_menu(move |menu, window, cx| {
+                let menu = dropdown.menu(menu, window);
                 // A library may have thousands of tasks. Collect choices only on open.
                 let Some(app) = app.upgrade() else {
                     return menu;
@@ -67,7 +69,8 @@ impl CastleApp {
                     .fold(menu, |menu, (label, selected, value)| {
                         let field = field.clone();
                         menu.item(
-                            PopupMenuItem::new(label)
+                            dropdown
+                                .item(label)
                                 .checked(selected)
                                 .on_click(move |_, _, cx| field.set_text(&value, cx)),
                         )
@@ -130,8 +133,8 @@ impl CastleApp {
             .flex_col()
             .gap_1()
             .child(schedule_menu(
-                "Repeat",
-                repeat_label(form.recurrence).into(),
+                self.dropdown(),
+                ("Repeat", repeat_label(form.recurrence).into()),
                 form.recurrence,
                 REPEATS,
                 form.busy,
@@ -139,8 +142,8 @@ impl CastleApp {
                 cx,
             ))
             .child(schedule_menu(
-                "Reminder",
-                reminder_label(form.reminder_minutes),
+                self.dropdown(),
+                ("Reminder", reminder_label(form.reminder_minutes)),
                 form.reminder_minutes,
                 REMINDERS,
                 form.busy,
@@ -162,8 +165,8 @@ impl CastleApp {
 }
 
 fn schedule_menu<T: Copy + Eq + 'static, const N: usize>(
-    label: &'static str,
-    value: String,
+    dropdown: crate::ui::controls::Dropdown,
+    (label, value): (&'static str, String),
     current: Option<T>,
     options: [(Option<T>, &'static str); N],
     busy: bool,
@@ -184,21 +187,20 @@ fn schedule_menu<T: Copy + Eq + 'static, const N: usize>(
                 .disabled(busy)
                 .accessibility_label(format!("{label}, {value}"))
                 .label(value)
-                .dropdown_menu(move |menu, _, _| {
+                .dropdown_menu(move |menu, window, _| {
+                    let menu = dropdown.menu(menu, window);
                     options.into_iter().fold(menu, |menu, (choice, title)| {
                         let app = app.clone();
-                        menu.item(
-                            PopupMenuItem::new(title)
-                                .checked(current == choice)
-                                .on_click(move |_, _, cx| {
-                                    let _ = app.update(cx, |this, cx| {
-                                        if let Some(form) = this.editable_task_form() {
-                                            set(form, choice);
-                                            cx.notify();
-                                        }
-                                    });
-                                }),
-                        )
+                        menu.item(dropdown.item(title).checked(current == choice).on_click(
+                            move |_, _, cx| {
+                                let _ = app.update(cx, |this, cx| {
+                                    if let Some(form) = this.editable_task_form() {
+                                        set(form, choice);
+                                        cx.notify();
+                                    }
+                                });
+                            },
+                        ))
                     })
                 }),
         )

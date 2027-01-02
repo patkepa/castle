@@ -304,6 +304,9 @@ impl CastleApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.removal_pending {
+            return;
+        }
         let Some(client) = self.client.clone() else {
             return;
         };

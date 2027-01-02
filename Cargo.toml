@@ -2,6 +2,11 @@
 members = ["crates/*", "xtask"]
 resolver = "2"
 
+# Keep backtraces useful while reducing the debug data emitted for Castle
+# and the GPUI dependency graph on each development and test build.
+[profile.dev]
+debug = "line-tables-only"
+
 [workspace.package]
 edition = "2024"
 rust-version = "1.100"

@@ -224,7 +224,7 @@ fn note_tools_fit_a_short_window_without_resizing_the_page(cx: &mut TestAppConte
             let button = cx.debug_bounds(id).unwrap();
             assert!(before.contains(&button.center()), "{id} {button:?}");
         }
-        library.press("note-ink-size", cx);
+        library.press("note-ink-pen", cx);
         assert!(before.contains(&cx.debug_bounds("Thick").unwrap().center()));
         library.press("note-draw", cx);
     }
@@ -258,7 +258,7 @@ fn hiding_the_note_pencil_stops_drawing_and_keeps_strokes(cx: &mut TestAppContex
 #[gpui::test]
 fn notes_and_calendar_share_each_tools_last_style(cx: &mut TestAppContext) {
     let (library, cx) = open_in_app(&walk(), cx);
-    for action in ["note-draw", "note-ink-ink", "Blue", "note-ink-size", "Thin"] {
+    for action in ["note-draw", "note-ink-ink", "Blue", "note-ink-pen", "Thin"] {
         library.press(action, cx);
     }
     library.app.update(cx, |app, cx| {
@@ -275,7 +275,7 @@ fn notes_and_calendar_share_each_tools_last_style(cx: &mut TestAppContext) {
         "calendar-ink-arrow",
         "calendar-ink-ink",
         "Red",
-        "calendar-ink-size",
+        "calendar-ink-arrow",
         "Thick",
     ] {
         library.press(action, cx);
@@ -566,7 +566,6 @@ fn the_phone_note_has_the_drawing_tools_on_the_screen(cx: &mut TestAppContext) {
         "note-ink-more-ink",
         "note-ink-eraser",
         "note-ink-ink",
-        "note-ink-size",
     ] {
         let button = cx.debug_bounds(id).unwrap_or_else(|| panic!("{id}"));
         assert!(
@@ -593,7 +592,7 @@ fn the_phone_note_has_the_drawing_tools_on_the_screen(cx: &mut TestAppContext) {
             "{id} {bounds:?}"
         );
     }
-    library.press("note-ink-size", cx);
+    library.press("note-ink-pen", cx);
     library.press("Thin", cx);
     library.underline("Last", cx);
     assert_eq!(library.strokes(cx).len(), 1);

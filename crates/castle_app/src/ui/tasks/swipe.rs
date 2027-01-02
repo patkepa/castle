@@ -18,7 +18,7 @@ use gpui::{
 use gpui_kit::component::{
     Selectable,
     button::{Button, ButtonCustomVariant, ButtonVariants},
-    menu::{DropdownMenu, PopupMenuItem},
+    menu::DropdownMenu,
 };
 
 use super::form::quick::date_choices;
@@ -410,19 +410,20 @@ impl CastleApp {
 
     /// Date: a menu of near days, or the full form for any other.
     fn swipe_date_button(&self, task: &Task, cx: &mut Context<Self>) -> impl IntoElement {
+        let dropdown = self.dropdown();
         let app = cx.weak_entity();
         let id = task.id.clone();
         action_button("phone-swipe-date", DATE, cx)
             .accessibility_label(format!("Change the date of {}", task.title))
             .child(action_label("calendar", "Date", TEXT))
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, _| {
                 let today = Local::now().date_naive();
                 let menu = date_choices(today).into_iter().fold(
-                    menu.min_w(px(200.)),
+                    dropdown.menu(menu, window),
                     |menu, (label, date)| {
                         let app = app.clone();
                         let id = id.clone();
-                        menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                        menu.item(dropdown.item(label).on_click(move |_, _, cx| {
                             let _ = app.update(cx, |view, cx| {
                                 view.close_task_swipe(cx);
                                 view.set_phone_task_date(&id, date, label, cx);
@@ -434,17 +435,19 @@ impl CastleApp {
                 let id = id.clone();
                 menu.separator()
                     .item(
-                        PopupMenuItem::new("Pick a date…").on_click(move |_, window, cx| {
-                            let _ = app.update(cx, |view, cx| {
-                                view.close_task_swipe(cx);
-                                view.open_phone_task_detail(
-                                    &id,
-                                    Some(super::phone::DetailRow::Due),
-                                    window,
-                                    cx,
-                                );
-                            });
-                        }),
+                        dropdown
+                            .item("Pick a date…")
+                            .on_click(move |_, window, cx| {
+                                let _ = app.update(cx, |view, cx| {
+                                    view.close_task_swipe(cx);
+                                    view.open_phone_task_detail(
+                                        &id,
+                                        Some(super::phone::DetailRow::Due),
+                                        window,
+                                        cx,
+                                    );
+                                });
+                            }),
                     )
             })
     }

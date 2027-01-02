@@ -116,6 +116,27 @@ impl CastleApp {
     }
 }
 
+/// Shared focus scope and sizing for short creation forms.
+pub(super) fn creation_panel(id: &'static str, width: f32, window: &gpui::Window) -> Stateful<Div> {
+    let viewport = window.viewport_size();
+    afloat(div())
+        .id(id)
+        .debug_selector(move || id.into())
+        .occlude()
+        .tab_group()
+        .w(px(width).min(viewport.width - px(24.)))
+        .max_h(viewport.height - px(36.))
+        .flex()
+        .flex_col()
+        .px(px(PANEL_INSET))
+        .py(px(16.))
+        .gap(px(12.))
+        .font_family(UI_FONT)
+        .text_size(px(UI_SIZE))
+        .line_height(px(UI_LINE))
+        .text_color(rgb(TEXT))
+}
+
 /// The corner of what floats above the page.
 pub(super) const FLOAT_CORNER: Pixels = px(8.);
 

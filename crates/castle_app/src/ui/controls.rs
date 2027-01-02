@@ -1,7 +1,9 @@
 //! Castle's standard GPUI Kit controls. Feature code owns the actions and state.
 
+mod dropdown;
 mod people;
 mod picker;
+pub(super) use dropdown::Dropdown;
 pub(super) use people::PeopleInput;
 pub(super) use picker::{MonthPicker, Picker, month_grid};
 

@@ -9,8 +9,8 @@ use std::{
 
 use anyhow::{Result, bail};
 use castle_runtime::{
-    AppSnapshot, LibrarySession, LibrarySessionOptions, RuntimeEvent, SaveSourceInput,
-    ServiceStatusKind, import_project,
+    AppSnapshot, CreateTaskInput, LibrarySession, LibrarySessionOptions, RuntimeEvent,
+    SaveSourceInput, ServiceStatusKind, TaskFields, import_project,
 };
 
 fn wait_for_snapshot(events: &Receiver<RuntimeEvent>) -> Result<Arc<AppSnapshot>> {
@@ -218,6 +218,50 @@ fn measure_large_project_storage() -> Result<()> {
             tree_size(&cache.join("compiled"))?
         );
     }
+    Ok(())
+}
+
+#[test]
+fn adding_tasks_leaves_unopened_notes_in_the_project() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let source = temp.path().join("source");
+    let folder = source.join("notes");
+    fs::create_dir_all(&folder)?;
+    for i in 0..520 {
+        fs::write(folder.join(format!("note-{i}.md")), format!("# Note {i}\n"))?;
+    }
+    let project = temp.path().join("tasks.castle");
+    import_project(&source, &project)?;
+    let open = || {
+        LibrarySession::spawn(LibrarySessionOptions::new(
+            &project,
+            temp.path(),
+            temp.path().join("cache"),
+        ))
+    };
+    let (session, events) = open();
+    let first = wait_for_snapshot(&events)?;
+    let notes = first.library_root().join("notes");
+    assert_eq!(fs::read_dir(&notes)?.count(), 0);
+    for n in 1..=2 {
+        let start = Instant::now();
+        session.client().create_task(CreateTaskInput {
+            fields: TaskFields {
+                title: "Call tomorrow".into(),
+                ..Default::default()
+            },
+        })?;
+        let snapshot = wait_for_snapshot(&events)?;
+        eprintln!("Task {n} created in {:?}", start.elapsed());
+        assert_eq!(snapshot.tasks.len(), n);
+        assert_eq!(fs::read_dir(&notes)?.count(), 0);
+    }
+    session.shutdown();
+    let (session, events) = open();
+    let reopened = wait_for_snapshot(&events)?;
+    assert_eq!(reopened.tasks.len(), 2);
+    assert!(reopened.note_by_id("notes/note-519").is_some());
+    session.shutdown();
     Ok(())
 }
 

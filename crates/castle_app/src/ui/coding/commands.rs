@@ -38,6 +38,14 @@ impl<'a> LocalCommand<'a> {
     }
 }
 
+/// Markdown images and escaped bangs are ordinary prompts.
+pub(super) fn shell_command(draft: &str) -> Option<&str> {
+    if cfg!(target_os = "ios") || draft.starts_with("![") {
+        return None;
+    }
+    draft.strip_prefix('!').map(str::trim)
+}
+
 /// Only a single Git ref can follow /review. Leave prose and paths alone.
 pub(in crate::ui) fn branch_query(text: &str) -> Option<&str> {
     let query = text.strip_prefix(REVIEW)?.strip_prefix(' ')?.trim_start();

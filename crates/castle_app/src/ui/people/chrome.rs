@@ -33,9 +33,6 @@ impl CastleApp {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.people.browser = choice;
                     this.people.auto_fit = true;
-                    if choice != Browser::Graph {
-                        this.people.set_grouping("known_from");
-                    }
                     cx.notify();
                 }));
             self.on_choice(button, browser == choice)
@@ -119,6 +116,12 @@ impl CastleApp {
                 .focus_visible(|choice| choice.bg(rgb(LINE)))
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.people.grouping == key {
+                        return;
+                    }
+                    if this.selected_person().is_none() {
+                        this.clear_person_selection();
+                    }
                     this.people.set_grouping(key);
                     cx.notify();
                 }))
@@ -148,20 +151,60 @@ impl CastleApp {
                 this.people.filter_revision += 1;
                 cx.notify();
             }));
+        let mut counts = HashMap::new();
+        for person in view.nodes.iter().filter(|node| node.kind == Kind::Person) {
+            for id in &person.category_ids {
+                *counts.entry(id.as_str()).or_insert(0) += 1;
+            }
+        }
         let groups = view.categories.iter().map(|category| {
-            let people = view.nodes.iter().filter(|node| {
-                node.kind == Kind::Person && node.category_ids.contains(&category.id)
-            });
             let key = category.id.clone();
-            self.sidebar_filter(
-                SharedString::from(format!("people-filter-{key}")),
-                category.label.clone(),
-                Some(people.count()),
-                !self.people.excluded.contains(&key),
-            )
-            .on_change(self.changes_people(cx, move |people| {
-                toggle(&mut people.excluded, &key);
-            }))
+            let check = self
+                .sidebar_filter(
+                    SharedString::from(format!("people-filter-{key}")),
+                    category.label.clone(),
+                    Some(counts.get(key.as_str()).copied().unwrap_or_default()),
+                    !self.people.excluded.contains(&key),
+                )
+                .on_change(self.changes_people(cx, move |people| {
+                    toggle(&mut people.excluded, &key);
+                }));
+            let only = category.id.clone();
+            let row = SharedString::from(format!("people-group-{only}"));
+            div()
+                .group(row.clone())
+                .flex()
+                .items_center()
+                .w_full()
+                .child(check.flex_1().min_w_0())
+                .child(
+                    self.revealed(row).child(
+                        super::super::controls::stone_button(
+                            SharedString::from(format!("people-only-{only}")),
+                            cx,
+                        )
+                        .accessibility_label(format!("Show only {}", category.label))
+                        .h(self.metrics().sidebar_row)
+                        .child("Only")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let Some(library) = this.library_state.snapshot() else {
+                                return;
+                            };
+                            let Some(view) = this.people_view(library) else {
+                                return;
+                            };
+                            this.people.excluded = view
+                                .categories
+                                .iter()
+                                .filter(|c| c.id != only)
+                                .map(|c| c.id.clone())
+                                .collect();
+                            this.people.filter_revision += 1;
+                            this.people.auto_fit = true;
+                            cx.notify();
+                        })),
+                    ),
+                )
         });
         let groups = groups.collect();
         let selected = self.people.selected.as_ref();
@@ -226,7 +269,7 @@ pub(super) struct Filters {
     pub groupings: [Stateful<Div>; 2],
     /// Shows or hides every group.
     pub all: Stateful<Div>,
-    pub groups: Vec<Checkbox>,
+    pub groups: Vec<Div>,
     /// What a graph shows besides the people.
     pub lines: Option<[Checkbox; 4]>,
 }

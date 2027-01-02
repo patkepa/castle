@@ -3,13 +3,12 @@ use crate::{
     theme::*,
     ui::{
         CastleApp,
-        actions::ToggleSidebar,
         brick::{self, Brick},
         icons::icon,
     },
 };
 use gpui::{
-    Action, AnyElement, App, ClickEvent, Div, ElementId, SharedString, Window, div, prelude::*, px,
+    AnyElement, App, ClickEvent, Div, ElementId, SharedString, Window, div, prelude::*, px,
 };
 use gpui_kit::component::button::{Button, ButtonVariants};
 
@@ -111,38 +110,34 @@ pub(in crate::ui) fn text_action(
 
 impl RenderOnce for TopBar {
     fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
-        let leading = match self.back {
-            Some((label, on_click)) => {
-                let plain = label.is_empty() || label == "Back";
-                let spoken = if plain {
-                    "Back".to_owned()
-                } else {
-                    format!("Back to {label}")
-                };
-                Button::new("phone-top-bar-back")
-                    .ghost()
-                    .h(px(44.))
-                    .rounded(brick::CORNER)
-                    .accessibility_label(spoken)
-                    .max_w(px(116.))
-                    .px_2()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(icon("chevron-left", 14, QUIET))
-                            .child(div().truncate().child(if plain {
-                                SharedString::from("Back")
-                            } else {
-                                label
-                            })),
-                    )
-                    .on_click(on_click)
-            }
-            None => icon_action("phone-top-bar-menu", "menu", "Menu")
-                .on_click(|_, window, cx| window.dispatch_action(ToggleSidebar.boxed_clone(), cx)),
-        };
+        let leading = self.back.map(|(label, on_click)| {
+            let plain = label.is_empty() || label == "Back";
+            let spoken = if plain {
+                "Back".to_owned()
+            } else {
+                format!("Back to {label}")
+            };
+            Button::new("phone-top-bar-back")
+                .ghost()
+                .h(px(44.))
+                .rounded(brick::CORNER)
+                .accessibility_label(spoken)
+                .max_w(px(116.))
+                .px_2()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(icon("chevron-left", 14, QUIET))
+                        .child(div().truncate().child(if plain {
+                            SharedString::from("Back")
+                        } else {
+                            label
+                        })),
+                )
+                .on_click(on_click)
+        });
         let insets = window.insets();
         let tile = || self.brick.slab().flex_none().h_full().flex().items_center();
         div()
@@ -151,7 +146,7 @@ impl RenderOnce for TopBar {
             .mb(px(brick::GAP))
             .flex()
             .gap(px(brick::GAP))
-            .child(tile().child(leading))
+            .children(leading.map(|button| tile().child(button)))
             .child(
                 self.brick
                     .slab()

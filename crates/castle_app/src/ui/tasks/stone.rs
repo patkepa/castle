@@ -70,8 +70,11 @@ pub(in crate::ui) fn status_choice(status: TaskStatus) -> Div {
         .child(readable_status(status))
 }
 
-pub(super) fn status_item(status: TaskStatus) -> PopupMenuItem {
-    PopupMenuItem::element(move |_, _| status_choice(status))
+pub(super) fn status_item(
+    status: TaskStatus,
+    dropdown: crate::ui::controls::Dropdown,
+) -> PopupMenuItem {
+    PopupMenuItem::element(move |_, _| dropdown.row().child(status_choice(status)))
         .accessibility_label(readable_status(status))
 }
 

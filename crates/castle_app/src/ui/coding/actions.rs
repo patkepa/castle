@@ -171,6 +171,11 @@ impl CastleApp {
         if thread.picking(cx) || thread.folder.is_none() || thread.waiting() || thread.repo.action {
             return;
         }
+        #[cfg(not(target_os = "ios"))]
+        if let Some(command) = commands::shell_command(&thread.draft.read(cx).value()) {
+            self.run_chat_command(command, window, cx);
+            return;
+        }
         let key = thread.key();
         if thread.busy() {
             self.code_followup(false, window, cx);
@@ -226,6 +231,17 @@ impl CastleApp {
         }
         let key = t.key();
         let text = t.draft.read(cx).value();
+        #[cfg(not(target_os = "ios"))]
+        if let Some(command) = commands::shell_command(&text) {
+            self.run_chat_command(command, window, cx);
+            return;
+        }
+        if let Some(LocalCommand::Setting(settings::Setting::Permissions, query)) =
+            LocalCommand::parse(text.trim())
+        {
+            self.submit_setting(settings::Setting::Permissions, query, window, cx);
+            return;
+        }
         if t.git_command(text.trim()) || LocalCommand::parse(text.trim()).is_some() {
             t.notice = Some("Wait for this turn to finish before running a slash command.".into());
             cx.notify();
@@ -743,6 +759,7 @@ impl CastleApp {
         &mut self,
         e: &KeyDownEvent,
         visible_approval: Option<(Key, u64)>,
+        visible_question: Option<(Key, u64, usize)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -753,6 +770,37 @@ impl CastleApp {
         let key = t.key();
         let n = self.coding.threads.len();
         match k.key.as_str() {
+            "enter" if command && !e.is_held && t.answer.focus_handle(cx).is_focused(window) => {
+                let Some(target) = visible_question else {
+                    return;
+                };
+                self.answer_code(target, None, window, cx);
+            }
+            digit
+                if digit.len() == 1
+                    && digit.as_bytes()[0].is_ascii_digit()
+                    && !k.modifiers.modified()
+                    && !e.is_held
+                    && t.page_focus.is_focused(window) =>
+            {
+                let Some(target) = visible_question else {
+                    return;
+                };
+                let Some(pending) = t.questions.front().filter(|q| {
+                    (key, q.request, q.answers.len()) == target && t.approvals.is_empty()
+                }) else {
+                    return;
+                };
+                let Some(question) = pending.questions.get(target.2) else {
+                    return;
+                };
+                let number = usize::from(digit.as_bytes()[0] - b'0');
+                if number == 0 {
+                    window.focus(&t.answer.focus_handle(cx), cx);
+                } else if let Some((label, _)) = question.options.get(number - 1) {
+                    self.answer_code(target, Some(label.clone()), window, cx);
+                }
+            }
             "n" if command && k.modifiers.shift => self.new_thread(window, cx),
             "[" if command && k.modifiers.shift => {
                 self.select_thread((self.coding.selected + n - 1) % n, window, cx)

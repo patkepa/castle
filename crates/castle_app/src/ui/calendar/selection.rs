@@ -51,10 +51,7 @@ impl Selection {
     }
 
     pub(super) fn at(spot: Spot) -> Self {
-        Self {
-            anchor: spot,
-            pointer: spot,
-        }
+        Self::between(spot, spot)
     }
 
     pub(super) fn pointer(self) -> Spot {

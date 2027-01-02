@@ -91,8 +91,8 @@ impl CastleApp {
         cx.notify();
     }
 
-    /// Opens or closes the menu from the top bar's menu orb.
-    pub(in crate::ui) fn toggle_phone_menu_from_top(
+    /// The sidebar shortcut offers every destination, including pinned tabs.
+    pub(in crate::ui) fn toggle_phone_destinations(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -291,7 +291,7 @@ impl CastleApp {
         menu: MoreMenu,
         cx: &mut Context<Self>,
     ) -> Div {
-        // From the top bar it lists every tab; from "More", those past the bar.
+        // From the keyboard it lists every tab; from "More", those past the bar.
         let (title, tabs) = if menu.from_top {
             ("Go to", &phone.order[..])
         } else {

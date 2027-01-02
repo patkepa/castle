@@ -78,9 +78,22 @@ impl CastleApp {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let blank = thread.draft.read(cx).value().is_empty();
+        let text = thread.draft.read(cx).value();
+        let blank = text.is_empty();
+        let command = super::commands::shell_command(&text);
         let empty = thread.picking(cx) || thread.message_text(cx).is_empty();
-        let action = if thread.busy() {
+        let action = if let Some(command) = command {
+            let disabled = command.is_empty()
+                || thread.place().is_none()
+                || thread.repo.action
+                || !matches!(thread.activity, Activity::Idle | Activity::Working);
+            tool("code-run-command")
+                .debug_selector(|| "code-run-command".into())
+                .label("Run locally")
+                .tooltip("Run in a new terminal with your shell permissions")
+                .disabled(disabled)
+                .on_click(cx.listener(|app, _, window, cx| app.send_code(window, cx)))
+        } else if thread.busy() {
             self.code_stop(thread, cx)
         } else {
             let still = empty || thread.folder.is_none() || self.chooser_open || thread.repo.action;
@@ -110,42 +123,48 @@ impl CastleApp {
         let actions = row()
             .gap_1()
             .justify_end()
-            .when(thread.activity == Activity::Working, |r| {
-                let newline = self.coding.newline_on_enter();
-                let short = width - 2. * inset < 640.;
-                r.child(
-                    tool("code-queue")
-                        .debug_selector(|| "code-queue".into())
-                        .label(if short {
-                            "Queue"
-                        } else if newline {
-                            "Queue for later"
-                        } else {
-                            "Queue for later  ↵"
-                        })
-                        .accessibility_label("Queue for later")
-                        .tooltip(if newline {
-                            "Send after this turn"
-                        } else {
-                            "Send after this turn (Return)"
-                        })
-                        .disabled(empty)
-                        .on_click(
-                            cx.listener(|app, _, window, cx| app.code_followup(false, window, cx)),
-                        ),
-                )
-                .child(
-                    tool("code-steer")
-                        .debug_selector(|| "code-steer".into())
-                        .label(if short { "Steer" } else { "Steer now  ⌘↵" })
-                        .accessibility_label("Steer now")
-                        .tooltip("Send a correction now (⌘Return)")
-                        .disabled(empty || thread.steering.is_some())
-                        .on_click(
-                            cx.listener(|app, _, window, cx| app.code_followup(true, window, cx)),
-                        ),
-                )
+            .when(thread.busy() && command.is_some(), |r| {
+                r.child(self.code_stop(thread, cx))
             })
+            .when(
+                thread.activity == Activity::Working && command.is_none(),
+                |r| {
+                    let newline = self.coding.newline_on_enter();
+                    let short = width - 2. * inset < 640.;
+                    r.child(
+                        tool("code-queue")
+                            .debug_selector(|| "code-queue".into())
+                            .label(if short {
+                                "Queue"
+                            } else if newline {
+                                "Queue for later"
+                            } else {
+                                "Queue for later  ↵"
+                            })
+                            .accessibility_label("Queue for later")
+                            .tooltip(if newline {
+                                "Send after this turn"
+                            } else {
+                                "Send after this turn (Return)"
+                            })
+                            .disabled(empty)
+                            .on_click(cx.listener(|app, _, window, cx| {
+                                app.code_followup(false, window, cx)
+                            })),
+                    )
+                    .child(
+                        tool("code-steer")
+                            .debug_selector(|| "code-steer".into())
+                            .label(if short { "Steer" } else { "Steer now  ⌘↵" })
+                            .accessibility_label("Steer now")
+                            .tooltip("Send a correction now (⌘Return)")
+                            .disabled(empty || thread.steering.is_some())
+                            .on_click(cx.listener(|app, _, window, cx| {
+                                app.code_followup(true, window, cx)
+                            })),
+                    )
+                },
+            )
             .children(self.dictation_button("code-dictate", thread.draft.focus_handle(cx), cx))
             .child(action);
         // Wrap permissions and the send controls together in a narrow chat.
@@ -185,6 +204,11 @@ impl CastleApp {
             .pt(px(16.))
             .pb(px(8.))
             .children(self.code_extras(thread, window, cx))
+            .when(command.is_some(), |panel| {
+                panel.child(
+                    caption("Local command · Uses your shell permissions").text_color(rgb(WAITING)),
+                )
+            })
             .child(
                 div()
                     .relative()

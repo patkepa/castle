@@ -2,7 +2,7 @@ use super::{presentation::Shape, *};
 use crate::ui::motion::advance_frame;
 use castle_app::SessionLauncher;
 use castle_runtime::{LibrarySession, LibrarySessionOptions, RuntimeEvent};
-use gpui::{Modifiers, TestAppContext, VisualTestContext, size};
+use gpui::{Focusable, Modifiers, TestAppContext, VisualTestContext, size};
 use gpui_kit::test::TestWindowExt;
 use std::{fs, path::Path, time::Duration};
 
@@ -59,6 +59,154 @@ fn add_person(folder: &Path, id: &str, name: &str, group: &str, extra: &str) {
         folder.join(format!("{id}.md")),
         format!("---\ntype: person\nschema_version: 1\nid: person_{id}\nname: {name}\nalignment: [friend]\nrelation: positive\nknown_from: [{group}]\nlocation: unknown\ntags: [relationship]\n{extra}---\n\n# {name}\n"),
     ).unwrap();
+}
+
+#[gpui::test]
+fn keyboard_follows_visible_people_and_respects_tree_and_search(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("library/people");
+    fs::create_dir_all(&folder).unwrap();
+    add_person(&folder, "beta", "Beta", "work", "");
+    add_person(&folder, "alpha", "Alpha", "work", "");
+    let (app, cx, _session) = open(cx, dir.path());
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.people.mode = Mode::Split;
+            app.people.browser = Browser::List;
+            app.focus_shell(window, cx);
+            cx.notify();
+        });
+        window.render_frame(cx);
+    });
+    let selected = |cx: &VisualTestContext| app.read_with(cx, |app, _| app.people.selected.clone());
+    cx.simulate_keystrokes("down");
+    assert_eq!(selected(cx).as_deref(), Some("person:person_alpha"));
+    cx.simulate_keystrokes("end down");
+    assert_eq!(selected(cx).as_deref(), Some("person:person_beta"));
+    app.update(cx, |app, cx| {
+        app.people.browser = Browser::Tree;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| {
+        let view = app
+            .people_view(app.library_state.snapshot().unwrap())
+            .unwrap();
+        let index = RelationshipIndex::new(view, true, None);
+        let matches = view.nodes.iter().map(|n| n.id.as_str()).collect();
+        let rows = app.people.hierarchy(&index, &matches, false);
+        let current = app.people.selected_row(&rows).unwrap();
+        assert_eq!(rows[current].node.label, "Beta");
+    });
+    cx.simulate_keystrokes("home");
+    let group = selected(cx);
+    assert!(group.is_some());
+    cx.simulate_keystrokes("left down");
+    assert_eq!(selected(cx), group);
+    cx.simulate_keystrokes("right right");
+    assert_ne!(selected(cx), group);
+    cx.simulate_keystrokes("left");
+    assert_eq!(selected(cx), group);
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.people
+                .search
+                .update(cx, |input, cx| input.set_text("Beta", cx));
+            window.focus(&app.people.search.focus_handle(cx), cx);
+            cx.notify();
+        });
+        window.render_frame(cx);
+    });
+    cx.simulate_keystrokes("end");
+    assert_eq!(selected(cx), group);
+    cx.update(|window, cx| app.update(cx, |app, cx| app.focus_shell(window, cx)));
+    cx.simulate_keystrokes("end");
+    assert_eq!(selected(cx).as_deref(), Some("person:person_beta"));
+    app.update(cx, |app, cx| {
+        app.people.search.update(cx, |input, cx| input.clear(cx));
+        app.set_people_mode(Mode::Graph, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("up");
+    assert_eq!(selected(cx).as_deref(), Some("person:person_alpha"));
+}
+
+#[gpui::test]
+fn remove_person_requires_confirmation_and_can_be_restored(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("library/people");
+    fs::create_dir_all(&folder).unwrap();
+    add_person(&folder, "ada", "Ada", "family", "");
+    let (app, cx, session) = open(cx, dir.path());
+    let client = session.client();
+    let note_id = app.update(cx, |app, cx| {
+        app.client = Some(client.clone());
+        app.people.mode = Mode::Split;
+        app.select_relationship("person:person_ada", cx);
+        app.selected_person().unwrap().note_id.clone()
+    });
+    let original = client.read_source(note_id.clone()).unwrap().markdown;
+    for answer in ["Cancel", "Move to Trash"] {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("person-remove", cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer(answer);
+        cx.run_until_parked();
+        if answer == "Cancel" {
+            assert!(client.read_source(note_id.clone()).is_ok());
+            assert!(app.read_with(cx, |app, _| app.selected_person().is_some()));
+        }
+    }
+    assert!(client.read_source(note_id.clone()).is_err());
+    assert!(app.read_with(cx, |app, _| app.people.selected.is_none()));
+    let trash = client.trash_items().unwrap();
+    assert_eq!(trash.len(), 1);
+    client.restore_trash_item(trash[0].id.clone()).unwrap();
+    assert_eq!(client.read_source(note_id).unwrap().markdown, original);
+}
+
+#[gpui::test]
+fn graph_fits_people_dragged_beyond_the_old_plane(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("library/people");
+    fs::create_dir_all(&folder).unwrap();
+    add_person(&folder, "ada", "Ada", "family", "");
+    let (app, cx, _session) = open(cx, dir.path());
+    app.update(cx, |app, _| {
+        let view = app
+            .people_view(app.library_state.snapshot().unwrap())
+            .unwrap();
+        let (width, height) = (view.width, view.height);
+        let people = &mut app.people;
+        let (x, y) = people.simulation.position("root:owner").unwrap();
+        assert_eq!((x, y), (width / 2., height / 2.));
+        let id = "person:person_ada";
+        people.zoom = 1.;
+        people.drag = Some(GraphDrag {
+            start: Point::default(),
+            target: DragTarget::Node {
+                id: id.into(),
+                x,
+                y,
+            },
+        });
+        people.move_graph_drag(point(px(1200.), px(750.)), width, height);
+        people.drag = None;
+        assert_eq!(people.pins[id], (x + 1200., y + 750.));
+        people.pins.insert("root:owner".into(), (0., 0.));
+        assert!(people.fit_graph());
+        let viewport = people.graph_scroll.bounds();
+        for &(x, y) in people.pins.values() {
+            let at = viewport.origin
+                + people.graph_origin
+                + point(px(x * people.zoom), px(y * people.zoom));
+            assert!(viewport.contains(&at));
+        }
+    });
 }
 
 #[gpui::test]
@@ -163,7 +311,9 @@ fn settled_edges_replay_until_geometry_style_or_camera_changes(cx: &mut TestAppC
         app.update(cx, |app, _| {
             app.people.auto_fit = false;
             app.people.zoom = 0.38;
-            app.people.graph_origin = point(px(80.), px(60.));
+            let (x, y) = app.people.simulation.position("root:owner").unwrap();
+            app.people.graph_origin = app.people.graph_scroll.bounds().size.center()
+                - point(px(x * app.people.zoom), px(y * app.people.zoom));
         });
         window.draw(cx).clear(cx);
         let initial = presentation::EDGE_PAINTS.get();
@@ -422,9 +572,10 @@ fn measure_people_graph(cx: &mut TestAppContext) {
                     } else {
                         0.
                     };
+                    let (x, y) = app.people.simulation.position("root:owner").unwrap();
                     app.people.graph_origin = point(
-                        viewport.width / 2. - px(780. * zoom) + px(offset),
-                        viewport.height / 2. - px(500. * zoom),
+                        viewport.width / 2. - px(x * zoom) + px(offset),
+                        viewport.height / 2. - px(y * zoom),
                     );
                 });
                 let start = Instant::now();
@@ -442,5 +593,29 @@ fn measure_people_graph(cx: &mut TestAppContext) {
                 timings[timings.len() * 9 / 10]
             );
         }
+    });
+}
+
+#[gpui::test]
+fn grouping_remembers_filters_across_views_but_not_projects(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("library/people");
+    fs::create_dir_all(&folder).unwrap();
+    add_person(&folder, "test", "Test", "work", "");
+    let (app, cx, _session) = open(cx, dir.path());
+    app.update(cx, |app, cx| {
+        app.people.excluded.insert("work".into());
+        app.people.set_grouping("relation");
+        assert!(app.people.excluded.is_empty());
+        app.people.excluded.insert("positive".into());
+        app.set_people_mode(Mode::Split, cx);
+        assert_eq!(app.people.grouping, "relation");
+        app.people.set_grouping("known_from");
+        assert!(app.people.excluded.contains("work"));
+        app.people.set_grouping("relation");
+        assert!(app.people.excluded.contains("positive"));
+        app.people.reset(cx);
+        app.people.set_grouping("relation");
+        assert!(app.people.excluded.is_empty());
     });
 }

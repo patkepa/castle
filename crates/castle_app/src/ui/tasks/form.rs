@@ -180,7 +180,9 @@ impl TaskForm {
                     .label(label)
                     .with_cursor(Some(app.brick.clone()));
                 input.set_plain(
-                    (quick && quick::PLAIN.contains(&index)) || (creating && index == 0),
+                    (quick && quick::PLAIN.contains(&index))
+                        || (index == 0
+                            && (creating || mode == FormMode::Inline(InspectorField::Title))),
                 );
                 input.set_text(&original[index], cx);
                 input

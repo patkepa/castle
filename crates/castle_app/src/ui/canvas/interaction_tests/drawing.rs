@@ -48,7 +48,7 @@ fn floating_tools_draw_over_cards_and_edges_and_save_in_board_coordinates(cx: &m
     click(cx, "canvas-pen");
     click(cx, "canvas-ink");
     click(cx, "Blue");
-    click(cx, "canvas-size");
+    click(cx, "canvas-pen");
     assert!(cx.debug_bounds("Blue").is_none());
     click(cx, "Thick");
     cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
@@ -166,7 +166,6 @@ fn check_floating_tools(
         "canvas-pen",
         "canvas-eraser",
         "canvas-ink",
-        "canvas-size",
         "Red",
         "ink-wheel",
     ] {
@@ -177,7 +176,7 @@ fn check_floating_tools(
     for id in ["ink-wheel-disk", "ink-brightness", "ink-save-color"] {
         check(cx, id);
     }
-    click(cx, "canvas-size");
+    click(cx, "canvas-pen");
     for id in ["Extra thin", "Thin", "Medium", "Thick", "Extra thick"] {
         check(cx, id);
     }
@@ -217,7 +216,7 @@ fn touch_adjusts_the_wheel_and_size_without_drawing_on_the_board(cx: &mut TestAp
     let before = data(&app, cx);
     click(cx, "canvas-eraser");
     click(cx, "canvas-pen");
-    click(cx, "canvas-size");
+    click(cx, "canvas-pen");
     click(cx, "Extra thin");
     click(cx, "canvas-ink");
     // The wheel preserves brightness. Start with a full-brightness swatch.
@@ -1411,7 +1410,7 @@ fn shared_laser_expires_from_presence_without_a_board_edit(cx: &mut TestAppConte
     click(cx, "ink-laser");
     click(cx, "canvas-ink");
     click(cx, "Green");
-    click(cx, "canvas-size");
+    click(cx, "canvas-more-ink");
     click(cx, "Thick");
     cx.simulate_keystrokes("p z");
     drag(cx, start, end);
