@@ -495,6 +495,48 @@ Castle saves the color in a YAML comment so earlier format 5 clients can open
 the project and show the event in its default color. Removing comments in
 another Markdown editor also clears the color.
 
+### External calendars
+
+In **Calendar**, open **Calendars** on Mac or iPad, or tap the link icon on
+iPhone. Select **Choose calendars** and allow Full Access when prompted.
+[Apple requires this permission](https://developer.apple.com/documentation/eventkit/accessing-the-event-store)
+to read events. Castle only reads events from calendars you check in
+the [Brick picker](../../DESIGN.md#calendar-colors).
+
+For [Microsoft Teams meetings](https://support.microsoft.com/en-us/teams/meetings/schedule-a-meeting-in-microsoft-teams),
+select the Outlook calendar for the account you use in Teams. If your
+account is missing, choose **Add account**.
+On Mac, open **Internet Accounts** in System Settings. On iPhone or iPad,
+go to **Settings → Apps → Calendar → Calendar Accounts → Add Account**.
+Choose **Microsoft Exchange**, sign in and turn on **Calendars**.
+Your organization must allow the account to sync with Apple Calendar.
+Google, iCloud, CalDAV and subscribed calendars in Apple Calendar work too.
+
+Return to Castle and refresh the list. Open a meeting to see its time,
+calendar and location. A **Join** button appears for recognized Teams,
+Google Meet and Zoom links. Make changes in the original calendar.
+
+To hide events temporarily, press the [calendar’s row](../../docs/screenshots/calendar-visibility.png)
+below the mini-month on Mac or iPad. On any device, open **External calendars** and press the eye
+beside a connected calendar. The crossed-out eye means the calendar is
+hidden. Press it again to bring the events back. Uncheck the calendar to
+disconnect it, or use **Disconnect all**. Device accounts stay intact.
+
+If Castle loses access, the [status above the grid](../../docs/screenshots/calendar-health-phone.png)
+offers a way to restore permission, retry the read or
+[review unavailable calendars](../../docs/screenshots/calendar-unavailable-phone.png).
+Check that the account still has Calendars enabled and refresh
+before forgetting a missing calendar. Other calendars stay connected.
+
+Castle remembers connected and hidden calendar IDs for this project on this
+device. It reads events only for visible calendars and refreshes while open
+and when you return. Events stay out of the project, search index and Castle sync.
+
+Preview the picker on [Mac](../../docs/screenshots/calendar-external-mac.png),
+[iPad](../../docs/screenshots/calendar-external-ipad.png) and
+[iPhone](../../docs/screenshots/calendar-external-phone.png), or see
+[Teams meeting details](../../docs/screenshots/calendar-teams.png).
+
 ### Adjusting hour spacing
 
 In **Day** or **Week**, pinch two fingers together over the hours to see

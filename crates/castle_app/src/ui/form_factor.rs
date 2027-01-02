@@ -164,6 +164,8 @@ const PHONE_METRICS: Metrics = Metrics {
 /// Behaviour that differs between layouts.
 #[derive(Debug)]
 pub(in crate::ui) struct Policy {
+    /// macOS provides a direct link to its Internet Accounts pane.
+    pub opens_internet_accounts: bool,
     /// Batch derived work and solo updates while keeping direct input responsive.
     pub batch_updates: bool,
     pub remote_agents: bool,
@@ -198,6 +200,7 @@ pub(in crate::ui) struct Policy {
 }
 
 const DESKTOP_POLICY: Policy = Policy {
+    opens_internet_accounts: true,
     batch_updates: false,
     remote_agents: false,
     hover_actions: true,
@@ -216,6 +219,7 @@ const DESKTOP_POLICY: Policy = Policy {
 };
 
 const TABLET_POLICY: Policy = Policy {
+    opens_internet_accounts: false,
     batch_updates: true,
     remote_agents: true,
     hover_actions: false,
@@ -229,6 +233,7 @@ const TABLET_POLICY: Policy = Policy {
 };
 
 const PHONE_POLICY: Policy = Policy {
+    opens_internet_accounts: false,
     batch_updates: true,
     remote_agents: true,
     hover_actions: false,

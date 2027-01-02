@@ -4,6 +4,17 @@ fn main() {
         Ok("ios" | "macos")
     ) {
         build_dictation();
+        println!("cargo:rerun-if-changed=platform/calendars.m");
+        println!("cargo:rustc-link-lib=framework=EventKit");
+        let mut calendars = cc::Build::new();
+        if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+            calendars.flag("-mmacosx-version-min=13.0");
+        }
+        calendars
+            .file("platform/calendars.m")
+            .flag("-fobjc-arc")
+            .flag("-fblocks")
+            .compile("castle_calendars");
         println!("cargo:rerun-if-changed=platform/ink_text.m");
         println!("cargo:rustc-link-lib=framework=Vision");
         cc::Build::new()
@@ -43,7 +54,7 @@ fn main() {
     // Rust's default macOS deployment target can leave Swift Concurrency
     // linked as @rpath/libswift_Concurrency.dylib for the dictation bridge.
     println!("cargo:rustc-link-arg-bin=castle-app=-Wl,-rpath,/usr/lib/swift");
-    // Also supply the usage description to unbundled `cargo xtask dev` builds.
+    // Also supply the usage descriptions to unbundled `cargo xtask dev` builds.
     println!("cargo:rerun-if-changed=platform/macos/dictation.plist");
     println!(
         "cargo:rustc-link-arg-bin=castle-app=-Wl,-sectcreate,__TEXT,__info_plist,{}/platform/macos/dictation.plist",

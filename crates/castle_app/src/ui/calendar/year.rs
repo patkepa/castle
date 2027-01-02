@@ -28,7 +28,15 @@ impl CastleApp {
     ) -> AnyElement {
         let busy = NaiveDate::from_ymd_opt(year, 1, 1)
             .zip(NaiveDate::from_ymd_opt(year, 12, 31))
-            .map(|(first, last)| busy_days(&library.calendar_events, &library.tasks, first, last))
+            .map(|(first, last)| {
+                busy_days(
+                    &library.calendar_events,
+                    self.connections.events(),
+                    &library.tasks,
+                    first,
+                    last,
+                )
+            })
             .unwrap_or_default();
         self.beside_ink_tools(Page::Calendar, div())
             .id("calendar-year-grid")

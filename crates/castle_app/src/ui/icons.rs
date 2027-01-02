@@ -204,6 +204,14 @@ const SHAPES: &[(&str, &str)] = &[
         r##"<mask id="m"><path fill="#fff" d="M0 0h14v14H0z"/><circle cx="4.700" cy="4.900" r="1.300" fill="#000"/><path fill="#000" d="M2.500 11.500 5.700 8l1.600 1.600L9.700 6.500l2.300 3.200v1.800z"/></mask><rect x="1" y="1.500" width="12" height="11" rx="1.500" mask="url(#m)"/>"##,
     ),
     (
+        "shape/eye",
+        r##"<path d="M.9 7Q3.5 2.8 7 2.8T13.1 7Q10.5 11.2 7 11.2T.9 7Z" fill="none" stroke="#fff" stroke-width="1.4"/><circle cx="7" cy="7" r="2.1"/>"##,
+    ),
+    (
+        "shape/eye-off",
+        r##"<path d="M2 2l10 10M4.6 3.4Q2.5 4.4.9 7Q3.5 11.2 7 11.2q1.4 0 2.4-.6M6.7 2.8H7q3.5 0 6.1 4.2l-1.6 2" fill="none" stroke="#fff" stroke-linecap="round" stroke-width="1.4"/>"##,
+    ),
+    (
         "shape/link",
         r##"<path d="M6.200 3.900 7.600 2.500a2.750 2.750 0 0 1 3.900 3.900l-1.400 1.400M7.800 10.100 6.400 11.500a2.750 2.750 0 0 1-3.900-3.900l1.400-1.400M5.200 8.800l3.600-3.600" fill="none" stroke="#fff" stroke-width="1.700"/>"##,
     ),

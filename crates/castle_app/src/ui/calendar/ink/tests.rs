@@ -214,6 +214,195 @@ impl Page<'_> {
 }
 
 #[gpui::test]
+fn connected_calendar_entries_open_read_only_and_disconnect_without_editing_the_project(
+    cx: &mut TestAppContext,
+) {
+    let project = Project::new();
+    for (layout, width) in [
+        (FormFactor::Desktop, 1280.),
+        (FormFactor::Tablet, 768.),
+        (FormFactor::Phone, 375.),
+    ] {
+        project.open(cx, layout, width, 820., |page| {
+            page.cx.simulate_accessibility_activation();
+            page.click("calendar-connections");
+            assert!(page.shows("calendar-dialog"));
+            assert!(page.shows("calendar-allow"));
+            page.click("calendar-setup");
+            assert!(!page.shows("calendar-allow"));
+            page.cx.update(|window, _| {
+                let tree = window.debug_a11y_tree_json().unwrap();
+                assert!(tree.contains("Choose Microsoft Exchange"));
+            });
+            page.click("calendar-setup");
+            page.click("calendar-allow");
+            page.cx.simulate_keystrokes("tab");
+            page.cx.update(|window, _| {
+                let tree = window.debug_a11y_tree_json().unwrap();
+                assert!(tree.contains("Exchange, Design team, Blue"));
+                assert!(crate::ui::brick::tests::white(window).is_empty());
+            });
+            page.click("calendar-option-0");
+            page.click("calendar-done");
+            assert!(!page.shows("calendar-dialog"));
+            let key = page.app.read_with(page.cx, |app, _| {
+                app.connections
+                    .events()
+                    .iter()
+                    .find(|e| e.title == "Studio review")
+                    .unwrap()
+                    .key
+                    .clone()
+            });
+            let entry = format!("calendar-entry-2026-12-23-{key}").leak();
+            page.click(entry);
+            assert!(page.shows("external-event-details"));
+            assert!(page.shows("calendar-join"));
+            assert!(!page.shows("calendar-edit-event"));
+            page.cx.update(|window, _| {
+                let tree = window.debug_a11y_tree_json().unwrap();
+                assert!(tree.contains("Join Teams meeting"));
+                assert!(tree.contains("Exchange · Read-only"));
+            });
+            page.app.read_with(page.cx, |app, _| {
+                assert!(app.calendar.form.is_none() && !app.calendar.busy());
+                assert_eq!(
+                    app.library_state.snapshot().unwrap().calendar_events.len(),
+                    1
+                );
+            });
+            if layout.is_phone() {
+                use gpui_kit::test::TestWindowExt;
+                page.cx.update(|window, cx| {
+                    window.render_frame(cx);
+                    window.click("phone-top-bar-back", cx);
+                });
+            } else {
+                page.click("close-calendar-details");
+            }
+            page.click("calendar-connections");
+            page.click("calendar-disconnect");
+            page.cx.simulate_keystrokes("escape");
+            assert!(!page.shows("calendar-dialog"));
+            assert!(!page.shows(entry));
+            let local = format!("calendar-entry-2026-12-23-{}", page.note()).leak();
+            assert!(page.shows(local));
+        });
+    }
+}
+
+#[gpui::test]
+fn hiding_calendars_keeps_connections_and_only_requests_visible_events(cx: &mut TestAppContext) {
+    for (layout, width) in [
+        (FormFactor::Desktop, 1280.),
+        (FormFactor::Tablet, 1024.),
+        (FormFactor::Phone, 375.),
+    ] {
+        Project::new().open(cx, layout, width, 820., |page| {
+            page.cx.simulate_accessibility_activation();
+            page.click("calendar-connections");
+            page.click("calendar-allow");
+            page.click("calendar-option-0");
+            page.click("calendar-option-3");
+            page.click("calendar-picker-visibility-3");
+            page.click("calendar-done");
+            let key = page.app.read_with(page.cx, |app, _| {
+                assert_eq!(app.connections.queried().len(), 1);
+                assert!(app.connections.queried().contains("work"));
+                assert_eq!(app.connections.events().len(), 2);
+                app.connections.events()[0].key.clone()
+            });
+            let entry = format!("calendar-entry-2026-12-23-{key}").leak();
+            assert!(page.shows(entry));
+            if layout.is_phone() {
+                page.click("calendar-connections");
+                page.click("calendar-picker-visibility-0");
+                page.click("calendar-done");
+            } else {
+                page.click("calendar-sidebar-visibility-0");
+                assert!(page.shows("calendar-sidebar-visibility-1"));
+            }
+            assert!(!page.shows(entry));
+            assert!(!page.shows("calendar-health"));
+            page.app.read_with(page.cx, |app, _| {
+                assert!(app.connections.events().is_empty());
+                assert!(app.connections.queried().is_empty());
+            });
+            page.click("calendar-connections");
+            page.cx.update(|window, _| {
+                let tree = window.debug_a11y_tree_json().unwrap();
+                assert!(tree.contains("Show Design team · Exchange"));
+            });
+            page.click("calendar-picker-visibility-0");
+            page.click("calendar-done");
+            assert!(page.shows(entry));
+            let local = format!("calendar-entry-2026-12-23-{}", page.note()).leak();
+            assert!(page.shows(local));
+        });
+    }
+}
+
+#[gpui::test]
+fn lost_calendar_access_clears_the_details_and_offers_recovery(cx: &mut TestAppContext) {
+    for (layout, width) in [(FormFactor::Desktop, 1280.), (FormFactor::Phone, 375.)] {
+        Project::new().open(cx, layout, width, 820., |page| {
+            page.cx.simulate_accessibility_activation();
+            page.click("calendar-connections");
+            page.click("calendar-allow");
+            page.click("calendar-option-0");
+            page.click("calendar-done");
+            let key = page
+                .app
+                .read_with(page.cx, |app, _| app.connections.events()[0].key.clone());
+            let entry = format!("calendar-entry-2026-12-23-{key}").leak();
+            page.click(entry);
+            assert!(page.shows("calendar-join"));
+            let refresh = |page: &mut Page, reply| {
+                page.app.update(page.cx, |app, cx| {
+                    app.connections.set_test_response(reply);
+                    app.connections.invalidate();
+                    cx.notify();
+                });
+                page.cx.run_until_parked();
+            };
+            refresh(page, Some(br#"{"access":"denied"}"#));
+            assert!(!page.shows("calendar-join"));
+            assert!(!page.shows(entry));
+            assert!(page.shows("calendar-health"));
+            page.cx.update(|window, _| {
+                let tree = window.debug_a11y_tree_json().unwrap();
+                assert!(tree.contains("Open calendar access settings"));
+            });
+            page.app.update(page.cx, |app, cx| {
+                app.lifecycle_changed(gpui::AppLifecyclePhase::Background, cx);
+                app.connections.set_test_response(None);
+                app.lifecycle_changed(gpui::AppLifecyclePhase::Foreground, cx);
+            });
+            assert!(!page.shows("calendar-health"));
+            assert!(page.shows(entry));
+            refresh(page, Some(b"invalid response"));
+            assert!(page.shows("calendar-recover"));
+            page.app
+                .update(page.cx, |app, _| app.connections.set_test_response(None));
+            page.click("calendar-recover");
+            assert!(!page.shows("calendar-health"));
+            assert!(page.shows(entry));
+            refresh(page, Some(br#"{"access":"granted","calendars":[]}"#));
+            page.click("calendar-recover");
+            page.cx.update(|window, _| {
+                let tree = window.debug_a11y_tree_json().unwrap();
+                assert!(tree.contains("Design team · Exchange"));
+            });
+            page.click("calendar-forget");
+            page.cx.simulate_keystrokes("escape");
+            assert!(!page.shows("calendar-health"));
+            refresh(page, None);
+            assert!(!page.shows(entry));
+        });
+    }
+}
+
+#[gpui::test]
 fn calendar_lasso_selects_and_moves_without_opening_actions(cx: &mut TestAppContext) {
     Project::new().desktop(cx, 1400., |page| {
         page.click("calendar-draw");

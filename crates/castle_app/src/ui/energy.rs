@@ -39,6 +39,9 @@ impl CastleApp {
             self.save_open_note(cx);
             self.save_canvas(cx);
         } else {
+            // Returning from Settings can change calendar access even if
+            // the suspended scene never rendered a background frame.
+            self.connections.invalidate();
             if self.search_index_pending {
                 self.update_search_index(false, cx);
             }

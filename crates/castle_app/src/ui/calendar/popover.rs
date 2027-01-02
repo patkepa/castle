@@ -47,7 +47,9 @@ impl CalendarState {
 impl CastleApp {
     pub(super) fn event_popover(&self, panel: Stateful<Div>, cx: &mut Context<Self>) -> Div {
         let target = self.calendar.popover.bounds.clone();
-        let label = if self.calendar.selected_event.is_some() {
+        let label = if self.calendar.form.is_none() {
+            "Event details"
+        } else if self.calendar.selected_event.is_some() {
             "Edit event"
         } else {
             "New event"
