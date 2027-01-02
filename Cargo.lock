@@ -1404,6 +1404,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "castle-3d",
+ "castle-app-model",
  "castle-runtime",
  "castle-server",
  "cc",
@@ -1442,6 +1443,14 @@ dependencies = [
  "uuid",
  "windows 0.62.2",
  "wry",
+]
+
+[[package]]
+name = "castle-app-model"
+version = "0.1.0"
+dependencies = [
+ "castle-contracts",
+ "chrono",
 ]
 
 [[package]]

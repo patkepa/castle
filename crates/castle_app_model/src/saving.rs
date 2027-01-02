@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use castle_runtime::SourceDocument;
+use castle_contracts::SourceDocument;
 
 /// A pause this long in typing saves the note.
 const PAUSE: Duration = Duration::from_secs(1);
@@ -12,7 +12,7 @@ const LONGEST: Duration = Duration::from_secs(10);
 /// A save that takes longer than this is shown.
 const SLOW: Duration = Duration::from_secs(1);
 
-pub(super) struct Saving {
+pub struct Saving {
     /// Of the file as this note last read or wrote it.
     revision: String,
     source_file: String,
@@ -36,7 +36,7 @@ struct Sending {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum Phase {
+pub enum Phase {
     Quiet,
     Failed(String),
     /// The file would not show what is on the screen.
@@ -48,17 +48,17 @@ pub(super) enum Phase {
 
 /// One save on its way.
 #[derive(Clone)]
-pub(super) struct Ticket {
+pub struct Ticket {
     /// How many edits it contains.
     edits: u64,
-    pub(super) revision: String,
-    pub(super) source_file: String,
+    pub revision: String,
+    pub source_file: String,
     /// Write the note even if it would not look the same.
-    pub(super) is_forced: bool,
+    pub is_forced: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum SaveError {
+pub enum SaveError {
     /// The file is not the version that the note was read from.
     Conflict,
     Unfaithful,
@@ -67,7 +67,7 @@ pub(super) enum SaveError {
 
 /// What to do about the file.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum Seen {
+pub enum Seen {
     Nothing,
     /// Read it again and tell `Saving::seen`.
     Look,
@@ -78,7 +78,7 @@ pub(super) enum Seen {
 }
 
 impl Saving {
-    pub(super) fn new(document: &SourceDocument) -> Self {
+    pub fn new(document: &SourceDocument) -> Self {
         Self {
             revision: document.revision.clone(),
             source_file: document.source_file.clone(),
@@ -92,20 +92,20 @@ impl Saving {
         }
     }
 
-    pub(super) fn phase(&self) -> &Phase {
+    pub fn phase(&self) -> &Phase {
         &self.phase
     }
 
-    pub(super) fn is_unsaved(&self) -> bool {
+    pub fn is_unsaved(&self) -> bool {
         self.edits != self.saved
     }
 
-    pub(super) fn is_slow(&self, now: Instant) -> bool {
+    pub fn is_slow(&self, now: Instant) -> bool {
         let started = self.sending.as_ref().map(|sending| sending.started);
         started.is_some_and(|started| now.saturating_duration_since(started) >= SLOW)
     }
 
-    pub(super) fn edited(&mut self, now: Instant) {
+    pub fn edited(&mut self, now: Instant) {
         self.edits += 1;
         let first = self.since.map_or(now, |(first, _)| first);
         self.since = Some((first, now));
@@ -115,28 +115,28 @@ impl Saving {
         self.is_busy() || matches!(self.phase, Phase::Changed(_) | Phase::Deleted)
     }
 
-    pub(super) fn source_file(&self) -> &str {
+    pub fn source_file(&self) -> &str {
         &self.source_file
     }
 
-    pub(super) fn revision(&self) -> &str {
+    pub fn revision(&self) -> &str {
         &self.revision
     }
 
     /// Counts up with every edit.
-    pub(super) fn edits(&self) -> u64 {
+    pub fn edits(&self) -> u64 {
         self.edits
     }
 
     /// The file is there, but could not be read.
-    pub(super) fn unreadable(&mut self, reason: String) {
+    pub fn unreadable(&mut self, reason: String) {
         if self.sending.is_none() && std::mem::take(&mut self.has_conflict) {
             self.phase = Phase::Failed(reason);
         }
     }
 
     /// Whether what happens next depends on a thread that has not answered.
-    pub(super) fn is_busy(&self) -> bool {
+    pub fn is_busy(&self) -> bool {
         self.sending.is_some() || self.has_conflict
     }
 
@@ -146,7 +146,7 @@ impl Saving {
         self.due_for(false)
     }
 
-    pub(super) fn due_for(&self, shared: bool) -> Option<Instant> {
+    pub fn due_for(&self, shared: bool) -> Option<Instant> {
         let (first, last) = self.since.filter(|_| !self.is_blocked())?;
         if shared {
             return Some(
@@ -157,7 +157,7 @@ impl Saving {
     }
 
     /// Starts a save, if there is something to save and nothing is in the way.
-    pub(super) fn begin(&mut self, now: Instant) -> Option<Ticket> {
+    pub fn begin(&mut self, now: Instant) -> Option<Ticket> {
         if !self.is_unsaved() || self.is_blocked() {
             return None;
         }
@@ -175,7 +175,7 @@ impl Saving {
     }
 
     /// Takes the result of a save, which is the file's new revision.
-    pub(super) fn finish(&mut self, ticket: Ticket, result: Result<String, SaveError>) -> Seen {
+    pub fn finish(&mut self, ticket: Ticket, result: Result<String, SaveError>) -> Seen {
         let seen = self.sending.take().and_then(|sending| sending.seen);
         match result {
             Ok(revision) => {
@@ -198,7 +198,7 @@ impl Saving {
     }
 
     /// Takes what the file holds now, or `None` if it is gone.
-    pub(super) fn seen(&mut self, found: Option<SourceDocument>) -> Seen {
+    pub fn seen(&mut self, found: Option<SourceDocument>) -> Seen {
         if let Some(sending) = &mut self.sending {
             sending.seen = Some(found.map(|found| found.revision));
             return Seen::Nothing;
@@ -230,14 +230,14 @@ impl Saving {
     }
 
     /// The next save replaces the version that the bar shows.
-    pub(super) fn keep_mine(&mut self) {
+    pub fn keep_mine(&mut self) {
         if let Phase::Changed(theirs) = std::mem::replace(&mut self.phase, Phase::Quiet) {
             self.revision = theirs.revision;
         }
     }
 
     /// Gives up the unsaved edits for the version that the bar shows.
-    pub(super) fn use_theirs(&mut self) -> Option<SourceDocument> {
+    pub fn use_theirs(&mut self) -> Option<SourceDocument> {
         if !matches!(self.phase, Phase::Changed(_)) {
             return None;
         }
@@ -251,7 +251,7 @@ impl Saving {
     }
 
     /// Only the save the user approved can bypass the read-back check.
-    pub(super) fn save_anyway(&mut self) {
+    pub fn save_anyway(&mut self) {
         if self.phase != Phase::Unfaithful {
             return;
         }

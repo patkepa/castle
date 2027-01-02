@@ -27,6 +27,8 @@ settings. A new target per task repeats the dependency build, and a shared
 one can run stale code.
 
 - Start with `./scripts/agent_cargo.py check --locked -p <package> --tests` or a focused `./scripts/agent_cargo.py test --locked -p <package> <filter>`.
+- For note saving and task quick entry, run `./scripts/agent_cargo.py test --locked -p castle-app-model` without building GPUI.
+- Use `cargo xtask doctor` to inspect queued agents and build sizes. Add `--all` to scan linked worktrees.
 - Run the relevant final check once, e.g. `./scripts/agent_cargo.py xtask check-gpui` or `./scripts/agent_cargo.py xtask check`. The latter covers the app, runtime and portable crates.
 - Keep using `cargo xtask format` and `cargo xtask dev` directly. Avoid cleaning another agent's outputs. See [parallel builds](README.md#parallel-builds) for cache reuse and disk usage.
 
@@ -52,7 +54,7 @@ and implement them in the shared helpers. Link to it from feature docs.
 Keep `#[test]` cases beside the code and integration tests in each crate’s `tests/` directory. Name tests for behavior, such as `recovers_unpublished_chunks_on_reopen`. Markdown fixtures live in `fixtures/markdown/`. CI sets no coverage threshold.
 
 - `cargo xtask test` runs all workspace tests. `cargo xtask test native` skips the GPUI app.
-- `cargo xtask check-gpui` tests and lints the app and runtime.
+- `cargo xtask check-gpui` tests and lints the app, app model and runtime.
 
 ## Commits and pull requests
 

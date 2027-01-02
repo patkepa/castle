@@ -29,6 +29,7 @@ For local variable inspection in a debugger, run
 | `cargo xtask install` | Build, sign and install the release in `/Applications/Castle.app` on macOS |
 | `cargo xtask check` | Check formatting, lint, test the workspace and build the app |
 | `cargo xtask test` | Run all Rust tests, including GPUI |
+| `cargo xtask doctor` | Show active builds, the queue and cache sizes (add `--all` for linked worktrees) |
 | `cargo xtask validate-library` | Check cached coordinates offline and validate the configured project |
 | `cargo xtask package --make` | Sign the macOS app and create a zip in `target/castle-package/` |
 | `cargo xtask build cli` | Build the `target/release/castle` command |
@@ -48,27 +49,44 @@ choose the final check that covers your changes.
 ```sh
 ./scripts/agent_cargo.py check --locked -p castle-app --tests
 ./scripts/agent_cargo.py test --locked -p castle-core parses_frontmatter
+./scripts/agent_cargo.py test --locked -p castle-app-model saving
 ./scripts/agent_cargo.py xtask check-gpui
 ```
 
+For note saves and task quick entry, test `castle-app-model` with the filter
+`saving` or `quick_entry`. These tests run without building GPUI or the database.
+The full app checks still cover them.
+
 The helper admits one command per worktree and two at a time per user sharing
-the same temporary directory. Each defaults to half the logical CPUs for
-Cargo jobs and Rust test threads. Explicit `CARGO_BUILD_JOBS` and
-`RUST_TEST_THREADS` values take precedence. Plain Cargo commands run independently.
+a temporary directory. Each build gets one job and Cargo shares the remaining
+CPU slots. On an eight-core Mac one build can use seven jobs, or two can use
+eight in total. Explicit `-j`, `CARGO_BUILD_JOBS` or an inherited jobserver
+override that pool. Rust test threads default to half the logical CPUs unless
+you set `RUST_TEST_THREADS`. Plain Cargo commands run independently.
 Use `cargo xtask format` and `cargo xtask dev` directly. The small `xtask`
 launcher builds under `target/xtask/` so formatting can start during app builds.
 
-Keep the default `target/` in each worktree. Sharing a build directory can
-reuse another checkout's code and paths. On macOS with Python 3.11+ and APFS,
-the helper can start an empty `target/debug/` with copy-on-write clones of
-registry dependencies from the main checkout. It skips busy sources, different
-lockfiles or toolchains, and unsupported volumes. Castle crates and incremental
-state stay local. Use `--seed-from /path/to/trusted/checkout` or `--no-seed`
-before the command to select another cache or skip cloning. Recheck the
-[Cargo build directory layout](https://doc.rust-lang.org/cargo/reference/build-cache.html)
-when upgrading from Cargo 1.100.
+Keep a separate `target/` per checkout. A shared build directory can run
+another checkout's binary. On macOS with Python 3.11+ and APFS, the first build
+of each host, iOS device or simulator profile can clone registry dependencies
+using copy-on-write. Castle crates, other local code, incremental state and
+final binaries stay local. The simulator packaging and device flash scripts
+use the helper automatically for the Rust build.
 
-To check disk use, run `du -sh target` and `cargo clean --workspace --dry-run`.
+The helper tries the main worktree first, then other linked checkouts that
+successfully used the helper under this user and temporary directory. Only
+use it in trusted checkouts. It skips busy profiles and requires matching
+toolchains and external packages in `Cargo.lock`. If no source matches, Cargo
+builds normally. Use `--seed-from /path/to/trusted/checkout` to choose a
+single source or `--no-seed` to skip cloning and registering the current
+checkout for this run. Place either flag before the command.
+Recheck the [Cargo build directory layout](https://doc.rust-lang.org/cargo/reference/build-cache.html)
+and the cache paths in [CI](.github/workflows/native.yml) on toolchain upgrades.
+
+Run `cargo xtask doctor` for queue status, free disk space and a breakdown
+by profile. Add `--all` to scan the other worktrees. Sizes include shared
+blocks and may exceed the space you can reclaim. Preview cleanup with
+`cargo clean --workspace --dry-run` from the checkout you want to clean.
 When the checkout is idle, `cargo clean --workspace` removes workspace build
 outputs and retains third-party dependencies. A plain `cargo clean` also
 deletes other files under `target/`, including review screenshots and packages.

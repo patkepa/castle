@@ -1,0 +1,12 @@
+[package]
+name = "castle-app-model"
+description = "Interaction logic for Castle that can run without GPUI or a live session"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+castle-contracts = { path = "../castle_contracts" }
+chrono.workspace = true

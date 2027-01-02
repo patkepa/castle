@@ -44,7 +44,7 @@ mod menus;
 mod movement;
 mod navigation;
 mod pen;
-mod saving;
+use castle_app_model::saving;
 pub(super) mod session;
 mod surface;
 #[cfg(test)]

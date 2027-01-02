@@ -20,6 +20,9 @@ castle_app (GPUI) ──► castle_runtime ──► castle_core
 - `crates/castle_app` owns navigation, views and platform integration. All
   app components follow [Brick](DESIGN.md). The macOS WebKit
   adapters provide Canvas previews and embedded video playback.
+- `crates/castle_app_model` holds note save decisions and task quick-entry
+  parsing. It depends on `castle_contracts` and Chrono. The app supplies time,
+  input and document versions so these behaviors can be tested without GPUI.
 - `crates/castle_runtime` serializes edits in a live session. The app reads
   immutable snapshots in memory and rejects updates from retired sessions.
   Body edits can share lookup tables and title order when indexed keys,

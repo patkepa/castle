@@ -691,6 +691,10 @@ Use `--device NAME_OR_UDID` to skip the prompt. The family-specific commands
 `cargo xtask ios mobile flash` (iPhone) and `cargo xtask ios tablet flash`
 (iPad) still prefer USB.
 
+Device builds and simulator packaging use the [parallel build helper](../../README.md#parallel-builds)
+for the Rust step. Keep the default target directory to reuse dependencies
+separately for the host, simulator and device.
+
 The command builds, signs, installs, and launches Castle. Use
 `--team TEAM_ID` when Xcode has multiple Apple Developer teams configured.
 The iPhone and iPad builds use separate bundle IDs.

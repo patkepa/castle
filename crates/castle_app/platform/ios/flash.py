@@ -185,7 +185,7 @@ def flash(args):
     # slowly, which shows on the device as stutter while scrolling and sliding.
     profile = "debug" if args.debug else "release"
     run(
-        "cargo", "build", "--locked", "--manifest-path", "Cargo.toml",
+        sys.executable, ROOT / "scripts/agent_cargo.py", "build", "--locked",
         "--target-dir", TARGET_DIR, "--target", RUST_TARGET, "--package", "castle-app",
         "--bin", "castle-app", *([] if args.debug else ["--release"]),
         env=dict(os.environ, IPHONEOS_DEPLOYMENT_TARGET=MINIMUM_OS,

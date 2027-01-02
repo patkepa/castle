@@ -23,6 +23,19 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - run: rustup show active-toolchain
+      - name: Cache downloaded crates and compiled dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          key: cargo-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Cargo.toml', '.cargo/config.toml') }}
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target/debug/build/*
+            target/xtask/build/*
+            target/aarch64-apple-ios-sim/debug/build/*
+            !target/**/build/castle-*
+            !target/**/build/xtask
+            !target/**/build/gpui_platform_ios
       - run: python3 -B scripts/test_agent_cargo.py
       - run: cargo test --locked -p xtask --no-default-features --profile xtask
       - run: cargo xtask check
@@ -38,4 +51,16 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - run: rustup show active-toolchain
+      - name: Cache downloaded crates and compiled dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          key: cargo-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Cargo.toml', '.cargo/config.toml') }}
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target/debug/build/*
+            !target/**/build/castle-*
+            !target/**/build/xtask
+            !target/**/build/gpui_platform_ios
+      - run: python3 -B scripts/test_agent_cargo.py
       - run: cargo test --locked -p castle-server -p castle-sync -p castle-project

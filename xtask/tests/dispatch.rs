@@ -43,6 +43,8 @@ fn routine_commands_strip_package_metadata_and_preserve_build_settings() {
             "-p",
             "castle-app",
             "-p",
+            "castle-app-model",
+            "-p",
             "castle-runtime"
         ]
     );
