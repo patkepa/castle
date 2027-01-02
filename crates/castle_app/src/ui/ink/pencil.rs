@@ -21,6 +21,7 @@ pub(in crate::ui) fn overlay(
     _: &FocusHandle,
     _: &mut Window,
     _: &mut App,
+    _: impl Fn(&mut Window, &mut App) -> Option<Tools> + 'static,
     _: impl Fn(Pointer, Point<Pixels>, &mut Window, &mut App) -> bool + 'static,
     _: impl Fn(Action, &mut Window, &mut App) + 'static,
 ) -> Option<Div> {
@@ -41,6 +42,7 @@ mod ipad {
     use objc2_ui_kit::UIPencilPreferredAction as Preferred;
     use std::rc::Rc;
 
+    type Resume = Box<dyn Fn(&mut Window, &mut App) -> Option<Tools>>;
     type Draw = Box<dyn Fn(Pointer, Point<Pixels>, &mut Window, &mut App) -> bool>;
     type Choose = Rc<dyn Fn(Action, &mut Window, &mut App)>;
 
@@ -49,6 +51,7 @@ mod ipad {
         hitbox: Option<Hitbox>,
         focus: FocusHandle,
         tools: Tools,
+        resume: Resume,
         draw: Draw,
         choose: Choose,
         hover: Option<Sample>,
@@ -77,10 +80,29 @@ mod ipad {
 
     impl Surface {
         fn handle(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) -> bool {
-            let Some(tool) = self.tools.tool else {
+            let Some(page) = &self.hitbox else {
                 return false;
             };
-            let Some(page) = &self.hitbox else {
+            if self.tools.tool.is_none() {
+                let (Event::Hover(Some(sample)) | Event::Touch(TouchPhase::Started, sample)) =
+                    &event
+                else {
+                    return false;
+                };
+                if !window.is_window_active() || !page.is_hovered_at(sample.position, window) {
+                    return false;
+                }
+                // A touch can arrive without a hover, or before the next frame.
+                // Calculate the first nib and all coalesced samples with the restored tool.
+                let Some(tools) = (self.resume)(window, cx) else {
+                    return false;
+                };
+                self.tools = tools;
+                if let Some(subscription) = &self.subscription {
+                    subscription.set_actions_enabled(true);
+                }
+            }
+            let Some(tool) = self.tools.tool else {
                 return false;
             };
             let on_page = |p| page.is_hovered_at(p, window);
@@ -169,6 +191,7 @@ mod ipad {
         focus: &FocusHandle,
         window: &mut Window,
         cx: &mut App,
+        resume: impl Fn(&mut Window, &mut App) -> Option<Tools> + 'static,
         draw: impl Fn(Pointer, Point<Pixels>, &mut Window, &mut App) -> bool + 'static,
         choose: impl Fn(Action, &mut Window, &mut App) + 'static,
     ) -> Option<Div> {
@@ -191,6 +214,7 @@ mod ipad {
                 subscription,
                 focus: focus.clone(),
                 tools: tools.clone(),
+                resume: Box::new(resume),
                 draw: Box::new(draw),
                 choose: choose.clone(),
                 hitbox: None,
@@ -198,10 +222,17 @@ mod ipad {
                 hover: None,
             }
         });
-        state.read(cx).subscription.as_ref()?;
+        state
+            .read(cx)
+            .subscription
+            .as_ref()?
+            .set_actions_enabled(tools.tool.is_some());
         let palette = state.update(cx, |state, _| {
             if tools.tool != state.tools.tool || tools.panel != state.tools.panel {
                 state.palette = None;
+            }
+            if tools.tool.is_none() {
+                state.hover = None;
             }
             state.tools = tools.clone();
             state.palette

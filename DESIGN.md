@@ -163,6 +163,12 @@ options. Remember the color and width per tool across all three surfaces in
 the project. Keep event creation in Calendar’s own controls.
 Preview wheel adjustments during the drag and save the choice on release.
 
+On iPad, resume the project's last Canvas drawing tool when Apple Pencil
+[hovers over the board](crates/castle_app/src/ui/ink/pencil.rs). If there
+is no hover, start with the first touch, including its pressure and tilt.
+Use **Pen** the first time. Keep finger and trackpad selection available
+until drawing starts. Leave controls, editors and placement gestures alone.
+
 Outline selected ink with a dashed line. In Calendar, use the lasso only to
 select and move ink. On Canvas and in notes, open actions on selection and
 let the lasso button bring them back. Keep the laser and selection out of saved

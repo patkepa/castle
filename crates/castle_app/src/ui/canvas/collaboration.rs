@@ -100,7 +100,7 @@ impl OpenCanvas {
                 .is_some_and(|gesture| gesture.bounds().is_some())
     }
 
-    fn interacting(&self, cx: &App) -> bool {
+    pub(super) fn interacting(&self, cx: &App) -> bool {
         self.gesture.is_some()
             || self.drag.is_some()
             || !self.connection.idle()
