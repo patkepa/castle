@@ -88,6 +88,16 @@ fn keyboard_follows_visible_people_and_respects_tree_and_search(cx: &mut TestApp
         cx.notify();
     });
     cx.run_until_parked();
+    app.read_with(cx, |app, _| {
+        let view = app
+            .people_view(app.library_state.snapshot().unwrap())
+            .unwrap();
+        let index = RelationshipIndex::new(view, true, None);
+        let matches = view.nodes.iter().map(|n| n.id.as_str()).collect();
+        let rows = app.people.hierarchy(&index, &matches, false);
+        let current = app.people.selected_row(&rows).unwrap();
+        assert_eq!(rows[current].node.label, "Beta");
+    });
     cx.simulate_keystrokes("home");
     let group = selected(cx);
     assert!(group.is_some());
@@ -112,6 +122,13 @@ fn keyboard_follows_visible_people_and_respects_tree_and_search(cx: &mut TestApp
     cx.update(|window, cx| app.update(cx, |app, cx| app.focus_shell(window, cx)));
     cx.simulate_keystrokes("end");
     assert_eq!(selected(cx).as_deref(), Some("person:person_beta"));
+    app.update(cx, |app, cx| {
+        app.people.search.update(cx, |input, cx| input.clear(cx));
+        app.set_people_mode(Mode::Graph, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("up");
+    assert_eq!(selected(cx).as_deref(), Some("person:person_alpha"));
 }
 
 #[gpui::test]

@@ -55,15 +55,7 @@ impl CastleApp {
         if rows.is_empty() {
             return;
         }
-        let current = state
-            .clicked_row
-            .as_ref()
-            .filter(|(id, _)| Some(id) == state.selected.as_ref())
-            .and_then(|(_, path)| rows.iter().position(|row| row.path == *path))
-            .or_else(|| {
-                rows.iter()
-                    .position(|row| Some(&row.node.id) == state.selected.as_ref())
-            });
+        let current = state.selected_row(&rows);
         let last = rows.len() - 1;
         let target = match (*movement, current) {
             (First, _) => 0,

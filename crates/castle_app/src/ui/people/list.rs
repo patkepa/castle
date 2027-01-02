@@ -1,7 +1,5 @@
 //! Everyone in a list, or below the groups they belong to.
 
-use std::cell::Cell;
-
 use gpui::{Corners, Role};
 
 use super::*;
@@ -25,6 +23,20 @@ pub(super) struct Entry<'a> {
 }
 
 impl PeopleState {
+    /// If filtering or a change of view hides an occurrence, use the first
+    /// visible row for that person for both selection and keyboard movement.
+    pub(super) fn selected_row(&self, rows: &[Entry]) -> Option<usize> {
+        let id = self.selected.as_ref()?;
+        self.clicked_row
+            .as_ref()
+            .filter(|(clicked, _)| clicked == id)
+            .and_then(|(_, path)| {
+                rows.iter()
+                    .position(|row| row.path == *path && row.node.id == *id)
+            })
+            .or_else(|| rows.iter().position(|row| row.node.id == *id))
+    }
+
     pub(super) fn shows_hierarchy(&self) -> bool {
         self.mode == Mode::Hierarchy || (self.mode == Mode::Split && self.browser == Browser::Tree)
     }
@@ -99,9 +111,15 @@ impl CastleApp {
         people: &[&RelationshipNode],
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let rows = people
-            .iter()
-            .map(|node| self.person_row(node, &node.id, 0, &Cell::new(false), cx));
+        let rows = people.iter().map(|node| {
+            self.person_row(
+                node,
+                &node.id,
+                0,
+                self.people.selected.as_ref() == Some(&node.id),
+                cx,
+            )
+        });
         let rows = rows.collect::<Vec<_>>();
         self.people_rows("people-list", rows)
     }
@@ -114,21 +132,22 @@ impl CastleApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let matches = people.iter().map(|node| node.id.as_str()).collect();
-        let white = Cell::new(false);
-        let rows = self
-            .people
-            .hierarchy(index, &matches, searching)
+        let entries = self.people.hierarchy(index, &matches, searching);
+        let selected = self.people.selected_row(&entries);
+        let rows = entries
             .into_iter()
-            .map(|entry| {
+            .enumerate()
+            .map(|(i, entry)| {
+                let active = Some(i) == selected;
                 if entry.node.kind == Kind::Person {
-                    return self.person_row(entry.node, &entry.path, entry.depth, &white, cx);
+                    return self.person_row(entry.node, &entry.path, entry.depth, active, cx);
                 }
                 let count = index
                     .people_in(&entry.node.id)
                     .iter()
                     .filter(|person| matches.contains(person.id.as_str()))
                     .count();
-                self.group_row(entry, count, &white, cx)
+                self.group_row(entry, count, active, cx)
             })
             .collect();
         self.people_rows("people-hierarchy", rows)
@@ -155,7 +174,7 @@ impl CastleApp {
         &self,
         entry: Entry,
         people: usize,
-        white: &Cell<bool>,
+        rests_here: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Entry {
@@ -176,7 +195,7 @@ impl CastleApp {
                 super::toggle(&mut this.people.collapsed, &group);
                 cx.notify();
             }));
-        let row = self.people_row(node, &path, depth, white, |row, on_white| {
+        let row = self.people_row(node, &path, depth, rests_here, |row, on_white| {
             let quiet = if on_white { SOFT_INK } else { MUTED };
             let toggle = toggle.child(motion::disclosure(expanded, 12, quiet));
             row.child(toggle)
@@ -204,10 +223,10 @@ impl CastleApp {
         node: &RelationshipNode,
         path: &str,
         depth: usize,
-        white: &Cell<bool>,
+        rests_here: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let row = self.people_row(node, path, depth, white, |row, on_white| {
+        let row = self.people_row(node, path, depth, rests_here, |row, on_white| {
             row.child(
                 div()
                     .flex_1()
@@ -236,18 +255,10 @@ impl CastleApp {
         node: &RelationshipNode,
         path: &str,
         depth: usize,
-        white: &Cell<bool>,
+        rests_here: bool,
         content: impl FnOnce(Stateful<Div>, bool) -> Stateful<Div>,
     ) -> Stateful<Div> {
         let selected = self.people.selected.as_deref() == Some(&node.id);
-        let clicked = self
-            .people
-            .clicked_row
-            .as_ref()
-            .filter(|(id, _)| *id == node.id)
-            .is_none_or(|(_, clicked)| clicked == path);
-        let rests_here = selected && clicked && !white.get();
-        white.set(white.get() || rests_here);
         let place = Place::Person(path.to_owned().into());
         let on_white = rests_here && self.brick.is_on(&place);
         let base = if selected { SELECTED } else { 0. };

@@ -231,6 +231,7 @@ impl PeopleState {
         self.show_relations = true;
         self.show_links = false;
         self.simulation_running = true;
+        self.list_scroll = ScrollHandle::new();
         self.graph_scroll = ScrollHandle::new();
         self.graph_origin = Point::default();
         self.profile_scroll = ScrollHandle::new();

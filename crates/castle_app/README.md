@@ -50,6 +50,19 @@ In a task or event, search **People** by name or alias. Tap a match or use
 the arrow keys and Return to add it. Choose a selected name to remove it.
 These [Brick controls](../../DESIGN.md) follow the form's usual save behavior.
 
+## Browsing People
+
+Choose **Only** beside a group to focus on its members. **Known from** and
+**Relation** each remember which groups are visible as you switch views.
+On Mac and iPad, use **↑** and **↓** to browse the visible rows, or **Home**
+and **End** to jump to either end. In the tree, **←** collapses a group or
+moves to its parent. **→** expands a group or enters it. In the graph, arrow
+keys visit people by name and center the selection.
+
+To remove someone, open their profile and choose the trash button or use
+**Remove person** in the context menu. Confirm **Move to Trash**. You can
+restore the profile from the project’s Trash.
+
 ## iPad controls
 
 - Swipe left with three fingers anywhere in the workspace to open the next
@@ -355,8 +368,8 @@ Each stroke or eraser swipe undoes in one step. If you cut a stroke into
 pieces, **Object** still removes those pieces together. Older Castle versions
 preserve partially erased strokes in the project but cannot display them.
 
-Tap the active drawing tool again to choose one of five widths. Each tool, including each shape, remembers its
-own color and size. These choices follow you between Canvas, notes and
+Tap the active drawing tool again to choose one of five widths. Each tool,
+including each shape, remembers its own color and size. These choices follow you between Canvas, notes and
 Calendar and come back when you reopen the project.
 
 Click the color dot to [choose a swatch](../../docs/screenshots/canvas-tools.png) or open **Color wheel**. Drag around

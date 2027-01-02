@@ -128,9 +128,14 @@ On Mac and iPad, compose a [new task](crates/castle_app/src/ui/tasks/form/entry.
 in a centered [dialog](crates/castle_app/src/ui/panel.rs). Keep the list or
 board in place beneath the dimmer. The title caret takes the white. Keep focus
 inside the dialog and scroll the fields between the header and actions. **More**
-expands the same draft. Return focus to the task browser on dismissal. Use the same centered dialog
-for new notes and folders on Mac and iPad. Show the destination beside the
-heading and keep the name field above the actions at every width.
+expands the same draft. Return focus to the task browser on dismissal.
+Use the same centered dialog for new notes and folders on Mac and iPad.
+Show the destination beside the heading and keep the name field above
+the actions at every width.
+
+Edit an existing task’s [title](crates/castle_app/src/ui/tasks/form/inspector.rs)
+in its heading. Keep the same type and position, with **Save** and **Cancel**
+in the inspector header.
 
 Keep the [Canvas palettes](crates/castle_app/src/ui/canvas/toolbars.rs)
 on the board at every width. Put a grip and a close button at opposite ends.
@@ -154,7 +159,8 @@ rail when that tool is active. Give the button an accessible name. Put
 in the shape icons. Page long lists within the available space. Show the
 active tool’s [color](crates/castle_app/src/ui/ink/tools/styles.rs)
 on the rail. Tap the active tool again to choose a width alongside its
-options. Keep event creation in Calendar’s own controls. Remember them per tool across all three surfaces in the project.
+options. Remember the color and width per tool across all three surfaces in
+the project. Keep event creation in Calendar’s own controls.
 Preview wheel adjustments during the drag and save the choice on release.
 
 Outline selected ink with a dashed line. In Calendar, use the lasso only to
