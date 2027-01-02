@@ -61,6 +61,7 @@ impl CastleApp {
         );
         div()
             .child(self.render_mini_month(library, now.date(), cx))
+            .children(self.calendar_visibility_list(cx))
             .children(self.render_next_event(library, &days, now.date(), cx))
             .child(self.render_upcoming(days, now.date(), cx))
     }

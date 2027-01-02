@@ -396,7 +396,8 @@ impl CastleApp {
             .min_h_0()
             .bg(rgb(CANVAS))
             .gap(px(GAP))
-            .child(self.render_calendar_toolbar(cx));
+            .child(self.render_calendar_toolbar(cx))
+            .children(self.calendar_notice(cx));
         let row = div().flex().flex_1().min_h_0().child(body);
         let feedback = self.render_calendar_feedback(cx);
         if floating {

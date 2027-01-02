@@ -14,22 +14,18 @@ const TITLE: &str = "External calendars";
 impl CastleApp {
     pub(in crate::ui::calendar) fn calendars_button(&self, cx: &mut Context<Self>) -> Button {
         let state = &self.connections;
-        let count = state.ids.len();
-        let warning = count > 0
-            && state.requested.is_some()
-            && state.pending.is_none()
-            && (state.catalog.access != Access::Granted || state.missing());
-        let (label, ink) = match count {
-            _ if warning => ("Calendars · Check access".into(), WAITING),
-            0 => ("Calendars".into(), QUIET),
-            _ => (format!("Calendars · {count}"), QUIET),
+        let count = state.choices.connected.len();
+        let label = match count {
+            0 => "Calendars".into(),
+            _ => format!("Calendars · {}/{count}", state.visible_count()),
         };
+        let description = state.label();
         stone_button("calendar-connections", cx)
             .debug_selector(|| "calendar-connections".into())
-            .accessibility_label(format!("External {label}"))
-            .tooltip(TITLE)
+            .accessibility_label(description.clone())
+            .tooltip(description)
             .child(icon("link", 16, QUIET))
-            .child(words(label).text_color(rgb(ink)).figures())
+            .child(words(label).text_color(rgb(QUIET)).figures())
             .on_click(cx.listener(|app, _, _, cx| app.show_calendars(cx)))
     }
 
@@ -120,12 +116,13 @@ impl CastleApp {
                 })),
             )
             .when(
-                !setup && (!state.catalog.calendars.is_empty() || !state.ids.is_empty()),
+                !setup
+                    && (!state.catalog.calendars.is_empty() || !state.choices.connected.is_empty()),
                 |row| {
                     row.child(
                         self.calendar_button("calendar-disconnect", "Disconnect all", false)
                             .debug_selector(|| "calendar-disconnect".into())
-                            .disabled(state.ids.is_empty())
+                            .disabled(state.choices.connected.is_empty())
                             .on_click(cx.listener(|app, _, _, cx| {
                                 app.select_calendars(BTreeSet::new(), cx)
                             })),
@@ -221,7 +218,50 @@ impl CastleApp {
         let state = &self.connections;
         let calendars = &state.catalog.calendars;
         let mut body = div().flex().flex_col().gap(px(12.));
-        body = match state.catalog.access {
+        if let Some(problem @ health::Problem::Missing(_)) = state.problem() {
+            let missing = state
+                .missing_ids()
+                .filter_map(|id| state.names.get(id).map(String::as_str))
+                .collect::<Vec<_>>()
+                .join("\n");
+            body = body
+                .child(status(problem.message(), StatusTone::Waiting))
+                .when(!missing.is_empty(), |body| {
+                    body.child(
+                        div()
+                            .id("calendar-missing-names")
+                            .role(gpui::Role::Paragraph)
+                            .aria_label(missing.clone())
+                            .child(missing),
+                    )
+                })
+                .child(note(
+                    "Turn on Calendars for the account in Settings, then refresh this list.",
+                ))
+                .child(
+                    div().flex().child(
+                        self.calendar_button(
+                            "calendar-forget",
+                            "Forget unavailable calendars",
+                            false,
+                        )
+                        .debug_selector(|| "calendar-forget".into())
+                        .disabled(state.pending.is_some())
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            let state = &app.connections;
+                            let ids = state
+                                .catalog
+                                .calendars
+                                .iter()
+                                .filter(|calendar| state.choices.connected.contains(&calendar.id))
+                                .map(|calendar| calendar.id.clone())
+                                .collect();
+                            app.select_calendars(ids, cx);
+                        })),
+                    ),
+                );
+        }
+        match state.catalog.access {
             Access::Ask => body
                 .child(note("See Teams meetings, Google Calendar, iCloud and other calendars alongside Castle events."))
                 .child(note("Choose Full Access when prompted. Castle reads events only from calendars you select and keeps them out of the project.")),
@@ -232,40 +272,13 @@ impl CastleApp {
                 .child(status("Calendar access is restricted", StatusTone::Waiting))
                 .child(note("Your device settings or organization prevent Castle from reading calendars.")),
             Access::Error => body.child(status("Couldn’t read calendars. Try again.", StatusTone::Danger)),
+            Access::Granted if calendars.is_empty() && !state.choices.connected.is_empty() => body,
             Access::Granted if calendars.is_empty() => body
                 .child(note("No calendars found. Add an account and turn on Calendars, then refresh this list.")),
             Access::Granted => body
-                .child(note("Choose calendars to show in this project. Their events are read-only and stay on this device."))
+                .child(note("Check a calendar to connect it. Use the eye to hide or show its events. Events are read-only and stay on this device."))
                 .child(self.calendar_rows(cx)),
-        };
-        if state.missing() && state.catalog.access == Access::Granted {
-            body = body
-                .child(status(
-                    "A selected calendar is unavailable.",
-                    StatusTone::Waiting,
-                ))
-                .child(
-                    div().flex().child(
-                        self.calendar_button(
-                            "calendar-forget",
-                            "Forget unavailable calendars",
-                            false,
-                        )
-                        .on_click(cx.listener(|app, _, _, cx| {
-                            let state = &app.connections;
-                            let ids = state
-                                .catalog
-                                .calendars
-                                .iter()
-                                .filter(|calendar| state.ids.contains(&calendar.id))
-                                .map(|calendar| calendar.id.clone())
-                                .collect();
-                            app.select_calendars(ids, cx);
-                        })),
-                    ),
-                );
         }
-        body
     }
 
     fn calendar_rows(&self, cx: &mut Context<Self>) -> Div {
@@ -289,10 +302,10 @@ impl CastleApp {
                 );
                 group = Some(account);
             }
-            let selected = self.connections.ids.contains(&calendar.id);
+            let selected = self.connections.choices.connected.contains(&calendar.id);
             let id = calendar.id.clone();
             let row = completion_checkbox(
-                format!("calendar-toggle-{index}"),
+                format!("calendar-toggle-{id}"),
                 format!(
                     "{account}, {}, {}",
                     calendar.title,
@@ -301,7 +314,7 @@ impl CastleApp {
                 selected,
                 false,
                 cx.listener(move |app, checked, _, cx| {
-                    let mut ids = app.connections.ids.clone();
+                    let mut ids = app.connections.choices.connected.clone();
                     if *checked {
                         ids.insert(id.clone());
                     } else {
@@ -325,12 +338,24 @@ impl CastleApp {
                     .child(calendar.title.clone()),
             )
             .child(color::mark(calendar.color));
-            choices = choices.child(
-                self.brick
-                    .slab()
-                    .debug_selector(move || format!("calendar-option-{index}"))
-                    .child(row),
-            );
+            let connection = self
+                .brick
+                .slab()
+                .min_w_0()
+                .flex_1()
+                .debug_selector(move || format!("calendar-option-{index}"))
+                .child(row);
+            choices = choices.child(div().flex().gap(px(GAP)).child(connection).when(
+                selected,
+                |line| {
+                    line.child(self.on_stone(self.visibility_button(
+                        calendar,
+                        visibility::Surface::Picker,
+                        index,
+                        cx,
+                    )))
+                },
+            ));
         }
         choices
     }
@@ -376,12 +401,13 @@ fn note(text: &'static str) -> Stateful<Div> {
         .child(text)
 }
 
-fn status(text: &'static str, tone: StatusTone) -> Stateful<Div> {
+fn status(text: impl Into<SharedString>, tone: StatusTone) -> Stateful<Div> {
+    let text = text.into();
     let ink = tone.ink(false);
     div()
-        .id(text)
+        .id(text.clone())
         .role(gpui::Role::Status)
-        .aria_label(text)
+        .aria_label(text.clone())
         .flex()
         .items_center()
         .gap(px(8.))

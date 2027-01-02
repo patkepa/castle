@@ -1,19 +1,22 @@
 //! A device-local overlay for Calendar. The library, its routes and its sync
 //! snapshots never contain the account list or any of the events.
+mod health;
 mod native;
 mod source;
 #[cfg(test)]
 mod tests;
 mod view;
+mod visibility;
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
 
 use chrono::Days;
 use gpui::{Subscription, Window};
+use serde::{Deserialize, Serialize};
 pub(super) use source::Occurrence;
 use source::{Access, Catalog};
 
@@ -28,42 +31,74 @@ pub(super) fn is_external(key: &str) -> bool {
 #[derive(Default)]
 pub(in crate::ui) struct Connections {
     path: Option<PathBuf>,
-    ids: BTreeSet<String>,
+    choices: Choices,
     catalog: Catalog,
+    /// Identify missing calendars from this session without saving their names.
+    names: BTreeMap<String, String>,
+    checked: bool,
     focus: Option<gpui::FocusHandle>,
     setup: bool,
     error: Option<&'static str>,
     activation: Option<Subscription>,
     requested: Option<Coverage>,
     pending: Option<gpui::Task<()>>,
+    #[cfg(test)]
+    store: tests::Store,
+}
+
+/// Hiding is independent of connecting. Only IDs are written to the device.
+#[derive(Clone, Default, Deserialize, Serialize)]
+struct Choices {
+    connected: BTreeSet<String>,
+    hidden: BTreeSet<String>,
+}
+
+impl Choices {
+    fn read(bytes: &[u8]) -> Self {
+        // The original picker saved an array of connected IDs, all visible.
+        serde_json::from_slice(bytes).unwrap_or_else(|_| Self {
+            connected: serde_json::from_slice(bytes).unwrap_or_default(),
+            hidden: BTreeSet::new(),
+        })
+    }
+
+    fn visible(&self) -> BTreeSet<String> {
+        self.connected.difference(&self.hidden).cloned().collect()
+    }
+
+    fn shows(&self, id: &str) -> bool {
+        self.connected.contains(id) && !self.hidden.contains(id)
+    }
 }
 
 impl Connections {
     fn load(cache: &Path, project: &Path) -> Self {
         let identity = castle_runtime::source_revision(&format!("{:?}", project.as_os_str()));
         let path = cache.join("calendars").join(format!("{identity}.json"));
-        let ids = fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        let choices = fs::read(&path)
+            .map(|bytes| Choices::read(&bytes))
             .unwrap_or_default();
         Self {
             path: Some(path),
-            ids,
+            choices,
             ..Default::default()
         }
     }
 
-    fn set_ids(&mut self, ids: BTreeSet<String>) -> anyhow::Result<()> {
+    fn save(&mut self, mut choices: Choices) -> anyhow::Result<()> {
+        choices.hidden.retain(|id| choices.connected.contains(id));
         let path = self.path.as_ref().expect("loaded calendar preferences");
         let dir = path.parent().unwrap();
         fs::create_dir_all(dir)?;
         let file = tempfile::NamedTempFile::new_in(dir)?;
-        serde_json::to_writer(&file, &ids)?;
+        serde_json::to_writer(&file, &choices)?;
         file.persist(path)?;
-        self.ids = ids;
+        self.choices = choices;
+        self.names
+            .retain(|id, _| self.choices.connected.contains(id));
         self.catalog
             .events
-            .retain(|e| self.ids.contains(&e.calendar.id));
+            .retain(|e| self.choices.shows(&e.calendar.id));
         self.pending = None;
         self.requested = None;
         Ok(())
@@ -73,17 +108,41 @@ impl Connections {
         &self.catalog.events
     }
 
-    fn missing(&self) -> bool {
-        self.ids
+    fn apply_catalog(&mut self, catalog: Catalog) {
+        self.pending = None;
+        self.checked = true;
+        if catalog.access == Access::Granted {
+            for calendar in &catalog.calendars {
+                if self.choices.connected.contains(&calendar.id) {
+                    self.names.insert(calendar.id.clone(), calendar.name());
+                }
+            }
+        } else {
+            self.names.clear();
+        }
+        self.catalog = catalog;
+    }
+
+    fn visible_count(&self) -> usize {
+        self.catalog
+            .calendars
             .iter()
-            .any(|id| !self.catalog.calendars.iter().any(|c| &c.id == id))
+            .filter(|c| self.choices.shows(&c.id))
+            .count()
+    }
+
+    fn missing_ids(&self) -> impl Iterator<Item = &String> {
+        self.choices
+            .connected
+            .iter()
+            .filter(|id| !self.catalog.calendars.iter().any(|c| &c.id == *id))
     }
 
     pub(super) fn event(&self, key: &str) -> Option<&Occurrence> {
         self.events().iter().find(|event| event.key == key)
     }
 
-    pub(super) fn invalidate(&mut self) {
+    pub(in crate::ui) fn invalidate(&mut self) {
         if self.pending.is_none() {
             self.requested = None;
         }
@@ -167,7 +226,7 @@ impl CastleApp {
             };
             self.connections = Connections::load(self.launcher.cache_root(), &library.project_path);
         }
-        if self.connections.focus.is_none() && self.connections.ids.is_empty() {
+        if self.connections.focus.is_none() && self.connections.choices.connected.is_empty() {
             return;
         }
         self.connections.activation.get_or_insert_with(|| {
@@ -185,8 +244,13 @@ impl CastleApp {
 
     fn read_calendars(&mut self, prompt: bool, cx: &mut Context<Self>) {
         let coverage = Coverage::new(&self.calendar);
-        let ids = self.connections.ids.clone();
+        // Even when every calendar is hidden, keep checking access and
+        // availability. An empty selection never issues an event query.
+        let ids = self.connections.choices.visible();
+        #[cfg(not(test))]
         let reply = native::read(&ids, coverage.spans(), prompt);
+        #[cfg(test)]
+        let reply = self.connections.store.read(&ids, prompt);
         self.connections.requested = Some(coverage);
         // Dropping the previous GPUI task retires its receiver, including
         // when this window switches projects during a permission prompt.
@@ -197,8 +261,7 @@ impl CastleApp {
                 .spawn(async move { Catalog::read(&bytes, &ids) })
                 .await;
             let _ = this.update(cx, |app, cx| {
-                app.connections.pending = None;
-                app.connections.catalog = catalog;
+                app.connections.apply_catalog(catalog);
                 app.clear_missing_event();
                 cx.notify();
             });
@@ -217,11 +280,31 @@ impl CastleApp {
     }
 
     fn select_calendars(&mut self, ids: BTreeSet<String>, cx: &mut Context<Self>) {
+        let mut choices = self.connections.choices.clone();
+        choices.connected = ids;
+        self.save_calendar_choices(choices, cx);
+    }
+
+    fn toggle_calendar_visibility(&mut self, id: &str, cx: &mut Context<Self>) {
+        let mut choices = self.connections.choices.clone();
+        if !choices.connected.contains(id) {
+            return;
+        }
+        if !choices.hidden.remove(id) {
+            choices.hidden.insert(id.to_owned());
+        }
+        self.save_calendar_choices(choices, cx);
+    }
+
+    fn save_calendar_choices(&mut self, choices: Choices, cx: &mut Context<Self>) {
         self.connections.error = self
             .connections
-            .set_ids(ids)
+            .save(choices)
             .err()
             .map(|_| "Couldn’t save your calendar choices on this device.");
+        if self.connections.error.is_some() && self.connections.focus.is_none() {
+            self.show_calendars(cx);
+        }
         self.clear_missing_event();
         cx.notify();
     }

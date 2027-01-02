@@ -86,11 +86,20 @@ Reserve **Create event** for new drafts. Move a deleted event straight to
 Trash and offer **Undo** beside the event name.
 
 Use the [calendar picker](crates/castle_app/src/ui/calendar/external/view.rs)
-to show calendars from this device. Group calendars by account. Make the
-whole row a checkbox and pair each name with its event color. Multiple
-checks leave the white off. In the grid, give a selected external event the
-same white and color strip as a Castle event. Show its calendar, read-only
-status and meeting link in the inspector. Omit edit and drag controls.
+to connect calendars from this device. Group calendars by account. The
+checkbox and name toggle the connection. For connected calendars, keep
+the [eye button](crates/castle_app/src/ui/calendar/external/visibility.rs)
+in a separate stone. The same eye sits at the end of each sidebar row.
+Press anywhere on that row to show or hide its events. Keep the calendar
+color visible and cross out the eye when hidden. Leave the white off.
+
+Show [access problems](crates/castle_app/src/ui/calendar/external/health.rs)
+above the grid, with a mark, a short status and a recovery action. Keep the
+status visible while checking again, including on iPhone.
+
+In the grid, give a selected external event the same white and color strip
+as a Castle event. Show its calendar, read-only status and meeting link in
+the inspector. Omit edit and drag controls.
 
 ## Motion and layout
 

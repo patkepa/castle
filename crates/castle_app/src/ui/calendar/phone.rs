@@ -63,7 +63,7 @@ impl CastleApp {
                 )
                 .when(external::SUPPORTED, |bar| {
                     bar.action(
-                        icon_action("calendar-connections", "link", "External calendars")
+                        icon_action("calendar-connections", "link", self.connections.label())
                             .debug_selector(|| "calendar-connections".into())
                             .on_click(cx.listener(|this, _, _, cx| this.show_calendars(cx))),
                     )
@@ -81,6 +81,10 @@ impl CastleApp {
                 && self.calendar.selection.is_none()
                 && self.calendar.selected_event.is_none();
             let page = page
+                .children(
+                    self.calendar_notice(cx)
+                        .map(|notice| notice.mb(px(brick::GAP))),
+                )
                 .child(
                     div()
                         .flex_none()

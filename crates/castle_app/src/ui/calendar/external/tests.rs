@@ -41,19 +41,42 @@ fn sample() -> Vec<u8> {
 
 // Exercise the asynchronous picker and projection without requesting access
 // to the developer's calendar or displaying any real account information.
-pub(super) fn read(
-    ids: &BTreeSet<String>,
-    _: Vec<[String; 2]>,
-    prompt: bool,
-) -> async_channel::Receiver<Vec<u8>> {
-    let (sender, receiver) = async_channel::bounded(1);
-    let response = if prompt || !ids.is_empty() {
-        sample()
-    } else {
-        br#"{"access":"ask"}"#.to_vec()
-    };
-    sender.try_send(response).unwrap();
-    receiver
+#[derive(Default)]
+pub(super) struct Store {
+    granted: bool,
+    pub(super) response: Option<Vec<u8>>,
+    queried: BTreeSet<String>,
+}
+
+impl Store {
+    pub(super) fn read(
+        &mut self,
+        ids: &BTreeSet<String>,
+        prompt: bool,
+    ) -> async_channel::Receiver<Vec<u8>> {
+        let (sender, receiver) = async_channel::bounded(1);
+        self.queried = ids.clone();
+        self.granted |= prompt || !ids.is_empty();
+        let response = self.response.clone().unwrap_or_else(|| {
+            if self.granted {
+                sample()
+            } else {
+                br#"{"access":"ask"}"#.to_vec()
+            }
+        });
+        sender.try_send(response).unwrap();
+        receiver
+    }
+}
+
+impl Connections {
+    pub(in crate::ui::calendar) fn set_test_response(&mut self, reply: Option<&[u8]>) {
+        self.store.response = reply.map(<[u8]>::to_vec);
+    }
+
+    pub(in crate::ui::calendar) fn queried(&self) -> &BTreeSet<String> {
+        &self.store.queried
+    }
 }
 
 fn day(date: &str) -> NaiveDate {
@@ -136,23 +159,94 @@ fn saves_only_device_calendar_ids_per_project_and_forgets_disconnected_events() 
     let root = tempfile::tempdir().unwrap();
     let project = Path::new("Studio.castle");
     let mut state = Connections::load(root.path(), project);
-    assert!(state.ids.is_empty());
-    state.set_ids(BTreeSet::from(["work".into()])).unwrap();
-    state.catalog = Catalog::read(&sample(), &state.ids);
+    assert!(state.choices.connected.is_empty());
+    state
+        .save(Choices {
+            connected: BTreeSet::from(["work".into()]),
+            ..Default::default()
+        })
+        .unwrap();
+    state.catalog = Catalog::read(&sample(), &state.choices.visible());
     assert!(!state.events().is_empty());
     assert_eq!(
         fs::read_to_string(state.path.as_ref().unwrap()).unwrap(),
-        r#"["work"]"#
+        r#"{"connected":["work"],"hidden":[]}"#
     );
-    assert_eq!(Connections::load(root.path(), project).ids, state.ids);
+    assert_eq!(
+        Connections::load(root.path(), project).choices.connected,
+        state.choices.connected
+    );
     assert!(
         Connections::load(root.path(), Path::new("Other.castle"))
-            .ids
+            .choices
+            .connected
             .is_empty()
     );
-    state.set_ids(BTreeSet::new()).unwrap();
+    state.save(Choices::default()).unwrap();
     assert!(state.events().is_empty());
-    assert!(Connections::load(root.path(), project).ids.is_empty());
+    assert!(
+        Connections::load(root.path(), project)
+            .choices
+            .connected
+            .is_empty()
+    );
+}
+
+#[test]
+fn remembers_hidden_calendars_separately_and_upgrades_existing_choices() {
+    let root = tempfile::tempdir().unwrap();
+    let project = Path::new("Studio.castle");
+    let mut state = Connections::load(root.path(), project);
+    let original = Choices::read(br#"["family","work"]"#);
+    assert_eq!(original.visible().len(), 2);
+    state.catalog = Catalog::read(&sample(), &original.visible());
+    let mut choices = original.clone();
+    choices.hidden.insert("work".into());
+    state.save(choices).unwrap();
+    assert_eq!(state.events().len(), 2);
+    let saved = Connections::load(root.path(), project).choices;
+    assert_eq!(saved.connected, original.connected);
+    assert_eq!(saved.visible(), BTreeSet::from(["family".into()]));
+    let mut disconnected = saved;
+    disconnected.connected.remove("work");
+    state.save(disconnected).unwrap();
+    assert!(state.choices.hidden.is_empty());
+    assert_eq!(state.choices.visible(), state.choices.connected);
+}
+
+#[test]
+fn health_tracks_missing_sources_until_reconnected_and_forgets_names_on_revocation() {
+    use super::health::Problem;
+    let mut state = Connections::default();
+    state.choices.connected = BTreeSet::from(["family".into(), "work".into()]);
+    state.choices.hidden.insert("family".into());
+    assert!(state.problem().is_none());
+    let visible = state.choices.visible();
+    state.apply_catalog(Catalog::read(&sample(), &visible));
+    assert!(state.problem().is_none());
+    assert_eq!(state.visible_count(), 1);
+    let mut partial = Catalog::read(&sample(), &visible);
+    partial.calendars.retain(|c| c.id != "family");
+    state.apply_catalog(partial);
+    state.invalidate();
+    assert!(state.problem() == Some(Problem::Missing(1)));
+    assert_eq!(state.names["family"], "Family · iCloud");
+    assert_eq!(state.events().len(), 2);
+    state.apply_catalog(Catalog::read(&sample(), &visible));
+    assert!(state.problem().is_none());
+    for (access, problem) in [
+        (Access::Denied, Problem::Denied),
+        (Access::Restricted, Problem::Restricted),
+        (Access::Ask, Problem::NeedsPermission),
+        (Access::Error, Problem::ReadFailed),
+    ] {
+        state.apply_catalog(Catalog {
+            access,
+            ..Default::default()
+        });
+        assert!(state.names.is_empty() && state.events().is_empty());
+        assert!(state.problem() == Some(problem));
+    }
 }
 
 #[test]

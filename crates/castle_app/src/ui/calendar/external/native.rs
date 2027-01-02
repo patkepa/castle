@@ -45,9 +45,6 @@ pub(super) fn read(
     receiver
 }
 
-#[cfg(test)]
-pub(super) use super::tests::read;
-
 #[cfg(all(not(target_vendor = "apple"), not(test)))]
 pub(super) fn read(
     _: &BTreeSet<String>,

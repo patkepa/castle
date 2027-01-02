@@ -86,7 +86,19 @@ fn render_external_calendars() {
         cx.run_until_parked();
         app.update(&mut cx, |app, cx| app.show_calendars(cx));
         for state in [
-            "ask", "setup", "denied", "empty", "picker", "grid", "meeting",
+            "ask",
+            "setup",
+            "denied",
+            "empty",
+            "picker",
+            "grid",
+            "meeting",
+            "hidden",
+            "picker-hidden",
+            "missing",
+            "review-missing",
+            "access-off",
+            "failed",
         ] {
             cx.run_until_parked();
             cx.update_window(win.into(), |_, window, cx| {
@@ -105,6 +117,31 @@ fn render_external_calendars() {
                         "meeting" => {
                             let key = connections.events()[0].key.clone();
                             app.edit_calendar_event(key, date, window, cx);
+                        }
+                        "hidden" => {
+                            app.close_calendar_details(window, cx);
+                            app.toggle_calendar_visibility("family", cx);
+                        }
+                        "picker-hidden" | "review-missing" => app.show_calendars(cx),
+                        "access-off" => {
+                            connections.focus = None;
+                            connections.set_test_response(Some(br#"{"access":"denied"}"#));
+                            connections.invalidate();
+                            app.focus_shell(window, cx);
+                        }
+                        "failed" => {
+                            connections.set_test_response(Some(b"invalid reply"));
+                            connections.invalidate();
+                        }
+                        "missing" => {
+                            connections.focus = None;
+                            app.focus_shell(window, cx);
+                            let mut reply: serde_json::Value =
+                                serde_json::from_slice(&sample()).unwrap();
+                            reply["calendars"].as_array_mut().unwrap().remove(0);
+                            app.connections
+                                .set_test_response(Some(&serde_json::to_vec(&reply).unwrap()));
+                            app.connections.invalidate();
                         }
                         _ => {}
                     }

@@ -28,6 +28,16 @@ pub(in crate::ui::calendar) struct Calendar {
     pub color: CalendarEventColor,
 }
 
+impl Calendar {
+    pub(super) fn name(&self) -> String {
+        if self.account.is_empty() {
+            self.title.clone()
+        } else {
+            format!("{} · {}", self.title, self.account)
+        }
+    }
+}
+
 pub(in crate::ui::calendar) struct Occurrence {
     pub key: String,
     pub calendar: Calendar,

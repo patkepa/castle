@@ -516,11 +516,21 @@ Return to Castle and refresh the list. Open a meeting to see its time,
 calendar and location. A **Join** button appears for recognized Teams,
 Google Meet and Zoom links. Make changes in the original calendar.
 
-Castle remembers the selected calendar IDs for this project on this device.
-External events stay out of the project, search index and Castle sync.
-The calendar refreshes while open and when you return to it. Uncheck
-a calendar or choose **Disconnect all** to hide its events in Castle.
-Your device accounts and their events stay intact.
+To hide events temporarily, press the [calendar’s row](../../docs/screenshots/calendar-visibility.png)
+below the mini-month on Mac or iPad. On any device, open **External calendars** and press the eye
+beside a connected calendar. The crossed-out eye means the calendar is
+hidden. Press it again to bring the events back. Uncheck the calendar to
+disconnect it, or use **Disconnect all**. Device accounts stay intact.
+
+If Castle loses access, the [status above the grid](../../docs/screenshots/calendar-health-phone.png)
+offers a way to restore permission, retry the read or
+[review unavailable calendars](../../docs/screenshots/calendar-unavailable-phone.png).
+Check that the account still has Calendars enabled and refresh
+before forgetting a missing calendar. Other calendars stay connected.
+
+Castle remembers connected and hidden calendar IDs for this project on this
+device. It reads events only for visible calendars and refreshes while open
+and when you return. Events stay out of the project, search index and Castle sync.
 
 Preview the picker on [Mac](../../docs/screenshots/calendar-external-mac.png),
 [iPad](../../docs/screenshots/calendar-external-ipad.png) and
