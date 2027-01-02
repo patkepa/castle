@@ -50,7 +50,7 @@ use model::{RelationshipIndex, matches_query, visible_category};
 /// How wide someone's profile is, with the gap before it.
 const PROFILE_WIDTH: f32 = 339.;
 /// How far the graph can be zoomed out, and in if its names have room sooner.
-const FARTHEST: f32 = 0.15;
+const FARTHEST: f32 = 0.04;
 const CLOSEST: f32 = 1.8;
 /// The least space between the graph and the edges of its page.
 const MARGIN: f32 = 26.;

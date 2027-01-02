@@ -153,6 +153,46 @@ fn remove_person_requires_confirmation_and_can_be_restored(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn graph_fits_people_dragged_beyond_the_old_plane(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("library/people");
+    fs::create_dir_all(&folder).unwrap();
+    add_person(&folder, "ada", "Ada", "family", "");
+    let (app, cx, _session) = open(cx, dir.path());
+    app.update(cx, |app, _| {
+        let view = app
+            .people_view(app.library_state.snapshot().unwrap())
+            .unwrap();
+        let (width, height) = (view.width, view.height);
+        let people = &mut app.people;
+        let (x, y) = people.simulation.position("root:owner").unwrap();
+        assert_eq!((x, y), (width / 2., height / 2.));
+        let id = "person:person_ada";
+        people.zoom = 1.;
+        people.drag = Some(GraphDrag {
+            start: Point::default(),
+            target: DragTarget::Node {
+                id: id.into(),
+                x,
+                y,
+            },
+        });
+        people.move_graph_drag(point(px(1200.), px(750.)), width, height);
+        people.drag = None;
+        assert_eq!(people.pins[id], (x + 1200., y + 750.));
+        people.pins.insert("root:owner".into(), (0., 0.));
+        assert!(people.fit_graph());
+        let viewport = people.graph_scroll.bounds();
+        for &(x, y) in people.pins.values() {
+            let at = viewport.origin
+                + people.graph_origin
+                + point(px(x * people.zoom), px(y * people.zoom));
+            assert!(viewport.contains(&at));
+        }
+    });
+}
+
+#[gpui::test]
 fn graph_camera_and_inspector_follow_pointer_controls(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().join("library/people");
@@ -254,7 +294,9 @@ fn settled_edges_replay_until_geometry_style_or_camera_changes(cx: &mut TestAppC
         app.update(cx, |app, _| {
             app.people.auto_fit = false;
             app.people.zoom = 0.38;
-            app.people.graph_origin = point(px(80.), px(60.));
+            let (x, y) = app.people.simulation.position("root:owner").unwrap();
+            app.people.graph_origin = app.people.graph_scroll.bounds().size.center()
+                - point(px(x * app.people.zoom), px(y * app.people.zoom));
         });
         window.draw(cx).clear(cx);
         let initial = presentation::EDGE_PAINTS.get();
@@ -513,9 +555,10 @@ fn measure_people_graph(cx: &mut TestAppContext) {
                     } else {
                         0.
                     };
+                    let (x, y) = app.people.simulation.position("root:owner").unwrap();
                     app.people.graph_origin = point(
-                        viewport.width / 2. - px(780. * zoom) + px(offset),
-                        viewport.height / 2. - px(500. * zoom),
+                        viewport.width / 2. - px(x * zoom) + px(offset),
+                        viewport.height / 2. - px(y * zoom),
                     );
                 });
                 let start = Instant::now();
