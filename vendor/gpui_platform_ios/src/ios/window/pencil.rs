@@ -77,6 +77,7 @@ impl Target {
 pub(super) struct Handler {
     claimed: Cell<Option<TouchId>>,
     finger: Cell<Option<TouchId>>,
+    actions_enabled: Cell<bool>,
     send: Box<dyn Fn(Event) -> bool>,
 }
 
@@ -188,7 +189,12 @@ define_class!(
         #[unsafe(method(pencilInteraction:didReceiveSqueeze:))]
         fn squeeze(&self, interaction: &UIPencilInteraction, squeeze: &UIPencilInteractionSqueeze) {
             let action = UIPencilInteraction::preferredSqueezeAction(self.mtm());
-            let drawing = self.ivars().drawing.borrow().upgrade().is_some();
+            let drawing = self
+                .ivars()
+                .drawing
+                .borrow()
+                .upgrade()
+                .is_some_and(|handler| handler.actions_enabled.get());
             if drawing && squeeze.phase() == UIPencilInteractionPhase::Ended {
                 self.act(interaction, action, squeeze.hoverPose());
             }
@@ -238,7 +244,8 @@ impl Delegate {
         let Some(handler) = self.ivars().drawing.borrow().upgrade() else {
             return;
         };
-        if handler.claimed.get().is_some()
+        if !handler.actions_enabled.get()
+            || handler.claimed.get().is_some()
             || matches!(action, Action::Ignore | Action::RunSystemShortcut)
         {
             return;
@@ -271,7 +278,15 @@ pub fn prefers_pencil_only() -> bool {
 // participates in touch, hover and correction delivery.
 pub struct Subscription {
     _interaction: Rc<Interaction>,
-    _handler: Rc<Handler>,
+    handler: Rc<Handler>,
+}
+
+impl Subscription {
+    /// An idle surface can listen for hover and contact while leaving
+    /// squeezes available to other interactions, such as dictation.
+    pub fn set_actions_enabled(&self, enabled: bool) {
+        self.handler.actions_enabled.set(enabled);
+    }
 }
 
 pub struct SqueezeSubscription {
@@ -297,6 +312,7 @@ pub fn listen(window: &Window, send: impl Fn(Event) -> bool + 'static) -> Option
     let handler = Rc::new(Handler {
         claimed: Cell::new(None),
         finger: Cell::new(None),
+        actions_enabled: Cell::new(true),
         send: Box::new(send),
     });
     interaction
@@ -306,7 +322,7 @@ pub fn listen(window: &Window, send: impl Fn(Event) -> bool + 'static) -> Option
         .replace(Rc::downgrade(&handler));
     Some(Subscription {
         _interaction: interaction,
-        _handler: handler,
+        handler,
     })
 }
 

@@ -985,16 +985,101 @@ fn web_ink_survives_reopening_and_is_inactive_on_a_different_page(cx: &mut TestA
 }
 
 #[gpui::test]
+fn pencil_resumes_the_canvas_tool_without_turning_a_finger_tap_into_ink(cx: &mut TestAppContext) {
+    use crate::ui::{
+        form_factor::FormFactor,
+        ink::{Kind, Pointer, Tool, pencil},
+    };
+    let (app, cx, _dir) = canvas_window(cx);
+    app.update(cx, |app, cx| {
+        app.form_factor = FormFactor::Tablet;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let original = data(&app, cx);
+    click(cx, "canvas-highlighter");
+    click(cx, "canvas-ink");
+    click(cx, "Blue");
+    click(cx, "canvas-highlighter");
+    click(cx, "Thick");
+    click(cx, "canvas-tool-select");
+    let start = position(&app, cx, 50, 60);
+    let end = position(&app, cx, 420, 60);
+    for phase in [TouchPhase::Started, TouchPhase::Ended] {
+        cx.simulate_event(TouchEvent {
+            id: TouchId(1),
+            position: start,
+            phase,
+            ..Default::default()
+        });
+    }
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            let board = app.canvas.active.as_ref().unwrap();
+            assert!(board.drawing.tool.is_none());
+            assert!(board.selected.contains("a"));
+            // Hover activates the rail, with no mark or history until contact.
+            let tools = app.resume_canvas_drawing(window, cx).unwrap();
+            assert!(tools.tool == Some(Tool::Draw(Kind::Highlighter)));
+            let board = app.canvas.active.as_ref().unwrap();
+            assert!(board.focus.is_focused(window) && board.selected.is_empty());
+            assert!(board.gesture.is_none() && board.undo.is_empty());
+            assert_eq!(board.document.data, original);
+            pencil::test_stroke(start, end, Pointer::Up, |event, at| {
+                app.draw_on_canvas(event, at, window, cx)
+            });
+        });
+    });
+    let drawn = data(&app, cx);
+    let stroke = &drawn.extensions["castleDrawings"][0];
+    assert_eq!(stroke["kind"], "highlighter");
+    assert_eq!(stroke["color"], "#65b3ff");
+    let zoom = app.read_with(cx, |app, _| app.canvas.zoom());
+    assert!((stroke["width"].as_f64().unwrap() * zoom - 32.).abs() < 0.01);
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(data(&app, cx), original);
+}
+
+#[gpui::test]
+fn pencil_leaves_placement_and_editing_alone(cx: &mut TestAppContext) {
+    use crate::ui::form_factor::FormFactor;
+    let (app, cx, _dir) = canvas_window(cx);
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            assert!(app.resume_canvas_drawing(window, cx).is_none());
+            app.form_factor = FormFactor::Tablet;
+            let text = PlacementTool::Card(CanvasNodeKind::Text);
+            app.choose_canvas_tool(Some(text), cx);
+            assert!(app.resume_canvas_drawing(window, cx).is_none());
+            assert_eq!(app.canvas.active.as_ref().unwrap().tool, Some(text));
+            app.choose_canvas_tool(None, cx);
+            app.select_canvas_node("a", cx);
+            app.canvas.active.as_mut().unwrap().inline_text = true;
+            assert!(app.resume_canvas_drawing(window, cx).is_none());
+            let board = app.canvas.active.as_ref().unwrap();
+            assert!(board.inline_text && board.selected.contains("a"));
+            assert!(board.drawing.tool.is_none() && board.undo.is_empty());
+        });
+    });
+}
+
+#[gpui::test]
 fn pencil_cancellation_and_card_ink_share_board_history(cx: &mut TestAppContext) {
-    use crate::ui::ink::{Pointer, pencil};
+    use crate::ui::{
+        form_factor::FormFactor,
+        ink::{Kind, Pointer, Tool, pencil},
+    };
     let (app, cx, _dir) = canvas_window(cx);
     let start = position(&app, cx, 50, 60);
     let end = position(&app, cx, 100, 60);
     let original = data(&app, cx);
-    click(cx, "canvas-pen");
     for finish in [Pointer::Cancel, Pointer::Up] {
         cx.update(|window, cx| {
             app.update(cx, |app, cx| {
+                // No prior hover or toolbar press. The first sample starts the stroke.
+                app.form_factor = FormFactor::Tablet;
+                let tools = app.resume_canvas_drawing(window, cx).unwrap();
+                assert!(tools.tool == Some(Tool::Draw(Kind::Pen)));
                 pencil::test_stroke(start, end, finish, |event, at| {
                     app.draw_on_canvas(event, at, window, cx)
                 });

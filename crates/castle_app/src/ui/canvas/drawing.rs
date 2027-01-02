@@ -360,9 +360,18 @@ impl CastleApp {
         if let Some(active) = &mut self.canvas.active {
             active.drawing.apply(action);
             active.focus.focus(window, cx);
-            self.save_ink_styles(cx);
+            self.save_canvas_ink_styles(cx);
             cx.notify();
         }
+    }
+
+    fn save_canvas_ink_styles(&mut self, cx: &mut Context<Self>) {
+        if self.policy().pencil_starts_canvas_drawing
+            && let Some(board) = &self.canvas.active
+        {
+            board.drawing.remember_canvas_tool();
+        }
+        self.save_ink_styles(cx);
     }
 
     pub(super) fn choose_drawing_tool(
@@ -391,7 +400,44 @@ impl CastleApp {
             board.drawing.apply(Action::Tool(tool));
         }
         board.focus.focus(window, cx);
+        self.save_canvas_ink_styles(cx);
         cx.notify();
+    }
+
+    /// Only a native Pencil over the board can enter drawing from Select.
+    /// A hover must never submit a draft or cancel an interaction.
+    pub(super) fn resume_canvas_drawing(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Tools> {
+        let board = self.canvas.active.as_ref()?;
+        if !self.policy().pencil_starts_canvas_drawing
+            || self.route != crate::route::Route::Canvas
+            || !self.can_navigate_from_shell()
+            || self.canvas.opening
+            || self.canvas.importing
+            || self.canvas.creating.is_some()
+            || self.canvas.confirm_reload
+            || board.menu_open()
+            || board.document_menu
+            || board.inline_text
+            || board.details_open
+            || board.find.is_some()
+            || board.live.is_some()
+            || board.space_pan
+            || board.tool.is_some()
+            || board.drawing.choosing_tool()
+            || board.interacting(cx)
+        {
+            return None;
+        }
+        if board.drawing.tool.is_none() {
+            let tool = board.drawing.canvas_tool();
+            self.choose_drawing_tool(tool, window, cx);
+        }
+        let board = self.canvas.active.as_ref()?;
+        board.drawing.tool.map(|_| board.drawing.tools.clone())
     }
 
     pub(super) fn finish_drawing(
@@ -452,7 +498,7 @@ impl CastleApp {
             Err(error) => self.canvas.error = Some(error.to_string()),
         }
         if picker {
-            self.save_ink_styles(cx);
+            self.save_canvas_ink_styles(cx);
         }
         self.schedule_presence(cx);
         cx.notify();
@@ -463,14 +509,21 @@ impl CastleApp {
         board: &OpenCanvas,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    ) -> Option<gpui::Div> {
         let draw = cx.weak_entity();
+        let resume = draw.clone();
         let choose = draw.clone();
         let pencil = ink::pencil::overlay(
             &board.drawing,
             &board.focus,
             window,
             cx,
+            move |window, cx| {
+                resume
+                    .update(cx, |app, cx| app.resume_canvas_drawing(window, cx))
+                    .ok()
+                    .flatten()
+            },
             move |pointer, at, window, cx| {
                 draw.update(cx, |app, cx| app.draw_on_canvas(pointer, at, window, cx))
                     .unwrap_or(false)
@@ -479,7 +532,12 @@ impl CastleApp {
                 let _ = choose.update(cx, |app, cx| app.use_drawing_tools(action, window, cx));
             },
         );
-        div()
+        // The idle Pencil hitbox lets normal card and board gestures through.
+        // Keep the same subscription and claimed touch as the toolbar changes.
+        if board.drawing.tool.is_none() {
+            return pencil;
+        }
+        let layer = div()
             .absolute()
             .inset_0()
             .block_mouse_except_scroll()
@@ -507,7 +565,8 @@ impl CastleApp {
                     }
                 }),
             )
-            .on_mouse_down(MouseButton::Middle, cx.listener(Self::begin_canvas_surface))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::begin_canvas_surface));
+        Some(layer)
     }
 
     pub(super) fn touch_canvas(
