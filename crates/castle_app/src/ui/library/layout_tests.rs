@@ -8,20 +8,21 @@ use gpui_kit::test::{TestQueryExt, TestWindowExt};
 use super::ViewMode;
 use crate::{
     route::Route,
-    ui::{CastleApp, brick::GAP},
+    ui::{CastleApp, brick::GAP, form_factor::FormFactor, phone::PhoneTab},
 };
 
 pub(in crate::ui) fn open<'a>(
     cx: &'a mut gpui::TestAppContext,
     temp: &Path,
 ) -> (Entity<CastleApp>, &'a mut VisualTestContext, LibrarySession) {
-    let (app, cx, session, _) = open_with_events(cx, temp);
+    let (app, cx, session, _) = open_layout(cx, temp, FormFactor::Desktop);
     (app, cx, session)
 }
 
-fn open_with_events<'a>(
+fn open_layout<'a>(
     cx: &'a mut gpui::TestAppContext,
     temp: &Path,
+    layout: FormFactor,
 ) -> (
     Entity<CastleApp>,
     &'a mut VisualTestContext,
@@ -45,10 +46,11 @@ fn open_with_events<'a>(
     let mut content = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
         let app = cx.new(|cx| {
-            let mut app = CastleApp::new(
+            let mut app = CastleApp::with_layout(
                 SessionLauncher::new(&repo, &cache),
                 Ok(vec![]),
                 Ok(None),
+                layout,
                 cx,
             );
             app.library_chooser_visible = false;
@@ -114,7 +116,7 @@ fn playlist_controls_follow_the_current_folder_and_edited_excerpts(cx: &mut gpui
         "# Example\n\nhttps://example.com/recording.mp4",
     )
     .unwrap();
-    let (app, cx, session, events) = open_with_events(cx, temp.path());
+    let (app, cx, session, events) = open_layout(cx, temp.path(), FormFactor::Desktop);
     let folder = Route::browse("notes", vec![]);
     let clips = Route::browse("notes", vec!["clips".into()]);
     for (route, visible) in [(folder.clone(), false), (clips, true), (folder, false)] {
@@ -247,7 +249,10 @@ fn breadcrumbs_browse_the_level_of_each_folder_and_note(cx: &mut gpui::TestAppCo
         );
         assert!(items(window).is_empty());
         window.click(("breadcrumb", 0usize), cx);
-        assert_eq!(items(window), ["Open Library", "Notes", "Wiki"]);
+        assert_eq!(
+            items(window),
+            ["Open Library", "Open Collections", "Notes", "Wiki"]
+        );
     });
     cx.run_until_parked();
     cx.update(|window, cx| {
@@ -353,7 +358,7 @@ fn long_breadcrumbs_keep_the_note_and_its_dropdown_in_reach(cx: &mut gpui::TestA
 }
 
 #[gpui::test]
-fn home_keeps_the_castle_compact_and_navigation_on_visible_notes(cx: &mut gpui::TestAppContext) {
+fn home_keeps_the_castle_compact_and_navigation_on_visible_entries(cx: &mut gpui::TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let notes = temp.path().join("library/notes");
     fs::create_dir_all(&notes).unwrap();
@@ -367,12 +372,16 @@ fn home_keeps_the_castle_compact_and_navigation_on_visible_notes(cx: &mut gpui::
         app.update(cx, |app, cx| app.focus_shell(window, cx));
     });
     cx.run_until_parked();
-    for (width, height, count) in [(640., 530., 5), (1240., 1000., 8)] {
+    for (width, height, count) in [(640., 530., 4), (1240., 1000., 10)] {
         cx.simulate_resize(gpui::size(px(width), px(height)));
         cx.run_until_parked();
         cx.update(|window, cx| window.render_frame(cx));
         let sky = cx.debug_bounds("home-sky").unwrap();
         assert!(sky.size.height <= px(200.));
+        let heading = cx.debug_bounds("home-collections").unwrap();
+        let folder = cx.debug_bounds("section-tile-notes").unwrap();
+        assert!(heading.top() > sky.bottom() && heading.bottom() < folder.top());
+        assert!(folder.bottom() <= px(height));
         assert_eq!(app.read_with(cx, |app, _| app.home.stones()), count);
         cx.simulate_keystrokes("down");
         cx.run_until_parked();
@@ -380,6 +389,188 @@ fn home_keeps_the_castle_compact_and_navigation_on_visible_notes(cx: &mut gpui::
         cx.simulate_keystrokes("up");
         cx.run_until_parked();
         assert!(app.read_with(cx, |app, _| app.library_selection.is_none()));
+    }
+    session.shutdown();
+}
+
+#[gpui::test]
+fn collections_open_from_home_and_browse_down_to_a_note(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let library = temp.path().join("library");
+    fs::create_dir_all(library.join("notes/trips/paris")).unwrap();
+    fs::create_dir_all(library.join("wiki")).unwrap();
+    fs::write(library.join("notes/trips/paris/city.md"), "# City map\n").unwrap();
+    let (app, cx, session) = open(cx, temp.path());
+    cx.simulate_accessibility_activation();
+    cx.update(|window, cx| {
+        cx.set_reduce_motion(true);
+        window.activate_window();
+        app.update(cx, |app, cx| app.focus_shell(window, cx));
+        window.render_frame(cx);
+    });
+    let click = |cx: &mut VisualTestContext, selector| {
+        let target = cx.debug_bounds(selector).unwrap().center();
+        cx.simulate_click(target, Default::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+    };
+    let current = |cx: &VisualTestContext| app.read_with(cx, |app, _| app.route.clone());
+    let back = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| window.click("chrome-Back", cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+    };
+    let note = cx.debug_bounds("note-tile-notes/trips/paris/city").unwrap();
+    let heading = cx.debug_bounds("home-collections").unwrap();
+    let notes = cx.debug_bounds("section-tile-notes").unwrap();
+    let wiki = cx.debug_bounds("section-tile-wiki").unwrap();
+    assert!(note.bottom() < heading.top() && heading.bottom() < notes.top());
+    assert_eq!(wiki.top(), notes.top());
+    assert!(wiki.right() < notes.left());
+    cx.update(|window, _| {
+        let tree = window.debug_a11y_tree_json().unwrap();
+        assert!(tree.contains("Notes, 1 note") && tree.contains("Wiki, 0 notes"));
+    });
+    click(cx, "section-tile-notes");
+    assert_eq!(current(cx), Route::browse("notes", vec![]));
+    click(cx, "folder-notes-trips");
+    click(cx, "folder-notes-trips-paris");
+    click(cx, "note-tile-notes/trips/paris/city");
+    assert_eq!(current(cx), Route::Note("notes/trips/paris/city".into()));
+    for _ in 0..4 {
+        back(cx);
+    }
+    assert_eq!(current(cx), Route::library_root());
+    click(cx, "home-collections");
+    assert_eq!(current(cx), Route::Collections);
+    assert!(cx.debug_bounds("home-sky").is_none());
+    assert!(
+        cx.debug_bounds("note-tile-notes/trips/paris/city")
+            .is_none()
+    );
+    cx.update(|window, cx| {
+        assert_eq!(
+            window.find(("breadcrumb", 1usize)).label(),
+            Some("Browse Collections")
+        );
+        assert!(window.try_find("list-view").is_none());
+        assert_eq!(
+            app.read(cx)
+                .new_entry_directory(&Route::Collections, super::EntryKind::Folder),
+            Some(String::new())
+        );
+    });
+    click(cx, "section-tile-wiki");
+    assert_eq!(current(cx), Route::browse("wiki", vec![]));
+    back(cx);
+    assert_eq!(current(cx), Route::Collections);
+    back(cx);
+    assert_eq!(current(cx), Route::library_root());
+    session.shutdown();
+}
+
+#[gpui::test]
+fn keyboard_browses_the_heading_preview_and_filtered_collection_grid(
+    cx: &mut gpui::TestAppContext,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let library = temp.path().join("library");
+    for section in [
+        "personal",
+        "wiki",
+        "journal",
+        "notes",
+        "playlists",
+        "projects",
+    ] {
+        fs::create_dir_all(library.join(section)).unwrap();
+    }
+    fs::write(library.join("notes/one.md"), "# One\n").unwrap();
+    let (app, cx, session) = open(cx, temp.path());
+    cx.simulate_resize(gpui::size(px(390.), px(480.)));
+    cx.update(|window, cx| {
+        cx.set_reduce_motion(true);
+        window.activate_window();
+        app.update(cx, |app, cx| app.focus_shell(window, cx));
+        window.render_frame(cx);
+    });
+    cx.run_until_parked();
+    let selected =
+        |cx: &VisualTestContext| app.read_with(cx, |app, cx| app.selected_library_route(cx));
+    let white = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            crate::ui::brick::tests::white(window)
+        })
+    };
+    assert!(cx.debug_bounds("section-tile-projects").is_none());
+    cx.simulate_keystrokes("down down");
+    assert_eq!(selected(cx), Some(Route::Collections));
+    assert_eq!(white(cx), [cx.debug_bounds("home-collections").unwrap()]);
+    cx.simulate_keystrokes("down right down");
+    assert_eq!(selected(cx), Some(Route::browse("notes", vec![])));
+    assert_eq!(white(cx), [cx.debug_bounds("section-tile-notes").unwrap()]);
+    assert!(cx.debug_bounds("section-tile-notes").unwrap().bottom() <= px(480.));
+    cx.simulate_keystrokes("up up enter");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).route, Route::Collections);
+        assert_eq!(app.read(cx).selectable_library_routes(cx).len(), 6);
+    });
+    cx.simulate_keystrokes("down right down down");
+    assert_eq!(selected(cx), Some(Route::browse("projects", vec![])));
+    assert_eq!(
+        white(cx),
+        [cx.debug_bounds("section-tile-projects").unwrap()]
+    );
+    app.update(cx, |app, cx| {
+        app.search_input
+            .update(cx, |input, cx| input.set_text("wiK", cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(selected(cx), Some(Route::browse("wiki", vec![])));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        app.read_with(cx, |app, _| app.route.clone()),
+        Route::browse("wiki", vec![])
+    );
+    session.shutdown();
+}
+
+#[gpui::test]
+fn phone_collections_grid_keeps_the_path_back_to_documents(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let library = temp.path().join("library");
+    fs::create_dir_all(library.join("notes")).unwrap();
+    fs::create_dir_all(library.join("wiki")).unwrap();
+    fs::write(library.join("notes/one.md"), "# One\n").unwrap();
+    let (app, cx, session, _events) = open_layout(cx, temp.path(), FormFactor::Phone);
+    cx.simulate_resize(gpui::size(px(320.), px(568.)));
+    cx.update(|window, cx| {
+        cx.set_reduce_motion(true);
+        window.activate_window();
+        app.update(cx, |app, cx| app.select_phone_tab(PhoneTab::Documents, cx));
+        window.render_frame(cx);
+    });
+    for (selector, title) in [
+        ("home-collections", "Back to Documents"),
+        ("section-tile-notes", "Back to Collections"),
+    ] {
+        let target = cx.debug_bounds(selector).unwrap();
+        assert!(target.size.height >= px(44.));
+        cx.simulate_click(target.center(), Default::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("phone-top-bar-back").label(), Some(title));
+        });
+    }
+    for route in [Route::Collections, Route::library_root()] {
+        cx.update(|window, cx| window.click("phone-top-bar-back", cx));
+        cx.run_until_parked();
+        assert_eq!(app.read_with(cx, |app, _| app.route.clone()), route);
     }
     session.shutdown();
 }
@@ -433,7 +624,11 @@ fn library_browsing_recents_and_pins_skip_task_sources(cx: &mut gpui::TestAppCon
                 assert_eq!(library.tasks[0].id, "task_pack");
                 assert_eq!(
                     app.selectable_library_routes(cx),
-                    [Route::Note("notes/trip".into())]
+                    [
+                        Route::Note("notes/trip".into()),
+                        Route::Collections,
+                        Route::browse("notes", vec![]),
+                    ]
                 );
                 cx.notify();
             });
@@ -706,7 +901,7 @@ fn the_new_note_field_cancels_or_creates_and_opens_only_the_new_note(
 fn add_and_context_menus_create_folders_in_the_target_directory(cx: &mut gpui::TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     fs::create_dir_all(temp.path().join("library/notes/trips")).unwrap();
-    let (app, cx, session, events) = open_with_events(cx, temp.path());
+    let (app, cx, session, events) = open_layout(cx, temp.path(), FormFactor::Desktop);
     let show_change = |cx: &mut VisualTestContext| {
         loop {
             let event = events.recv_timeout(Duration::from_secs(8)).unwrap();
@@ -743,7 +938,7 @@ fn add_and_context_menus_create_folders_in_the_target_directory(cx: &mut gpui::T
     assert!(root.join("archive").is_dir());
     assert!(!root.join("notes/archive").exists());
     assert!(cx.debug_bounds("sidebar-section-archive").is_some());
-    // The home page only shows notes, so a new collection opens at once.
+    // A new collection still opens at once from Home.
     let archive = Route::browse("archive", vec![]);
     app.read_with(cx, |app, _| {
         assert_eq!(app.route, archive);

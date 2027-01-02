@@ -273,6 +273,13 @@ uses the same theme with bottom tabs and per-tab history. Use
 [`self.metrics()` and `self.policy()`](crates/castle_app/src/ui/form_factor.rs)
 for device sizes and behavior.
 
+On [Library Home](crates/castle_app/src/ui/library/home.rs), put recently
+edited notes above the [collection folders](crates/castle_app/src/ui/library/collections.rs).
+Use equal-width tiles for folders, with the note count opposite the folder icon.
+Give the **Collections** heading a chevron and make the whole row open the
+full grid. Keep the heading between the notes and folders in arrow-key order.
+Inside a collection, respect the saved list or grid view.
+
 Open [Search](crates/castle_app/src/ui/search_palette/view.rs) from the exact
 bounds of its top bar stone. Keep the top right corner fixed and reveal any
 extra width over the neighboring stones as the results unfold. Keep results

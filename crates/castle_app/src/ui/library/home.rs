@@ -1,10 +1,9 @@
-//! The home screen: the castle, how things stand, and a wall of the notes you
-//! edited last.
+//! Library Home keeps the latest notes above a preview of the collections.
 
 mod greeting;
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     path::Path,
     rc::Rc,
@@ -14,12 +13,15 @@ use std::{
 use castle_runtime::{AppSnapshot, CatalogNote};
 use chrono::Local;
 use gpui::{
-    AnyElement, Context, Div, FontWeight, ObjectFit, SharedString, Stateful, Window, div, img,
-    prelude::*, px, relative, rgb,
+    AnyElement, Context, Div, FontWeight, ObjectFit, SharedString, UniformListScrollHandle, Window,
+    div, img, prelude::*, px, relative, rgb,
 };
 use regex::Regex;
 
-use super::view::ENTRY;
+use super::{
+    collections::{self, HEADING_HEIGHT, TILE_HEIGHT},
+    view::ENTRY,
+};
 use crate::{
     route::Route,
     theme::*,
@@ -40,6 +42,10 @@ pub(in crate::ui) struct HomeState {
     /// Where the middle of each stone was in its course when last drawn, as a
     /// share of the course's width.
     wall: RefCell<Vec<Vec<f32>>>,
+    /// Notes, the Collections heading and the folders shown in the preview.
+    destinations: RefCell<Vec<Route>>,
+    /// Columns on the full Collections page, independent of the folder view mode.
+    pub(super) collection_columns: Cell<usize>,
     /// What the stones show of each note, looked up once per edit.
     faces: RefCell<HashMap<String, (String, Rc<Face>)>>,
 }
@@ -51,9 +57,25 @@ struct Face {
 }
 
 impl HomeState {
-    /// How many notes the wall shows.
+    pub(super) fn routes(&self) -> Vec<Route> {
+        self.destinations.borrow().clone()
+    }
+
+    /// How many selectable entries the wall shows.
     pub(super) fn stones(&self) -> usize {
         self.wall.borrow().iter().map(Vec::len).sum()
+    }
+
+    pub(super) fn reveal(&self, index: usize, scroll: &UniformListScrollHandle) {
+        let mut end = 0;
+        for (row, course) in self.wall.borrow().iter().enumerate() {
+            end += course.len();
+            if index < end {
+                // The greeting or phone heading precedes the selectable rows.
+                scroll.0.borrow().base_handle.scroll_to_item(row + 1);
+                break;
+            }
+        }
     }
 
     /// The stone above or below another one, or nothing at the end of the wall.
@@ -148,9 +170,18 @@ fn sky_height(height: f32) -> f32 {
 
 /// On taller pages, use the extra room for more notes with excerpts before
 /// switching to compact titles.
-fn courses(width: f32, height: f32) -> Vec<Course> {
-    let room = height - sky_height(height);
+fn courses(width: f32, height: f32, collection_rows: usize) -> Vec<Course> {
     let [large, medium, small, title, quiet] = COURSES;
+    // Leave room for folders, keeping at least one note preview even when
+    // the whole page has to scroll. A second folder row can be below the fold.
+    let available = height - sky_height(height) - HEADING_HEIGHT - GAP;
+    let row = TILE_HEIGHT + GAP;
+    let reserve = if available >= large.height + GAP + row * collection_rows as f32 {
+        collection_rows
+    } else {
+        collection_rows.min(1)
+    };
+    let room = (available - row * reserve as f32).max(medium.height + GAP);
     let standard: f32 = COURSES.iter().map(|course| course.height + GAP).sum();
     let extra = ((room - standard).max(0.) / (medium.height + GAP)) as usize;
     let mut used = 0.;
@@ -216,22 +247,17 @@ impl CastleApp {
             .child(self.brick.keep(restless))
     }
 
-    /// Whether this page is the home screen. The phone lists the collections there.
     pub(in crate::ui) fn shows_home(&self) -> bool {
-        self.route == Route::library_root() && !self.on_phone()
+        self.route == Route::library_root()
     }
 
-    pub(super) fn render_home(
+    fn home_sky(
         &self,
-        library: &Arc<AppSnapshot>,
-        window: &Window,
+        library: &AppSnapshot,
+        now: chrono::DateTime<Local>,
+        height: f32,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let now = Local::now();
-        let height = f32::from(window.viewport_size().height) - self.top_bar_height() - GAP;
-        let width = self.page_width(window) - 2. * GAP;
-        let wall = courses(width, height);
-        let notes = library.recent_notes(wall.iter().map(|course| course.stones).sum());
+    ) -> Div {
         let coming = self.next_event(library, now.naive_local());
         let waiting = self.agents_waiting();
         let greeting = greeting(now.naive_local(), coming.as_ref(), &library.tasks, waiting);
@@ -240,10 +266,11 @@ impl CastleApp {
         // A long greeting scrolls in whole lines of space below the tools.
         let room = sky_height - f32::from(self.metrics().course) - GREETING_INSET;
         let lines = (room / OPENING.line).floor();
-        let sky = div()
+        div()
             .debug_selector(|| "home-sky".into())
             .relative()
             .h(px(sky_height))
+            .flex_none()
             .flex()
             .flex_col()
             .items_start()
@@ -262,10 +289,59 @@ impl CastleApp {
                     .w(relative(0.56))
                     .max_w(px(640.))
                     .child(self.sentence("greeting", &greeting, OPENING, cx)),
-            );
+            )
+    }
+
+    pub(super) fn render_home(
+        &self,
+        library: &Arc<AppSnapshot>,
+        scroll: &UniformListScrollHandle,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let now = Local::now();
+        let width = self.page_width(window) - 2. * GAP;
+        let columns = collections::columns(width, library.sections.len());
+        let height = f32::from(window.viewport_size().height);
+        let (heading, wall, preview_rows) = if self.on_phone() {
+            let recent = Course {
+                stones: 1,
+                ..COURSES[2]
+            };
+            let (notes, folders) = if height < 750. { (1, 2) } else { (2, 3) };
+            let heading =
+                self.phone_home_heading(window)
+                    .when(!library.recent_notes(1).is_empty(), |row| {
+                        row.child(
+                            div()
+                                .px(px(14.))
+                                .py(px(10.))
+                                .text_color(rgb(QUIET))
+                                .child("Recently edited"),
+                        )
+                    });
+            (heading, vec![recent; notes], folders)
+        } else {
+            let height = height - self.top_bar_height() - GAP;
+            let rows = library.sections.len().div_ceil(columns).min(2);
+            let wall = courses(width, height, rows);
+            (self.home_sky(library, now, height, cx), wall, rows)
+        };
+        let mut page = div()
+            .id("library-page")
+            .debug_selector(|| "library-page".into())
+            .min_h_0()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .gap(px(GAP))
+            .bg(rgb(GROUND))
+            .map(|page| self.library_context_target(page, Route::library_root(), true, cx))
+            .child(heading);
+        let notes = library.recent_notes(wall.iter().map(|course| course.stones).sum());
         let mut notes = notes.into_iter().enumerate();
         let mut positions = Vec::new();
-        let mut courses = Vec::new();
+        let mut destinations = Vec::new();
         for course in wall {
             if notes.len() == 0 {
                 break;
@@ -282,29 +358,37 @@ impl CastleApp {
                 let stone = self.note_stone(library, note, index, course.kind, now, cx);
                 let weight = weight(course.kind, index, &note.title);
                 weights.push(weight);
+                destinations.push(Route::Note(note.id.clone()));
                 row = row.child(weighted(stone, weight));
             }
             positions.push(centers(&weights));
-            courses.push(row);
+            page = page.child(row);
+        }
+        page = page.child(self.collections_heading(library.sections.len(), destinations.len(), cx));
+        // Moving down from the heading starts at the leftmost collection.
+        positions.push(vec![0.]);
+        destinations.push(Route::Collections);
+        for row in library.sections.chunks(columns).take(preview_rows) {
+            page = page.child(self.collection_row(row, columns, destinations.len(), cx));
+            positions.push(
+                (0..row.len())
+                    .map(|i| (i as f32 + 0.5) / columns as f32)
+                    .collect(),
+            );
+            destinations.extend(
+                row.iter()
+                    .map(|section| Route::browse(&section.id, Vec::new())),
+            );
         }
         *self.home.wall.borrow_mut() = positions;
-        div()
-            .id("library-page")
-            .min_h_0()
-            .flex_1()
-            .flex()
-            .flex_col()
-            .gap(px(GAP))
-            .overflow_hidden()
-            .bg(rgb(GROUND))
-            .map(|page| self.library_context_target(page, self.route.clone(), true, cx))
-            .child(sky)
-            .children(courses)
+        *self.home.destinations.borrow_mut() = destinations;
+        page.overflow_y_scroll()
+            .track_scroll(&scroll.0.borrow().base_handle)
     }
 
     /// Goes to the course above or below. Above the wall is the castle.
     pub(super) fn step_on_wall(&mut self, direction: isize, cx: &mut Context<Self>) {
-        self.library_selection = match self.library_selection {
+        let next = match self.library_selection {
             None if direction > 0 => (self.home.stones() > 0).then_some(0),
             None => None,
             Some(stone) => match self.home.beside(stone, direction < 0) {
@@ -312,7 +396,13 @@ impl CastleApp {
                 beside => beside,
             },
         };
-        cx.notify();
+        if let Some(index) = next {
+            self.select_library_item(index, cx);
+        } else {
+            self.library_selection = None;
+            self.library_scroll.0.borrow().base_handle.scroll_to_item(0);
+            cx.notify();
+        }
     }
 
     fn note_face(&self, library: &AppSnapshot, note: &CatalogNote) -> Rc<Face> {
@@ -497,18 +587,22 @@ mod tests {
     #[test]
     fn the_castle_stays_compact_and_the_wall_fits_the_page() {
         for height in [420., 560., 660., 740., 807., 1_066.] {
-            let wall = courses(1_194., height);
+            let wall = courses(1_194., height, 1);
             let used: f32 = wall.iter().map(|course| course.height + GAP).sum();
             assert!((144.0..=200.0).contains(&sky_height(height)));
-            assert!(used + sky_height(height) <= height, "{height}: {used}");
+            let folders = HEADING_HEIGHT + TILE_HEIGHT + 2. * GAP;
+            assert!(
+                used + sky_height(height) + folders <= height,
+                "{height}: {used}"
+            );
         }
-        let rows = |height| courses(1_194., height).len();
-        assert_eq!([rows(427.), rows(600.), rows(807.)], [2, 5, 6]);
+        let rows = |height| courses(1_194., height, 1).len();
+        assert_eq!([rows(427.), rows(600.), rows(807.)], [1, 2, 5]);
     }
 
     #[test]
     fn short_pages_start_with_the_largest_note_that_fits() {
-        let wall = courses(420., 269.);
+        let wall = courses(420., 269., 2);
         assert_eq!(wall.len(), 1);
         assert_eq!(wall[0].kind, Kind::Medium);
         assert_eq!(wall[0].stones, 2);
@@ -517,14 +611,14 @@ mod tests {
     #[test]
     fn narrow_walls_have_fewer_stones_and_tall_walls_show_more_excerpts() {
         let counts = |width, height| {
-            courses(width, height)
+            courses(width, height, 2)
                 .into_iter()
                 .map(|course| course.stones)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(counts(1_194., 600.), [3, 4, 5, 6, 6]);
-        assert_eq!(counts(500., 600.), [2, 2, 3, 3, 3]);
-        assert_eq!(counts(1_194., 829.), [3, 4, 4, 5, 6, 6]);
-        assert_eq!(counts(1_194., 1_000.), [3, 4, 4, 4, 4, 5, 6, 6]);
+        assert_eq!(counts(1_194., 900.), [3, 4, 5, 6, 6]);
+        assert_eq!(counts(500., 900.), [2, 2, 3, 3, 3]);
+        assert_eq!(counts(1_194., 1_000.), [3, 4, 4, 5, 6, 6]);
+        assert_eq!(counts(1_194., 1_220.), [3, 4, 4, 4, 4, 5, 6, 6]);
     }
 }

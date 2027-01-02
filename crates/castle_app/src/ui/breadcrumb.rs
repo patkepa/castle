@@ -49,6 +49,12 @@ impl Crumb {
 }
 
 fn path(library: &AppSnapshot, route: &Route) -> Vec<Crumb> {
+    if *route == Route::Collections {
+        return vec![
+            Crumb::new("Library", Route::library_root()),
+            Crumb::new(route.label(), route.clone()),
+        ];
+    }
     if let Route::Note(id) = route {
         let Some(note) = notes::reader_note(library, id) else {
             return Vec::new();
@@ -344,6 +350,14 @@ impl CastleApp {
                         false,
                     ))
                     .separator();
+            }
+            if level == 0 && self.route != Route::Collections {
+                menu = menu.item(item(
+                    "Open Collections".into(),
+                    Route::Collections,
+                    "16/folder-open",
+                    false,
+                ));
             }
             menu = menu.label(heading);
             for entry in entries {

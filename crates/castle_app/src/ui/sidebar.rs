@@ -60,9 +60,11 @@ impl SidebarApp {
     /// The app a page belongs to. Notes and sheets belong to the library.
     pub(super) fn for_route(route: &Route) -> Option<Self> {
         match route {
-            Route::Library { .. } | Route::Note(_) | Route::Sheet(_) | Route::SheetLibrary(_) => {
-                Some(Self::Library)
-            }
+            Route::Library { .. }
+            | Route::Collections
+            | Route::Note(_)
+            | Route::Sheet(_)
+            | Route::SheetLibrary(_) => Some(Self::Library),
             Route::RelationshipGraph => Some(Self::People),
             Route::Tasks => Some(Self::Tasks),
             Route::Calendar { .. } => Some(Self::Calendar),

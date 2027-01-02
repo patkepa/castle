@@ -10,7 +10,7 @@ use crate::{
         CastleApp,
         brick::{Place, SOFT_INK, aside},
         controls::toolbar_button,
-        icons::motion,
+        icons::{icon, motion},
         library::title_case,
         sidebar::{sidebar_label, sidebar_message},
     },
@@ -50,10 +50,20 @@ impl CastleApp {
             .on_click(cx.listener(|this, _, _, cx| {
                 this.navigate(Route::library_root(), cx);
             }));
+        let collections = self.route == Route::Collections;
+        let heading = self
+            .sidebar_row("sidebar-collections", None, "Collections", collections)
+            .debug_selector(|| "sidebar-collections".into())
+            .mt_3()
+            .text_size(px(12.5))
+            .font_weight(FontWeight::MEDIUM)
+            .when(!collections, |row| row.text_color(rgb(MUTED)))
+            .child(icon("chevron-right", 12, MUTED))
+            .on_click(cx.listener(|this, _, _, cx| this.navigate(Route::Collections, cx)));
         div()
             .pt_3()
             .child(self.lift_row(row))
-            .child(sidebar_label("Collections"))
+            .child(self.lift_row(heading))
             .children(library.sections.iter().map(|entry| {
                 let destination = Route::Library {
                     section: Some(entry.id.clone()),

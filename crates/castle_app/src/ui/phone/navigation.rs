@@ -38,6 +38,7 @@ impl PhoneTab {
             Route::RelationshipGraph => Self::People,
             Route::Canvas => Self::Canvas,
             Route::Library { .. }
+            | Route::Collections
             | Route::Note(_)
             | Route::SheetLibrary(_)
             | Route::Sheet(_)

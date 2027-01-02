@@ -282,7 +282,7 @@ impl CastleApp {
                     .as_ref()
                     .and_then(|note| note.live_caret(id, cx)),
             },
-            Route::Library { .. } => LiveView::Library,
+            Route::Library { .. } | Route::Collections => LiveView::Library,
             Route::Tasks => LiveView::Tasks,
             Route::Calendar { .. } => LiveView::Calendar,
             Route::Sheet(_) | Route::SheetLibrary(_) => LiveView::Sheets,

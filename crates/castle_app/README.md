@@ -10,8 +10,14 @@ Browse notes and folders in **Library** (**Documents** on iPhone). Open
 The former Shortcuts collection is ignored. Its files remain in existing
 projects and can be retrieved with `castle project export`.
 
-On Mac and iPad, choose **Add → New folder** on Library home to create a
-collection. Inside a collection, the same command creates a subfolder.
+On [Library Home](../../DESIGN.md#motion-and-layout), recently edited notes
+appear above a grid of collections. Open a folder to browse its contents,
+or choose **Collections** to see them all. On Mac and iPad you can filter
+the full grid by name.
+
+On Mac and iPad, choose **Add → New folder** on Library Home or in
+**Collections** to create a collection. Inside a collection, the same
+command creates a subfolder.
 Use lowercase names like `field_notes`. Search finds empty folders too,
 including folders saved under **Notes** by earlier versions.
 If you edit an exported project, keep the hidden `.castle-collection.toml`

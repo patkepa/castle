@@ -1067,7 +1067,7 @@ impl CastleApp {
                 .children(self.library_add_menu(cx).map(|menu| self.on_stone(menu)));
         }
         const ONE_ROW_MIN_WIDTH: f32 = 860.;
-        let in_folder = !matches!(self.route, Route::Library { section: None, .. });
+        let in_folder = self.route != Route::Collections;
         let actions = |row: gpui::Div, cx: &mut Context<Self>| {
             row.children(self.library_add_menu(cx).map(|menu| self.on_stone(menu)))
                 .children(
@@ -1087,15 +1087,17 @@ impl CastleApp {
                 self.filter_stone(&self.search_input, window, cx)
                     .flex_none(),
             )
-            .child(controls::view_switcher(
-                self,
-                "library-view-selection",
-                usize::from(self.view_mode() == ViewMode::Grid),
-                [
-                    self.view_toggle(ViewMode::List, cx),
-                    self.view_toggle(ViewMode::Grid, cx),
-                ],
-            ));
+            .when(in_folder, |row| {
+                row.child(controls::view_switcher(
+                    self,
+                    "library-view-selection",
+                    usize::from(self.view_mode() == ViewMode::Grid),
+                    [
+                        self.view_toggle(ViewMode::List, cx),
+                        self.view_toggle(ViewMode::Grid, cx),
+                    ],
+                ))
+            });
         div()
             .flex_none()
             .flex()
@@ -1181,7 +1183,7 @@ impl CastleApp {
             return self.render_opening();
         };
         match &self.route {
-            Route::Library { .. } => self
+            Route::Library { .. } | Route::Collections => self
                 .render_library(library, &self.route, &self.library_scroll, window, cx)
                 .into_any_element(),
             Route::Note(note_id) => self.render_note(library, note_id, heading, window, cx),

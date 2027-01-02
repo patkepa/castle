@@ -168,7 +168,7 @@ impl CastleApp {
             return;
         }
         let position = match &self.route {
-            Route::Library { .. } => {
+            Route::Library { .. } | Route::Collections => {
                 let routes = self.selectable_library_routes(cx);
                 let selected = match navigation {
                     Navigation::Push(next) if routes.contains(&next.route) => {

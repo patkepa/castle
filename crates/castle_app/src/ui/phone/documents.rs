@@ -113,14 +113,9 @@ impl CastleApp {
         page.child(self.render_library(library, route, &scroll, window, cx))
     }
 
-    pub(in crate::ui) fn phone_home_heading(
-        &self,
-        library: &AppSnapshot,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    pub(in crate::ui) fn phone_home_heading(&self, window: &Window) -> Div {
         let room = window.viewport_size().height;
-        let mut heading = div().flex_none().flex().flex_col().gap(px(GAP)).child(
+        div().flex_none().flex().flex_col().gap(px(GAP)).child(
             self.brick
                 .slab()
                 .flex()
@@ -141,33 +136,7 @@ impl CastleApp {
                         .text_size(px(19.))
                         .child(self.project_name().unwrap_or("Documents").to_owned()),
                 ),
-        );
-        let label = |title| {
-            div()
-                .px_3()
-                .pt_2()
-                .pb_1()
-                .text_color(rgb(QUIET))
-                .child(title)
-        };
-        if room >= px(600.) {
-            let recent = library.recent_notes(if room < px(750.) { 1 } else { 2 });
-            if !recent.is_empty() {
-                heading = heading.child(label("Recently edited"));
-                for note in recent {
-                    heading = heading.child(self.phone_library_row(
-                        format!("recent-{}", note.id).into(),
-                        "document",
-                        note.title.clone(),
-                        None,
-                        true,
-                        Route::Note(note.id.clone()),
-                        cx,
-                    ));
-                }
-            }
-        }
-        heading.child(label("Collections"))
+        )
     }
 
     /// The height of one row in the library's lists.
@@ -256,6 +225,7 @@ fn phone_documents_title(library: &AppSnapshot, route: &Route) -> String {
                     .map(|section| section.label.clone())
                     .unwrap_or_else(|| title_case(section))
             }),
+        Route::Collections => route.label().to_owned(),
         Route::Note(_) => "Note".to_owned(),
         _ => PhoneTab::Documents.label().to_owned(),
     }
