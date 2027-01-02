@@ -37,7 +37,7 @@ enum Task {
     },
     /// Check formatting, lint and test the workspace, and build Castle.
     Check,
-    /// Run GPUI and runtime tests and lint the app.
+    /// Test and lint the GPUI app, app model and runtime.
     CheckGpui,
     /// Remove Cargo build output.
     Clean,
@@ -45,6 +45,12 @@ enum Task {
     Dev {
         #[arg(last = true)]
         args: Vec<OsString>,
+    },
+    /// Show queued builds, active builds and local cache sizes.
+    Doctor {
+        /// Include Cargo caches in all linked worktrees.
+        #[arg(long)]
+        all: bool,
     },
     /// Format the Rust workspace.
     Format {
@@ -114,7 +120,7 @@ enum Scope {
     All,
     /// Check the portable crates without GPUI.
     Native,
-    /// Check just the GPUI app and runtime.
+    /// Check the GPUI app, app model and runtime.
     Gpui,
 }
 
@@ -123,7 +129,14 @@ impl Scope {
         match self {
             Self::All => &["--workspace"],
             Self::Native => &["--workspace", "--exclude", "castle-app"],
-            Self::Gpui => &["-p", "castle-app", "-p", "castle-runtime"],
+            Self::Gpui => &[
+                "-p",
+                "castle-app",
+                "-p",
+                "castle-app-model",
+                "-p",
+                "castle-runtime",
+            ],
         }
     }
 }
@@ -191,6 +204,13 @@ impl Xtask {
                     "--",
                 ];
                 self.cargo(run.map(OsString::from).into_iter().chain(args))
+            }
+            Task::Doctor { all } => {
+                let mut args = vec!["-B", "scripts/agent_cargo.py", "doctor"];
+                if all {
+                    args.push("--all");
+                }
+                self.command("python3", args)
             }
             Task::Format { check } => self.format(check),
             Task::Generate {
@@ -304,7 +324,8 @@ impl Xtask {
     ) -> Result<()> {
         let mut command = Command::new(program);
         command.args(args).current_dir(&self.root);
-        eprintln!("+ {command:?}");
+        let invocation = format!("{command:?}");
+        eprintln!("+ {invocation}");
         // Cargo exports xtask's package metadata to this process. If it leaks
         // into a nested build, build scripts tracking those variables (ring)
         // see a different environment each time we switch to or from xtask.
@@ -319,8 +340,8 @@ impl Xtask {
         }
         let status = command
             .status()
-            .with_context(|| format!("failed to start {command:?}"))?;
-        ensure!(status.success(), "{command:?} failed ({status})");
+            .with_context(|| format!("failed to start {invocation}"))?;
+        ensure!(status.success(), "{invocation} failed ({status})");
         Ok(())
     }
 }

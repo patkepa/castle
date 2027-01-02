@@ -14,6 +14,7 @@ dev-assets = []
 [dependencies]
 anyhow.workspace = true
 async-channel = "2.5.0"
+castle-app-model = { path = "../castle_app_model" }
 castle-runtime = { path = "../castle_runtime" }
 castle-3d = { path = "../castle_3d" }
 chrono.workspace = true

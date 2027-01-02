@@ -26,7 +26,7 @@ PLIST
 /usr/bin/derq query -f xml -i "$entitlements" -o "$entitlements.der" --raw
 
 IPHONEOS_DEPLOYMENT_TARGET=26.0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_INCREMENTAL=false \
-    cargo rustc --locked --manifest-path "$repo/Cargo.toml" \
+    python3 scripts/agent_cargo.py rustc --locked \
     --target-dir "$target_dir" --target aarch64-apple-ios-sim --package castle-app --bin castle-app -- \
     -C "link-arg=-Wl,-sectcreate,__TEXT,__entitlements,$entitlements" \
     -C "link-arg=-Wl,-sectcreate,__TEXT,__ents_der,$entitlements.der"

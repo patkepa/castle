@@ -8,17 +8,17 @@
 use chrono::{Datelike, Duration, NaiveDate, NaiveTime, Weekday};
 
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(super) struct Parsed {
-    pub(super) title: String,
-    pub(super) date: Option<NaiveDate>,
+pub struct Parsed {
+    pub title: String,
+    pub date: Option<NaiveDate>,
     /// As HH:MM.
-    pub(super) time: Option<String>,
-    pub(super) tags: Vec<String>,
+    pub time: Option<String>,
+    pub tags: Vec<String>,
 }
 
 impl Parsed {
     /// Whether anything besides the title was read.
-    pub(super) fn found(&self) -> bool {
+    pub fn found(&self) -> bool {
         self.date.is_some() || self.time.is_some() || !self.tags.is_empty()
     }
 }
@@ -26,7 +26,7 @@ impl Parsed {
 /// Words that may join a date or time to the title: "due friday at 5pm".
 const JOINERS: [&str; 4] = ["at", "on", "by", "due"];
 
-pub(super) fn parse_quick(text: &str, today: NaiveDate) -> Parsed {
+pub fn parse_quick(text: &str, today: NaiveDate) -> Parsed {
     let mut parsed = Parsed::default();
     let mut words = Vec::new();
     for word in text.split_whitespace() {
@@ -149,7 +149,7 @@ fn read_date(phrase: &str, today: NaiveDate) -> Option<NaiveDate> {
 }
 
 /// "9am", "9:30pm", "9 pm", "14:00", "noon" or "midnight", as HH:MM.
-pub(in crate::ui::tasks) fn read_time(phrase: &str) -> Option<String> {
+pub fn read_time(phrase: &str) -> Option<String> {
     let time = match phrase {
         "noon" | "midday" => NaiveTime::from_hms_opt(12, 0, 0)?,
         "midnight" => NaiveTime::from_hms_opt(0, 0, 0)?,

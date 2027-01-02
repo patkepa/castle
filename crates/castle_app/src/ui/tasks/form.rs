@@ -41,8 +41,8 @@ mod recovery;
 mod summary;
 pub(super) use recovery::FormRecovery;
 mod schedule;
+pub(super) use castle_app_model::quick_entry as parse;
 pub(super) use schedule::{REMINDERS, REPEATS, reminder_label, repeat_label};
-pub(super) mod parse;
 pub(super) mod quick;
 
 const FIELDS: [(&str, &str, &str); 8] = [
