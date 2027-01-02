@@ -352,7 +352,12 @@ impl CastleApp {
             .is_some_and(|app| self.open_app(app, window, cx))
     }
 
-    fn open_app(&mut self, app: SidebarApp, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn open_app(
+        &mut self,
+        app: SidebarApp,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.library_chooser_visible {
             self.hide_library_chooser(cx);
         }

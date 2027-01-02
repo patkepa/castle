@@ -8,7 +8,7 @@ use castle_runtime::{LibrarySession, LibrarySessionOptions, RecentLibrary, Runti
 use gpui::{Entity, TestAppContext, VisualTestContext, px};
 
 use super::*;
-use crate::ui::brick::tests::white;
+use crate::ui::{brick::tests::white, sidebar::SidebarApp};
 
 struct Fixture {
     app: Entity<CastleApp>,
@@ -135,6 +135,109 @@ fn enter_projects(cx: &mut VisualTestContext) {
     cx.simulate_input("switch");
     finish_search(cx);
     cx.simulate_keystrokes("enter");
+}
+
+#[gpui::test]
+fn apps_lead_the_palette_in_tab_order_and_prefixes_work_immediately(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(&["Tasks", "Library"], cx);
+    let apps = SidebarApp::available();
+    assert_eq!(
+        &fixture.labels(cx)[..apps.len()],
+        apps.iter().map(|app| app.label()).collect::<Vec<_>>()
+    );
+    assert_eq!(fixture.selected(cx), "Library");
+
+    for (query, expected) in [
+        ("t", "Tasks"),
+        ("Tasks", "Tasks"),
+        ("L", "Library"),
+        ("p", "People"),
+        ("a", "Agents"),
+        ("c", "Calendar"),
+        ("can", "Canvas"),
+    ] {
+        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_input(query);
+        assert_eq!(fixture.selected(cx), expected, "{query}");
+        finish_search(cx);
+        assert_eq!(fixture.selected(cx), expected, "{query}");
+    }
+
+    cx.simulate_keystrokes("cmd-a backspace");
+    assert_eq!(fixture.selected(cx), "Library");
+}
+
+#[gpui::test]
+fn both_shortcuts_switch_apps_without_waiting_for_project_search(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(&["Tasks", "trip"], cx);
+    cx.simulate_keystrokes("escape");
+    let note = Route::Note("notes/trip".into());
+    fixture
+        .app
+        .update(cx, |app, cx| app.navigate(note.clone(), cx));
+    cx.run_until_parked();
+
+    for (keys, query, expected) in [
+        ("ctrl-k", "tasks", Route::Tasks),
+        ("cmd-k", "l", note),
+        ("cmd-k", "t", Route::Tasks),
+    ] {
+        cx.simulate_keystrokes(keys);
+        cx.simulate_input(query);
+        cx.simulate_keystrokes("enter");
+        assert!(!fixture.is_open(cx));
+        assert_eq!(
+            fixture.app.read_with(cx, |app, _| app.route.clone()),
+            expected
+        );
+    }
+}
+
+#[gpui::test]
+fn a_shared_prefix_keeps_both_apps_and_respects_the_arrow_selection(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(&["Calendar", "Canvas"], cx);
+    cx.simulate_input("c");
+    assert_eq!(&fixture.labels(cx)[..2], ["Calendar", "Canvas"]);
+    cx.simulate_keystrokes("down");
+    cx.simulate_input("a");
+    finish_search(cx);
+    assert_eq!(fixture.selected(cx), "Canvas");
+    assert!(!fixture.labels(cx).iter().any(|label| label == "Agents"));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        fixture.app.read_with(cx, |app, _| app.route.clone()),
+        Route::Canvas
+    );
+}
+
+#[gpui::test]
+fn app_suggestions_have_accessible_names_and_open_on_click(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(&["Tasks"], cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    cx.simulate_accessibility_activation();
+    cx.simulate_input("tasks");
+    finish_search(cx);
+    let target = cx.debug_bounds("search-result-0").unwrap();
+    assert_eq!(draw(cx), [target]);
+    cx.update(|window, _| {
+        let tree: serde_json::Value =
+            serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+        assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+            let aria = &node["aria"];
+            aria["role"] == "ListBoxOption"
+                && aria["label"] == "Tasks"
+                && aria["selected"] == true
+                && aria["description"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("App"))
+        }));
+    });
+    cx.simulate_click(target.center(), Default::default());
+    assert!(!fixture.is_open(cx));
+    assert_eq!(
+        fixture.app.read_with(cx, |app, _| app.route.clone()),
+        Route::Tasks
+    );
 }
 
 #[gpui::test]
@@ -334,7 +437,7 @@ fn new_project_explains_why_it_waits_for_unsaved_changes(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn a_divider_separates_actions_from_everything_else(cx: &mut TestAppContext) {
+fn spacing_separates_apps_commands_and_project_results(cx: &mut TestAppContext) {
     let (fixture, cx) = open(&["Trip"], cx);
     let first_in_group = |cx: &VisualTestContext| {
         fixture.palette(cx, |palette| {
@@ -344,7 +447,7 @@ fn a_divider_separates_actions_from_everything_else(cx: &mut TestAppContext) {
                 .collect::<Vec<_>>()
         })
     };
-    assert_eq!(first_in_group(cx), ["Notes"]);
+    assert_eq!(first_in_group(cx), ["New task", "Notes"]);
     enter_projects(cx);
     assert_eq!(first_in_group(cx), ["Open project…"]);
     cx.simulate_input("atlas");
@@ -366,11 +469,22 @@ fn every_row_says_what_it_is(cx: &mut TestAppContext) {
         });
     };
     check(cx);
-    // Page suggestions only appear in a search.
-    for query in ["browse", "schedule", "relationships", "whiteboard", "task"] {
+    for (query, expected) in [
+        ("browse", "Library"),
+        ("schedule", "Calendar"),
+        ("relationships", "People"),
+        ("whiteboard", "Canvas"),
+        ("task", "Tasks"),
+        ("code", "Agents"),
+        ("ods", "Sheets"),
+    ] {
         cx.simulate_input(query);
         finish_search(cx);
         check(cx);
+        assert!(
+            fixture.labels(cx).iter().any(|label| label == expected),
+            "{query}"
+        );
         cx.simulate_keystrokes("cmd-a backspace");
         finish_search(cx);
     }
@@ -404,6 +518,7 @@ fn the_white_marks_the_result_that_return_opens(cx: &mut TestAppContext) {
 fn a_new_task_needs_a_name_before_return_creates_it(cx: &mut TestAppContext) {
     let (fixture, cx) = open(&["Trip"], cx);
     cx.update(|_, cx| cx.set_reduce_motion(true));
+    cx.simulate_input("new task");
     cx.simulate_keystrokes("enter");
     assert_eq!(draw(cx), []);
     cx.simulate_keystrokes("enter");

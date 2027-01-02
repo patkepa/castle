@@ -13,57 +13,30 @@ use crate::{
     ui::{
         library::title_case,
         sentence::{self, day},
+        sidebar::SidebarApp,
         tasks::{readable_status, stone::status_tone},
     },
 };
 
 const CONTENT_LIMIT: usize = 12;
 
-/// Label, description, aliases and path.
-const PAGES: [(&str, &str, &str, &str); 7] = [
-    (
-        "Library",
-        "Browse collections, notes and folders",
-        "notes folders browse",
-        "/library",
-    ),
-    (
-        "People",
-        "Relationships and contacts",
-        "relationships contacts graph",
-        "/relationship-graph",
-    ),
-    (
-        "Tasks",
-        "Task list and board",
-        "todos to do actions",
-        "/tasks",
-    ),
-    (
-        "Calendar",
-        "Schedule and events",
-        "schedule events dates",
-        "/calendar",
-    ),
-    (
-        "Sheets",
-        "Browse OpenDocument spreadsheets in the library",
-        "spreadsheet ods open document table",
-        "/browse/sheets",
-    ),
-    (
-        "Canvas",
-        "Connect notes, tasks, and ideas on a board",
-        "whiteboard mind map cards drawing canvas",
-        "/canvas",
-    ),
-    (
-        "Agents",
-        "Work on a local project with Codex or Claude",
-        "code agent ai coding codex claude developer threads chat worktree",
-        "/code",
-    ),
-];
+/// Short descriptions and additional search terms. The top bar owns app names and order.
+fn app_details(app: SidebarApp) -> (&'static str, &'static str) {
+    match app {
+        SidebarApp::Library => ("Notes and collections", "folders browse"),
+        SidebarApp::People => ("Relationships and contacts", "graph"),
+        SidebarApp::Tasks => ("Task list and board", "todos to do actions"),
+        SidebarApp::Calendar => ("Schedule and events", "dates"),
+        SidebarApp::Canvas => (
+            "Boards and drawings",
+            "whiteboard mind map cards connect notes tasks ideas",
+        ),
+        SidebarApp::Code => (
+            "Codex and Claude chats",
+            "code ai coding developer threads worktree local project",
+        ),
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct ResultRow {
@@ -78,6 +51,7 @@ pub(super) struct ResultRow {
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum PaletteTarget {
+    App(SidebarApp),
     Route(Route),
     Task(String),
     Person(String),
@@ -85,9 +59,31 @@ pub(super) enum PaletteTarget {
     Action(PaletteAction),
 }
 
+#[derive(PartialEq, Eq)]
+pub(super) enum Group {
+    Apps,
+    Commands,
+    Results,
+}
+
 impl ResultRow {
-    pub(super) fn is_action(&self) -> bool {
-        matches!(self.target, PaletteTarget::Action(_))
+    fn app(app: SidebarApp) -> Self {
+        let (detail, _) = app_details(app);
+        Self {
+            label: app.label().into(),
+            detail: detail.into(),
+            about: "App".into(),
+            tone: None,
+            target: PaletteTarget::App(app),
+        }
+    }
+
+    pub(super) fn group(&self) -> Group {
+        match self.target {
+            PaletteTarget::App(_) => Group::Apps,
+            PaletteTarget::Action(_) => Group::Commands,
+            _ => Group::Results,
+        }
     }
 
     /// The words around the label, for people who can't see the row.
@@ -146,6 +142,32 @@ impl ResultRow {
     }
 }
 
+/// Complete app names before commands. Only fall back to descriptions and
+/// aliases when no name starts with the query.
+pub(super) fn suggestions(query: &str, mut commands: Vec<ResultRow>) -> Vec<ResultRow> {
+    let query = normalize_search_text(query);
+    let apps = SidebarApp::available().iter().copied();
+    let mut named = apps
+        .clone()
+        .filter(|app| normalize_search_text(app.label()).starts_with(&query))
+        .map(ResultRow::app)
+        .collect::<Vec<_>>();
+    if !named.is_empty() {
+        named.extend(commands);
+        return named;
+    }
+
+    if query.chars().count() > 1 {
+        let tokens = query.split_whitespace().collect::<Vec<_>>();
+        commands.extend(apps.filter_map(|app| {
+            let (detail, aliases) = app_details(app);
+            let searchable = normalize_search_text(&format!("{} {detail} {aliases}", app.label()));
+            matches(&searchable, &tokens).then(|| ResultRow::app(app))
+        }));
+    }
+    commands
+}
+
 #[derive(Default)]
 pub(super) struct SearchResults {
     pub(super) rows: Vec<ResultRow>,
@@ -174,30 +196,21 @@ pub(super) fn find(client: &LibraryClient, library: &AppSnapshot, query: &str) -
     if tokens.is_empty() {
         return SearchResults::default();
     }
-    let mut pages = PAGES
-        .into_iter()
-        .filter_map(|(label, description, aliases, path)| {
-            let searchable = normalize_search_text(&format!("{label} {description} {aliases}"));
-            matches(&searchable, &tokens).then(|| {
-                (
-                    label_score(label, &normalized, &tokens).max(400),
-                    ResultRow {
-                        label: label.to_owned(),
-                        detail: description.to_owned(),
-                        about: "Page".into(),
-                        tone: None,
-                        target: PaletteTarget::Route(Route::from_path(path, |_| None)),
-                    },
-                )
-            })
-        })
-        .collect::<Vec<_>>();
-    pages.sort_by(|(left_score, left), (right_score, right)| {
-        right_score
-            .cmp(left_score)
-            .then_with(|| locale_compare(&left.label, &right.label))
-    });
-    let mut rows = pages.into_iter().map(|(_, row)| row).collect::<Vec<_>>();
+    let mut rows = Vec::new();
+    // Sheets is a page inside Library, without an app tab of its own.
+    let detail = "Browse OpenDocument spreadsheets in the library";
+    let searchable = normalize_search_text(&format!(
+        "Sheets {detail} spreadsheet ods open document table"
+    ));
+    if matches(&searchable, &tokens) {
+        rows.push(ResultRow {
+            label: "Sheets".into(),
+            detail: detail.into(),
+            about: "Page".into(),
+            tone: None,
+            target: PaletteTarget::Route(Route::SheetLibrary(Vec::new())),
+        });
+    }
     let folders = folder_rows(library, Some((&normalized, &tokens)));
     let remaining = CONTENT_LIMIT.saturating_sub(folders.len());
     rows.extend(folders);
